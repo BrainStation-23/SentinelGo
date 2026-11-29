@@ -310,10 +310,11 @@ func parsePowerShellOutput(output []byte, software *[]SoftwareInfo, source strin
 		if source == sourceMicrosoftStore {
 			sw.PackageFamilyName = psString(item, "PackageFamilyName")
 		} else {
-			// The ARP key is kept as Windows reports it; the server
-			// normalises GUID case and braces.
-			sw.ProductCode = psString(item, "ArpKey")
-			sw.ParentKeyName = psString(item, "ParentKeyName")
+			// The ARP key is kept as Windows reports it, spaces included
+			// (a key name may have them); the server normalises GUID case
+			// and braces. ParentKeyName names such a key, so it too.
+			sw.ProductCode = psKeyName(item, "ArpKey")
+			sw.ParentKeyName = psKeyName(item, "ParentKeyName")
 			sw.ReleaseType = psString(item, "ReleaseType")
 			sw.HomepageURL = sanitizeHomepageURL(psString(item, "Homepage"))
 			if n, ok := item["SystemComponent"].(float64); ok && n == 1 {
@@ -350,6 +351,17 @@ func parsePowerShellOutput(output []byte, software *[]SoftwareInfo, source strin
 func psString(item map[string]any, key string) string {
 	v, _ := item[key].(string)
 	return strings.TrimSpace(v)
+}
+
+// psKeyName returns a registry key name from a PowerShell JSON row as it
+// is: leading and trailing spaces are part of a key's name. Only a value
+// that is nothing but spaces counts as missing.
+func psKeyName(item map[string]any, key string) string {
+	v, _ := item[key].(string)
+	if strings.TrimSpace(v) == "" {
+		return ""
+	}
+	return v
 }
 
 // chromeExtDirGlobs returns Chrome extension directory glob patterns on Windows.

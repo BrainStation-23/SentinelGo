@@ -36,9 +36,9 @@ import (
 
 // HandOffer is what the helper's event sink offers to these channels
 // (session.HandOffer): hand an open file to the service; release closes
-// it.
+// it. HandOff reports whether the service was sent the file.
 type HandOffer interface {
-	HandOff(f ipc.UserFile, release func())
+	HandOff(f ipc.UserFile, release func()) bool
 }
 
 // userRoot is one watched drive or folder.
@@ -270,8 +270,9 @@ const maxHanded = 4096
 //
 // Windows can report a file again after it was handed over (the size and
 // last-write notifications that come with closing it can arrive late), so a
-// file that is still exactly as it was handed over (same file, size and
-// last write) isn't handed over twice.
+// file that is still exactly as it was handed over (same file, size, last
+// write and change time) isn't handed over twice. Only a file the service
+// was sent counts: one the helper couldn't send stays eligible.
 func (w *userWatcher) handOff(path string, unreadable *atomic.Uint64) (Request, openStatus) {
 	root, ok := w.rootOf(path)
 	if !ok {
@@ -286,20 +287,27 @@ func (w *userWatcher) handOff(path string, unreadable *atomic.Uint64) (Request, 
 		_ = windows.CloseHandle(h)
 		return Request{}, openSkip
 	}
+	sent := w.hand.HandOff(ipc.UserFile{Handle: uint64(h), Channel: w.name, Root: root.path, Label: root.label},
+		func() { _ = windows.CloseHandle(h) })
+	if !sent {
+		delete(w.handed, key) // not decided: a later notification tries again
+		return Request{}, openSkip
+	}
 	if len(w.handed) >= maxHanded {
 		clear(w.handed)
 	}
 	w.handed[key] = id
-	w.hand.HandOff(ipc.UserFile{Handle: uint64(h), Channel: w.name, Root: root.path, Label: root.label},
-		func() { _ = windows.CloseHandle(h) })
 	return Request{}, openSkip // handed over: nothing left for the pending set
 }
 
-// sameContent reports whether a and b are the same file with the same size
-// and last write. The change time is left out: it also moves for metadata
-// that doesn't change what the file holds.
+// sameContent reports whether a and b are the same file with the same size,
+// last write and change time. The change time is there because the last
+// write can be set back (SetFileTime) after an equal-length rewrite, and the
+// change time can't; a metadata-only change moves it too, which costs at
+// worst one more hand-off of the same content.
 func sameContent(a, b Identity) bool {
-	return a.Ino != 0 && a.Dev == b.Dev && a.Ino == b.Ino && a.Size == b.Size && a.ModTime == b.ModTime
+	return a.Ino != 0 && a.Dev == b.Dev && a.Ino == b.Ino && a.Size == b.Size &&
+		a.ModTime == b.ModTime && a.ChangeTime == b.ChangeTime
 }
 
 func (w *userWatcher) rootOf(path string) (userRoot, bool) {

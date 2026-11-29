@@ -216,6 +216,52 @@ func TestSyncRejectsMalformedAnswer(t *testing.T) {
 	}
 }
 
+// A malformed answer leaves an enabled state alone: no "off" for a missing
+// enabled, no "no hash" for half a salt/hash pair.
+func TestSyncKeepsStateForIncompleteAnswer(t *testing.T) {
+	h := hashOf(t, exampleSalt, exampleCanonical)
+	good := `{"enabled":true,"version":3,"salt":"` + exampleSalt + `","token_hash":"` + h + `"}`
+	for name, bad := range map[string]string{
+		"no enabled":     `{"version":4,"salt":null,"token_hash":null}`,
+		"null enabled":   `{"enabled":null,"version":4}`,
+		"null salt":      `{"enabled":true,"version":4,"salt":null,"token_hash":"` + h + `"}`,
+		"no salt":        `{"enabled":true,"version":4,"token_hash":"` + h + `"}`,
+		"null hash":      `{"enabled":true,"version":4,"salt":"` + exampleSalt + `","token_hash":null}`,
+		"empty response": `{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeRPC{answers: []any{good, bad}}
+			s, path, _ := newTestSyncer(t, f)
+			if err := s.Tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Tick(context.Background()); err == nil {
+				t.Fatal("the incomplete answer was accepted")
+			}
+			if d, _ := CheckFile(path, exampleToken); d != DecisionMatch {
+				t.Fatalf("the stored state changed: %v", d)
+			}
+			if d, _ := CheckFile(path, ""); d == DecisionOff {
+				t.Fatal("protection was stored as off")
+			}
+		})
+	}
+}
+
+// Both salt and token_hash null with protection on is still accepted (no
+// token set yet).
+func TestSyncAcceptsEnabledWithoutHash(t *testing.T) {
+	f := &fakeRPC{answers: []any{`{"enabled":true,"version":2,"salt":null,"token_hash":null}`}}
+	s, path, _ := newTestSyncer(t, f)
+	if err := s.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil || got == nil || *got != (State{Enabled: true, Version: 2}) {
+		t.Fatalf("got %+v err %v", got, err)
+	}
+}
+
 func TestSyncTransientErrorRetriesNextTick(t *testing.T) {
 	f := &fakeRPC{answers: []any{
 		&supabase.APIError{Status: 503},

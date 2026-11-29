@@ -40,19 +40,25 @@ const signedProfileTimeout = 30 * time.Second
 // A server with Compliance-OS#1164 also returns profile_url and a one-time
 // profile_token: the same profile signed (CMS) on the MDM host, so macOS
 // names who it is from (#569). The agent prefers it and falls back to the
-// unsigned profile_base64 on any failure; the server keeps that copy usable
-// until the signed one is handed out.
+// unsigned profile_base64. Trading the token gives the enrollment a new SCEP
+// challenge, so that unsigned copy only works while the token is unused:
+// when the trade may have happened (no answer, a server error, an answer
+// that isn't a signed profile) the agent asks the RPC once more for a fresh
+// enrollment and uses its unsigned copy.
 func ProfileFetcher(client func() *supabase.Client, retry Retrier) func(ctx context.Context) ([]byte, error) {
 	return profileFetcher(client, retry, httpx.NewClient(signedProfileTimeout))
 }
 
+// enrollmentProfile is the RPC's answer.
+type enrollmentProfile struct {
+	ProfileBase64 string `json:"profile_base64"`
+	ProfileURL    string `json:"profile_url"`
+	ProfileToken  string `json:"profile_token"`
+}
+
 func profileFetcher(client func() *supabase.Client, retry Retrier, web *http.Client) func(ctx context.Context) ([]byte, error) {
-	return func(ctx context.Context) ([]byte, error) {
-		var resp struct {
-			ProfileBase64 string `json:"profile_base64"`
-			ProfileURL    string `json:"profile_url"`
-			ProfileToken  string `json:"profile_token"`
-		}
+	fetch := func(ctx context.Context) (enrollmentProfile, error) {
+		var resp enrollmentProfile
 		call := func() error {
 			return client().RPC(ctx, rpcEnrollmentProfile, map[string]any{}, &resp)
 		}
@@ -63,26 +69,40 @@ func profileFetcher(client func() *supabase.Client, retry Retrier, web *http.Cli
 			err = call()
 		}
 		if supabase.IsNotFound(err) {
-			return nil, errors.New("the server doesn't offer MDM enrollment yet")
+			return resp, errors.New("the server doesn't offer MDM enrollment yet")
 		}
+		return resp, err
+	}
+	return func(ctx context.Context) ([]byte, error) {
+		resp, err := fetch(ctx)
 		if err != nil {
 			return nil, err
 		}
 		unsigned, uerr := decodeProfile(resp.ProfileBase64)
-		if resp.ProfileURL != "" && resp.ProfileToken != "" {
-			// the token goes only to the MDM host the profile itself names
-			mdmHost := ""
-			if uerr == nil {
-				mdmHost = profileServerHost(unsigned)
-			}
-			signed, serr := fetchSignedProfile(ctx, web, resp.ProfileURL, resp.ProfileToken, mdmHost)
-			if serr == nil {
-				return signed, nil
-			}
-			// never the token: it is a one-time credential
-			log.Printf("mdm-enroll: using the unsigned enrollment profile: %v", serr)
+		if resp.ProfileURL == "" || resp.ProfileToken == "" {
+			return unsigned, uerr
 		}
-		return unsigned, uerr
+		// the token goes only to the MDM host the profile itself names
+		mdmHost := ""
+		if uerr == nil {
+			mdmHost = profileServerHost(unsigned)
+		}
+		signed, spent, serr := fetchSignedProfile(ctx, web, resp.ProfileURL, resp.ProfileToken, mdmHost)
+		if serr == nil {
+			return signed, nil
+		}
+		// never the token: it is a one-time credential
+		if !spent {
+			log.Printf("mdm-enroll: using the unsigned enrollment profile: %v", serr)
+			return unsigned, uerr
+		}
+		// the token may have been traded, which voids this unsigned copy
+		log.Printf("mdm-enroll: using a new unsigned enrollment profile: %v", serr)
+		again, err := fetch(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("the signed profile failed (%v) and a new enrollment profile couldn't be fetched: %w", serr, err)
+		}
+		return decodeProfile(again.ProfileBase64)
 	}
 }
 
@@ -104,49 +124,57 @@ func profileServerHost(profile []byte) string {
 
 // fetchSignedProfile trades the one-time token for the signed profile:
 // POST {"token": …} to the https URL the server gave (on the MDM host the
-// unsigned profile's ServerURL names, so the token can't be sent elsewhere),
-// answer 200 with the
-// CMS-signed .mobileconfig. Anything else is an error, and the caller uses
-// the unsigned copy. The token is used once, so this isn't retried.
-func fetchSignedProfile(ctx context.Context, web *http.Client, rawURL, token, mdmHost string) ([]byte, error) {
+// unsigned profile's ServerURL names, so the token can't be sent elsewhere;
+// redirects aren't followed, as a 307/308 would resend the token), answer
+// 200 with the CMS-signed .mobileconfig. Anything else is an error. The
+// token is used once, so this isn't retried.
+//
+// spent reports whether the server may have traded the token. The route
+// answers 4xx and 503 before trading it (Compliance-OS#1164), and a
+// redirect never reached it; no answer, any other 5xx or a 200 that isn't
+// a signed profile may come after the trade.
+func fetchSignedProfile(ctx context.Context, web *http.Client, rawURL, token, mdmHost string) (_ []byte, spent bool, _ error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return nil, errors.New("the signed profile's URL isn't https")
+		return nil, false, errors.New("the signed profile's URL isn't https")
 	}
 	if mdmHost == "" || !strings.EqualFold(u.Hostname(), mdmHost) {
-		return nil, errors.New("the signed profile's URL isn't on the profile's MDM host")
+		return nil, false, errors.New("the signed profile's URL isn't on the profile's MDM host")
 	}
 	body, err := json.Marshal(map[string]string{"token": token})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/x-apple-aspen-config")
-	res, err := web.Do(req)
+	noRedirect := *web // a copy: the shared client is left as it is
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := noRedirect.Do(req)
 	if err != nil {
 		// a url.Error carries the URL, not the token (it is in the body)
-		return nil, fmt.Errorf("downloading the signed profile: %w", err)
+		return nil, true, fmt.Errorf("downloading the signed profile: %w", err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
-		return nil, fmt.Errorf("the MDM host answered %d for the signed profile", res.StatusCode)
+		spent := res.StatusCode >= 500 && res.StatusCode != http.StatusServiceUnavailable
+		return nil, spent, fmt.Errorf("the MDM host answered %d for the signed profile", res.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxProfileBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("reading the signed profile: %w", err)
+		return nil, true, fmt.Errorf("reading the signed profile: %w", err)
 	}
 	if len(data) > maxProfileBytes {
-		return nil, fmt.Errorf("the signed profile is over %d bytes", maxProfileBytes)
+		return nil, true, fmt.Errorf("the signed profile is over %d bytes", maxProfileBytes)
 	}
 	if len(data) == 0 || data[0] != 0x30 {
-		return nil, errors.New("the MDM host's answer isn't a signed profile")
+		return nil, true, errors.New("the MDM host's answer isn't a signed profile")
 	}
-	return data, nil
+	return data, false, nil
 }
 
 // decodeProfile checks that what the server sent is a configuration profile:

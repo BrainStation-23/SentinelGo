@@ -284,7 +284,9 @@ func TestParsePowerShellOutputIdentifiers(t *testing.T) {
 		{"Name":"Microsoft Visual C++ 2022 X64 Minimum Runtime - 14.38.33130","Version":"14.38.33130","InstallLocation":"","InstallDate":"20261001","Publisher":"Microsoft Corporation","EstimatedSize":2312,"Wow64":false,
 		 "ArpKey":"{A181A302-3F6D-4BAD-97A8-A426A6499D78}","SystemComponent":1,"ParentKeyName":null,"ReleaseType":null,"Homepage":null},
 		{"Name":"Security Update for Contoso Office (KB5002651)","Version":"","InstallLocation":"","InstallDate":"","Publisher":"Contoso","EstimatedSize":null,"Wow64":true,
-		 "ArpKey":"{90160000-0011-0000-0000-0000000FF1CE}_Office16.PROPLUS_{6E5A7F8B}","SystemComponent":0,"ParentKeyName":"Office16.PROPLUS","ReleaseType":" Update ","Homepage":"javascript:alert(document.cookie)"}
+		 "ArpKey":"{90160000-0011-0000-0000-0000000FF1CE}_Office16.PROPLUS_{6E5A7F8B}","SystemComponent":0,"ParentKeyName":"Office16.PROPLUS","ReleaseType":" Update ","Homepage":"javascript:alert(document.cookie)"},
+		{"Name":"Spaced Tool","Version":"1.0","InstallLocation":"","InstallDate":"","Publisher":"Contoso","EstimatedSize":null,"Wow64":false,
+		 "ArpKey":" Contoso_is1 ","SystemComponent":0,"ParentKeyName":" Contoso Suite ","ReleaseType":"   ","Homepage":null}
 	]`
 	var got []SoftwareInfo
 	if !parsePowerShellOutput([]byte(registry), &got, sourcePrograms) {
@@ -307,6 +309,8 @@ func TestParsePowerShellOutputIdentifiers(t *testing.T) {
 			ProductCode:   "{90160000-0011-0000-0000-0000000FF1CE}_Office16.PROPLUS_{6E5A7F8B}",
 			ParentKeyName: "Office16.PROPLUS", ReleaseType: "Update",
 		}},
+		// key names keep their spaces; descriptive values are trimmed
+		{"Spaced Tool", ids{ProductCode: " Contoso_is1 ", ParentKeyName: " Contoso Suite "}},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d programs, want %d: %+v", len(got), len(want), got)

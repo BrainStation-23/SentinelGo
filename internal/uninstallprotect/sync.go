@@ -3,6 +3,7 @@ package uninstallprotect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -99,10 +100,13 @@ func (s *Syncer) sync(ctx context.Context) error {
 }
 
 // decode parses the RPC's answer. salt and token_hash are null with
-// protection off; they are dropped then, so a stale hash never lingers.
+// protection off; they are dropped then, so a stale hash never lingers. An
+// answer without enabled, or with only one of salt and token_hash, is
+// malformed and leaves the stored state as it is: storing it as "off" or
+// "no hash" would let an uninstall through without the console's token.
 func decode(raw []byte) (State, error) {
 	var r struct {
-		Enabled   bool    `json:"enabled"`
+		Enabled   *bool   `json:"enabled"`
 		Version   int64   `json:"version"`
 		Salt      *string `json:"salt"`
 		TokenHash *string `json:"token_hash"`
@@ -110,9 +114,18 @@ func decode(raw []byte) (State, error) {
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return State{}, fmt.Errorf("decode: %w", err)
 	}
-	s := State{Enabled: r.Enabled, Version: r.Version}
-	if r.Enabled && r.Salt != nil && r.TokenHash != nil {
-		s.Salt, s.TokenHash = *r.Salt, *r.TokenHash
+	if r.Enabled == nil {
+		return State{}, errors.New("decode: the answer has no enabled")
+	}
+	s := State{Enabled: *r.Enabled, Version: r.Version}
+	if s.Enabled {
+		// each one on its own, so validate refuses half a pair
+		if r.Salt != nil {
+			s.Salt = *r.Salt
+		}
+		if r.TokenHash != nil {
+			s.TokenHash = *r.TokenHash
+		}
 	}
 	if err := s.validate(); err != nil {
 		return State{}, err
