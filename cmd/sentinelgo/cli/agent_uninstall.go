@@ -22,6 +22,15 @@ const AgentUninstallRunCommand = agentuninstall.RunCommand
 // maxTokenBytes caps what is read from stdin for the token.
 const maxTokenBytes = 256
 
+// Replaced in tests: where the uninstaller logs, and the uninstall itself.
+var (
+	agentUninstallLogPathFn = agentUninstallLogPath
+	runAgentUninstallFn     = func(o agentuninstall.RunOptions, cleanup func()) error {
+		return agentuninstall.Run(o, agentuninstall.DefaultRunner(cleanup, log.Printf))
+	}
+	removeUninstallerSelfFn = agentuninstall.RemoveSelf
+)
+
 // agentUninstallLogPath is where the detached uninstaller logs.
 func agentUninstallLogPath() string {
 	if runtime.GOOS == "windows" {
@@ -64,7 +73,7 @@ func RunAgentUninstall(args []string, stdin io.Reader, stderr io.Writer) int {
 		token = strings.TrimSpace(string(b))
 	}
 
-	logPath := agentUninstallLogPath()
+	logPath := agentUninstallLogPathFn()
 	_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
 	// #nosec G302 G304 -- fixed log path of the agent
 	if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
@@ -77,14 +86,14 @@ func RunAgentUninstall(args []string, stdin io.Reader, stderr io.Writer) int {
 		svcsub.CleanupAgentData()
 		updater.UnregisterBootWatchdog()
 	}
-	err := agentuninstall.Run(agentuninstall.RunOptions{
+	err := runAgentUninstallFn(agentuninstall.RunOptions{
 		Install:    agentuninstall.Install{Method: m, ProductCode: *productCode},
 		ExePath:    *exe,
 		ConfigPath: *cfgPath,
 		Delay:      *delay,
 		Token:      token,
-	}, agentuninstall.DefaultRunner(cleanup, log.Printf))
-	agentuninstall.RemoveSelf()
+	}, cleanup)
+	removeUninstallerSelfFn()
 	if err != nil {
 		log.Printf("agent-uninstall: %v", err)
 		return 1

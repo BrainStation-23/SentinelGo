@@ -51,6 +51,9 @@ func RunArgs(o SpawnOptions) []string {
 	return args
 }
 
+// startDetachedFn is startDetached; replaced in tests.
+var startDetachedFn = startDetached
+
 // Spawn copies the binary to a new temp folder (so the agent's folder can be
 // removed) and starts the copy detached, so stopping the service doesn't
 // stop it.
@@ -62,7 +65,7 @@ func Spawn(o SpawnOptions) error {
 	if err != nil {
 		return fmt.Errorf("copy the agent binary: %w", err)
 	}
-	if err := startDetached(copyPath, RunArgs(o), o); err != nil {
+	if err := startDetachedFn(copyPath, RunArgs(o), o); err != nil {
 		_ = os.RemoveAll(filepath.Dir(copyPath))
 		return err
 	}
