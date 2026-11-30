@@ -199,7 +199,8 @@ func (mi *MainIntegration) Start(ctx context.Context) error {
 	// the task manager accepts admin-password-rotate.
 	mi.startAdminPassword()
 
-	// 6e. Sync the uninstall token's hash for uninstall-check (#566, Windows).
+	// 6e. Sync the uninstall token's hash for uninstall-check (#566,
+	// Windows), and agent-uninstall's server calls (#578).
 	mi.startUninstallProtection()
 
 	// 7. Start the task manager (polling + execution) if enabled.
@@ -1020,6 +1021,7 @@ func (mi *MainIntegration) Stop() error {
 	native.SetDLPPolicySync(nil)
 	native.SetPackageSync(nil)
 	native.SetAdminPasswordRotator(nil)
+	native.SetAgentUninstall(nil)
 	native.SetUserNotifier(nil)
 	agentsvc.SetSessionsSource(nil)
 	native.SetMDMEnroller(nil)

@@ -23,6 +23,14 @@ type PostRunner interface {
 	PostRun() []string
 }
 
+// AfterReporter is an optional interface for a handler with a step that may
+// only run once its task's success has been reported. agent-uninstall's
+// agent_report_uninstall revokes the agent, after which the status update
+// would be refused. Not called when the task fails.
+type AfterReporter interface {
+	AfterReport(ctx context.Context, cfg *config.Config, task taskstore.Task)
+}
+
 var registry []Handler
 
 // Register adds h to the global registry. Call from init() in each handler file.

@@ -236,6 +236,11 @@ func (s *TaskExecutorService) executeTask(ctx context.Context, task taskstore.Ta
 	if err := s.pollingSvc.ReportTaskResult(ctx, task.ID, "success", capNote(statusNote), result); err != nil {
 		log.Printf("Executor: Failed to report task status: %v", err)
 	}
+	if s.isNative(task.Slug) {
+		if ar, ok := native.Find(task.Slug).(native.AfterReporter); ok {
+			ar.AfterReport(ctx, s.cfg, task)
+		}
+	}
 	return taskOutcome{scriptStarted: scriptStarted, succeeded: true}
 }
 

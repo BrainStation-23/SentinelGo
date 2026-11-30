@@ -101,6 +101,10 @@ func cleanupDLPHelpers() {
 	}
 }
 
+// CleanupAgentData is what HandleUninstall cleans up besides the service,
+// for agent-uninstall's detached uninstaller (#578).
+func CleanupAgentData() { cleanupDLPHelpers() }
+
 // HandleUninstall removes the SentinelGo system service.
 func HandleUninstall(svc AgentService) {
 	if runtime.GOOS == "darwin" {
