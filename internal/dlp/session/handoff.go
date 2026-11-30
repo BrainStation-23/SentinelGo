@@ -19,8 +19,10 @@ import (
 // EventSink implements it in the helper.
 type HandOffer interface {
 	// HandOff sends f to the service; release is called exactly once, when
-	// the helper's handle can be closed.
-	HandOff(f ipc.UserFile, release func())
+	// the helper's handle can be closed. It reports whether f was sent:
+	// false means the service never got it (not connected, too many
+	// waiting, the write failed), so the file is undecided.
+	HandOff(f ipc.UserFile, release func()) bool
 }
 
 // handoffTimeout bounds how long a handed-over handle stays open without an
@@ -37,7 +39,7 @@ type pendingHandoff struct {
 }
 
 // HandOff implements HandOffer.
-func (r *helperRuntime) HandOff(f ipc.UserFile, release func()) {
+func (r *helperRuntime) HandOff(f ipc.UserFile, release func()) bool {
 	if f.ID == "" {
 		f.ID = newHandoffID()
 	}
@@ -45,7 +47,7 @@ func (r *helperRuntime) HandOff(f ipc.UserFile, release func()) {
 	if r.conn == nil || len(r.handoffs) >= maxHandoffs {
 		r.mu.Unlock()
 		release() // no service to take it: the file isn't decided
-		return
+		return false
 	}
 	if r.handoffs == nil {
 		r.handoffs = map[string]*pendingHandoff{}
@@ -57,7 +59,9 @@ func (r *helperRuntime) HandOff(f ipc.UserFile, release func()) {
 	r.mu.Unlock()
 	if err != nil {
 		r.released(f.ID)
+		return false
 	}
+	return true
 }
 
 // released closes a handed-over handle (ack, timeout or failure); a second

@@ -111,18 +111,26 @@ func TestUserDestination(t *testing.T) {
 	}
 }
 
-// recordingHandoff is the helper's sink, as the channel sees it.
+// recordingHandoff is the helper's sink, as the channel sees it. With
+// refuse set it takes nothing, as a disconnected helper.
 type recordingHandoff struct {
-	mu    sync.Mutex
-	files []ipc.UserFile
+	mu     sync.Mutex
+	files  []ipc.UserFile
+	refuse bool
+	tries  int
 }
 
 func (r *recordingHandoff) Emit(events.Event) {}
-func (r *recordingHandoff) HandOff(f ipc.UserFile, release func()) {
+func (r *recordingHandoff) HandOff(f ipc.UserFile, release func()) bool {
 	r.mu.Lock()
-	r.files = append(r.files, f)
+	r.tries++
+	refuse := r.refuse
+	if !refuse {
+		r.files = append(r.files, f)
+	}
 	r.mu.Unlock()
 	release()
+	return !refuse
 }
 func (r *recordingHandoff) got() []ipc.UserFile {
 	r.mu.Lock()
@@ -173,5 +181,108 @@ func TestUserFolders_HandsOff(t *testing.T) {
 	// A sink that can't take files: the channel can't run.
 	if err := UserFolderChannels()[0].Run(ctx, c, &recordingSink{}); err == nil {
 		t.Error("ran without a hand-off sink")
+	}
+}
+
+// A late notification for a file already handed over (Windows reports the
+// size and last write of a closed file again) doesn't hand it over twice;
+// writing it again does.
+func TestUserFolders_UnchangedFileHandedOnce(t *testing.T) {
+	dir := t.TempDir() + `\`
+	path := filepath.Join(dir, "report.txt")
+	if err := os.WriteFile(path, []byte("TOPSECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := &recordingHandoff{}
+	w := newUserWatcher(policy.ChannelFileCloudSync, policy.FilesModule{}, sink)
+	w.roots = map[string]userRoot{strings.ToLower(dir): {path: dir, label: "OneDrive"}}
+	var unreadable atomic.Uint64
+
+	for i := 0; i < 2; i++ {
+		if _, st := w.handOff(path, &unreadable); st != openSkip {
+			t.Fatalf("hand-off %d: status %v, want openSkip (nothing left pending)", i, st)
+		}
+	}
+	if n := len(sink.got()); n != 1 {
+		t.Fatalf("an unchanged file was handed over %d times, want 1", n)
+	}
+
+	if err := os.WriteFile(path, []byte("TOPSECRET, longer now"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, st := w.handOff(path, &unreadable); st != openSkip {
+		t.Fatalf("after a write: status %v", st)
+	}
+	if n := len(sink.got()); n != 2 {
+		t.Fatalf("a rewritten file was handed over %d times in all, want 2", n)
+	}
+	if unreadable.Load() != 0 {
+		t.Fatalf("unreadable = %d", unreadable.Load())
+	}
+}
+
+// An equal-length rewrite with its last write set back is new content: the
+// change time moved, so it is handed over again.
+func TestUserFolders_TimestampRestoredRewriteHandedOver(t *testing.T) {
+	dir := t.TempDir() + `\`
+	path := filepath.Join(dir, "report.txt")
+	if err := os.WriteFile(path, []byte("harmless"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st0, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &recordingHandoff{}
+	w := newUserWatcher(policy.ChannelFileCloudSync, policy.FilesModule{}, sink)
+	w.roots = map[string]userRoot{strings.ToLower(dir): {path: dir, label: "OneDrive"}}
+	var unreadable atomic.Uint64
+	w.handOff(path, &unreadable)
+	w.handOff(path, &unreadable) // unchanged: not again
+	if n := len(sink.got()); n != 1 {
+		t.Fatalf("handed over %d times, want 1", n)
+	}
+
+	time.Sleep(20 * time.Millisecond) // a change time the clock can tell apart
+	// the same length, then the old last write put back
+	if err := os.WriteFile(path, []byte("TOPSECRT"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, st0.ModTime(), st0.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if st1, _ := os.Stat(path); st1.Size() != st0.Size() || !st1.ModTime().Equal(st0.ModTime()) {
+		t.Fatalf("setup: size %d mod %v, want %d %v", st1.Size(), st1.ModTime(), st0.Size(), st0.ModTime())
+	}
+	w.handOff(path, &unreadable)
+	if n := len(sink.got()); n != 2 {
+		t.Fatalf("a timestamp-restored rewrite was handed over %d times in all, want 2", n)
+	}
+}
+
+// A file the helper couldn't send (disconnected, too many waiting) isn't
+// remembered as handed over: the next notification sends it.
+func TestUserFolders_RefusedHandOffStaysEligible(t *testing.T) {
+	dir := t.TempDir() + `\`
+	path := filepath.Join(dir, "report.txt")
+	if err := os.WriteFile(path, []byte("TOPSECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := &recordingHandoff{refuse: true}
+	w := newUserWatcher(policy.ChannelFileCloudSync, policy.FilesModule{}, sink)
+	w.roots = map[string]userRoot{strings.ToLower(dir): {path: dir, label: "OneDrive"}}
+	var unreadable atomic.Uint64
+	w.handOff(path, &unreadable)
+	w.handOff(path, &unreadable)
+	if sink.tries != 2 || len(sink.got()) != 0 {
+		t.Fatalf("tries %d, taken %d: a refused file must be tried again", sink.tries, len(sink.got()))
+	}
+	sink.mu.Lock()
+	sink.refuse = false
+	sink.mu.Unlock()
+	w.handOff(path, &unreadable) // reconnected
+	w.handOff(path, &unreadable) // now taken: not again
+	if n := len(sink.got()); n != 1 || sink.tries != 3 {
+		t.Fatalf("taken %d tries %d, want 1 and 3", n, sink.tries)
 	}
 }
