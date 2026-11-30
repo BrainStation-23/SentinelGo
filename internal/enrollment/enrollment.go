@@ -224,9 +224,12 @@ func exchangeWith(ctx context.Context, src Source, id Identity, hc *http.Client)
 	}
 	c := supabase.New(src.ServerURL, src.AnonKey, func() string { return "" }, opts...)
 	if err := c.InvokeFunction(ctx, enrollFunction, body, &resp); err != nil {
-		// 400 is a request the backend won't take (an unsupported OS or
-		// a malformed token); sending it again gets the same answer.
-		if supabase.IsUnauthorized(err) || supabase.IsForbidden(err) || supabase.IsNotFound(err) ||
+		// agent-enroll refuses a token with 401 (invalid, used, expired) or
+		// 403 (another device, a disallowed build), and a request it won't
+		// take (an unsupported OS, a malformed token) with 400: sending it
+		// again gets the same answer. It never answers 404, so a 404 is a
+		// function that isn't deployed (yet) and is retried like an outage.
+		if supabase.IsUnauthorized(err) || supabase.IsForbidden(err) ||
 			supabase.StatusCode(err) == http.StatusBadRequest {
 			return Credentials{}, fmt.Errorf("%w: %v", ErrRejected, err)
 		}

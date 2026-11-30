@@ -279,6 +279,16 @@ func TestExchange_BadRequestIsRejected(t *testing.T) {
 	}
 }
 
+// agent-enroll never answers 404: a 404 is the function not deployed (yet),
+// so the token isn't cached as refused and the next attempt sends it again.
+func TestExchange_NotFoundIsRetried(t *testing.T) {
+	srv := enrollServer(t, 404, map[string]string{"code": "NOT_FOUND", "message": "Requested function was not found"}, nil)
+	_, err := exchangeWith(context.Background(), Source{Token: "t", ServerURL: srv.URL, AnonKey: "anon"}, Identity{}, srv.Client())
+	if err == nil || errors.Is(err, ErrRejected) {
+		t.Errorf("404: %v, want a transient error", err)
+	}
+}
+
 // Linux has no token enrollment (#563): even with a token, no request is
 // made and the token file is left alone.
 func TestEnroll_LinuxMakesNoRequest(t *testing.T) {

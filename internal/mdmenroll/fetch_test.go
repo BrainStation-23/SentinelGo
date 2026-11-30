@@ -108,20 +108,32 @@ func TestProfileFetcher_SignedProfile(t *testing.T) {
 		status   int
 		body     []byte
 		httpOnly bool
+		redirect bool // the MDM host answers 307 to another https server
 		mdmHost  string
 		wantSig  bool
 		hits     int
+		rpcCalls int // 2: the token may have been traded, so a new enrollment
 	}{
-		"signed":           {http.StatusOK, signed, false, "127.0.0.1", true, 1},
-		"used token (410)": {http.StatusGone, []byte(`{"error":"used"}`), false, "127.0.0.1", false, 1},
-		"can't sign (503)": {http.StatusServiceUnavailable, nil, false, "127.0.0.1", false, 1},
-		"not signed":       {http.StatusOK, []byte("<html>proxy page</html>"), false, "127.0.0.1", false, 1},
-		"too large":        {http.StatusOK, bigSigned, false, "127.0.0.1", false, 1},
-		"http, not https":  {http.StatusOK, signed, true, "127.0.0.1", false, 0},
+		"signed":            {http.StatusOK, signed, false, false, "127.0.0.1", true, 1, 1},
+		"used token (410)":  {http.StatusGone, []byte(`{"error":"used"}`), false, false, "127.0.0.1", false, 1, 1},
+		"can't sign (503)":  {http.StatusServiceUnavailable, nil, false, false, "127.0.0.1", false, 1, 1},
+		"sign failed (500)": {http.StatusInternalServerError, nil, false, false, "127.0.0.1", false, 1, 2},
+		"not signed":        {http.StatusOK, []byte("<html>proxy page</html>"), false, false, "127.0.0.1", false, 1, 2},
+		"too large":         {http.StatusOK, bigSigned, false, false, "127.0.0.1", false, 1, 2},
+		"http, not https":   {http.StatusOK, signed, true, false, "127.0.0.1", false, 0, 1},
 		// the token never leaves for a host the profile doesn't name
-		"another host": {http.StatusOK, signed, false, "mdm.example.com", false, 0},
+		"another host": {http.StatusOK, signed, false, false, "mdm.example.com", false, 0, 1},
+		// nor follows a redirect (a 307 would resend the body)
+		"redirect": {0, nil, false, true, "127.0.0.1", false, 1, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
+			elsewhere := 0
+			other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				elsewhere++
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(signed)
+			}))
+			defer other.Close()
 			hits := 0
 			web := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				hits++
@@ -129,6 +141,10 @@ func TestProfileFetcher_SignedProfile(t *testing.T) {
 				if r.Method != http.MethodPost || r.URL.Path != "/mdm/agent-profile" ||
 					json.NewDecoder(r.Body).Decode(&got) != nil || got.Token != token {
 					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if tc.redirect {
+					http.Redirect(w, r, other.URL+"/mdm/agent-profile", http.StatusTemporaryRedirect)
 					return
 				}
 				w.WriteHeader(tc.status)
@@ -140,34 +156,70 @@ func TestProfileFetcher_SignedProfile(t *testing.T) {
 				profileURL = strings.Replace(profileURL, "https://", "http://", 1)
 			}
 			unsigned := profileOn(tc.mdmHost)
-			want := unsigned
-			if tc.wantSig {
-				want = signed
-			}
+			rpcCalls := 0
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rpcCalls++
 				_ = json.NewEncoder(w).Encode(map[string]string{
-					"profile_base64": base64.StdEncoding.EncodeToString(unsigned),
+					// each call is a new enrollment: a new unsigned copy
+					"profile_base64": base64.StdEncoding.EncodeToString(append(unsigned, byte('0'+rpcCalls))),
 					"profile_url":    profileURL,
 					"profile_token":  token,
 				})
 			}))
 			defer api.Close()
+			want := append(append([]byte{}, unsigned...), byte('0'+tc.rpcCalls))
+			if tc.wantSig {
+				want = signed
+			}
 			var logs bytes.Buffer
 			log.SetOutput(&logs)
 			defer log.SetOutput(os.Stderr)
 
 			client := func() *supabase.Client { return supabase.New(api.URL, "anon", func() string { return "tok" }) }
+			// web.Client trusts both test servers, so only the redirect rule stops the hop
 			data, err := profileFetcher(client, nil, web.Client())(context.Background())
-			if err != nil || !bytes.Equal(data, want) || hits != tc.hits {
-				t.Fatalf("data %q err %v hits %d", data[:min(len(data), 16)], err, hits)
+			if err != nil || !bytes.Equal(data, want) || hits != tc.hits || rpcCalls != tc.rpcCalls || elsewhere != 0 {
+				t.Fatalf("data %q err %v hits %d rpc calls %d elsewhere %d", data[max(len(data)-8, 0):], err, hits, rpcCalls, elsewhere)
 			}
 			if strings.Contains(logs.String(), token) {
 				t.Fatalf("the token was logged: %s", logs.String())
 			}
-			if !tc.wantSig && !strings.Contains(logs.String(), "using the unsigned enrollment profile") {
+			if !tc.wantSig && !strings.Contains(logs.String(), "unsigned enrollment profile") {
 				t.Fatalf("the fallback wasn't logged: %q", logs.String())
 			}
 		})
+	}
+}
+
+// When the token may have been traded and the new enrollment can't be
+// fetched, the voided unsigned copy isn't returned as a success.
+func TestProfileFetcher_SpentTokenNoNewProfile(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	web := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer web.Close()
+	calls := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls > 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"profile_base64": base64.StdEncoding.EncodeToString([]byte(`<?xml version="1.0"?><plist><dict><key>ServerURL</key><string>https://127.0.0.1/mdm/connect</string></dict></plist>`)),
+			"profile_url":    web.URL + "/mdm/agent-profile",
+			"profile_token":  token,
+		})
+	}))
+	defer api.Close()
+	client := func() *supabase.Client { return supabase.New(api.URL, "anon", func() string { return "tok" }) }
+	data, err := profileFetcher(client, nil, web.Client())(context.Background())
+	if err == nil || data != nil || calls != 2 {
+		t.Fatalf("data %q err %v calls %d", data, err, calls)
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatalf("the token is in the error: %v", err)
 	}
 }
 

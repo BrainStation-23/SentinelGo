@@ -78,14 +78,18 @@ func TestHandOffReleases(t *testing.T) {
 	var released atomic.Int32
 	rel := func() { released.Add(1) }
 
-	r.HandOff(ipc.UserFile{}, rel) // not connected
+	if r.HandOff(ipc.UserFile{}, rel) { // not connected
+		t.Error("reported sent while disconnected")
+	}
 	if released.Load() != 1 {
 		t.Fatalf("not released while disconnected: %d", released.Load())
 	}
 	svc, helperEnd := pipePair(t)
 	r.attach(helperEnd)
 	go drain(svc)
-	r.HandOff(ipc.UserFile{ID: "a"}, rel)
+	if !r.HandOff(ipc.UserFile{ID: "a"}, rel) {
+		t.Error("not reported sent while connected")
+	}
 	eventually(t, "the timeout release", func() bool { return released.Load() == 2 })
 	r.released("a") // a late ack: nothing more
 	if released.Load() != 2 {
@@ -99,7 +103,9 @@ func TestHandOffReleases(t *testing.T) {
 	}
 	r.attach(helperEnd)
 	maxHandoffs = 0
-	r.HandOff(ipc.UserFile{ID: "c"}, rel)
+	if r.HandOff(ipc.UserFile{ID: "c"}, rel) {
+		t.Error("reported sent over the cap")
+	}
 	if released.Load() != 4 {
 		t.Errorf("not released over the cap: %d", released.Load())
 	}
