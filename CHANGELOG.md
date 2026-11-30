@@ -13,6 +13,71 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 ## [Unreleased]
 
+## [v5.0.1] - 2026-11-30
+
+### Added
+
+- Windows software inventory now reports each program's uninstall key name
+  (`product_code`, the ProductCode GUID for MSI installs), whether Windows hides
+  it from Apps & features (`system_component`), its parent key and release type
+  for updates and child components, the vendor homepage (`homepage_url`,
+  http(s) only), and the package family name of Microsoft Store apps. The
+  console uses them to match installed software to winget and Store packages.
+- Uninstall protection (Windows): with it switched on in the console, removing
+  the agent needs the device's uninstall token. The agent syncs the token's
+  hash from the console every 15 minutes (`agent_get_uninstall_protection`;
+  it never holds the token). The MSI's uninstall runs the new
+  `sentinelgo uninstall-check -token …` and fails without the right token
+  (`msiexec /x … UNINSTALL_TOKEN=…`); `sentinelgo -uninstall` takes
+  `-uninstall-token -` (read from stdin). Major upgrades never need it, and a
+  device that hasn't synced yet lets the uninstall through. A deterrent, not
+  tamper protection: an administrator can still remove the service by hand.
+  This is the first release with `uninstall-check`; set the backend's
+  `UNINSTALL_CHECK_MIN_VERSION` to it (#566).
+- **Enroll in MDM** on a Mac now shows the enrollment profile signed by the ComplianceOS server when the server offers it (ComplianceOS with BrainStation-23/Compliance-OS#1164), so macOS shows who it is from. If the signed copy can't be fetched, the agent shows the unsigned profile as before. (#570)
+
+### Changed
+
+- YARA: the engine is go-yara v0.11.1 (was v0.10.0), and the status reports `engine_version` `0.11.1` (#559).
+
+### Removed
+
+- The inventory no longer sends `status`, the top-level `tpm_version` (still
+  sent in `security_info.hardware_security`), `admin_grants` or the `yara`
+  summary, and package uploads no longer send `collected_at`. The server never
+  read them. The `X-Device-ID` header is no longer sent on DLP, audit-log and
+  MDM calls; the server identifies the device from the agent's token.
+- The agent no longer advertises the capabilities `users_inventory_v2`,
+  `exposure_scope_v1`, `local_admin_v1`, `windows_mdm_state_v1`,
+  `dlp_at_rest_v1` and `apple_mdm_state_v1`, which nothing on the server
+  checks. The features themselves are unchanged.
+
+### Fixed
+
+- Windows software inventory: an uninstall key name with leading or trailing
+  spaces is reported as it is, so it matches the key in the registry.
+- Token enrollment: a 404 from the server (enrollment not deployed yet) is
+  retried instead of marking the token as refused until a new one is staged.
+- A Linux agent no longer tries first-boot token enrollment, which the server
+  doesn't offer for Linux: it logs once that a per-device `config.json` is
+  needed, and `sentinelgo enroll` refuses the token instead of saving it.
+- A `400` answer from enrollment is now treated as a rejected token, and a
+  rejected token is not sent again until it is replaced.
+- File DLP on Windows: a network share or sync folder file the session helper
+  couldn't hand to the service is checked when it is next reported, and a
+  rewrite that keeps the size and puts the old modified time back is checked
+  again.
+- File DLP on Windows no longer checks a file in a network share or cloud
+  sync folder twice when Windows reports it again after it was closed; a
+  file is checked again only once it has been written to.
+- Uninstall protection: a sync answer without `enabled`, or with only one of
+  `salt` and `token_hash`, is refused and the stored protection is kept,
+  instead of being saved as protection off or as no token required.
+- macOS MDM enrollment: the signed profile's download doesn't follow
+  redirects, so its one-time token only goes to the MDM host. When the
+  download fails after the server may have used the token, the agent asks for
+  a new enrollment profile instead of installing one that no longer works.
+
 ## [v5.0.0] - 2026-11-20
 
 ### Added
@@ -708,7 +773,8 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 - First release recorded in this repository: the cross-platform agent that reports system metrics to Supabase as a heartbeat and runs as a Windows Service, systemd unit or launchd daemon.
 
-[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v5.0.0...HEAD
+[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v5.0.1...HEAD
+[v5.0.1]: https://github.com/BrainStation-23/SentinelGo/compare/v5.0.0...v5.0.1
 [v5.0.0]: https://github.com/BrainStation-23/SentinelGo/compare/v4.0.13...v5.0.0
 [v4.0.13]: https://github.com/BrainStation-23/SentinelGo/compare/v4.0.12...v4.0.13
 [v4.0.12]: https://github.com/BrainStation-23/SentinelGo/compare/v4.0.11...v4.0.12
