@@ -10,7 +10,7 @@ package agentuninstall
 
 import (
 	"fmt"
-	"path/filepath"
+	"path"
 	"strings"
 )
 
@@ -175,7 +175,9 @@ func BuildPlan(m Method, e Env) ([]Step, error) {
 // C:\SentinelGo). A folder is listed only if it is named SentinelGo, so a
 // binary run from elsewhere never removes that folder.
 func AgentDirs(goos, exePath, configPath string) []string {
-	dir, base := filepath.Dir, filepath.Base
+	// The target OS's path rules, not the host's: plans for every OS are
+	// built and tested on every host.
+	dir, base := path.Dir, path.Base
 	if goos == "windows" {
 		dir, base = winDir, winBase
 	}
