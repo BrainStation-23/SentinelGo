@@ -67,16 +67,16 @@ func TestCapabilities_PwshDependsOnDevice(t *testing.T) {
 var documentedCapabilities = map[string][]string{
 	"linux": {
 		"script_inline_body_v1", "task_artifacts_v1", "desktop_notify_v1", "dlp_warn_v1",
-		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1",
+		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1", "agent_uninstall_v1",
 	},
 	"darwin": {
 		"script_inline_body_v1", "task_artifacts_v1", "desktop_notify_v1", "dlp_warn_v1",
-		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1",
+		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1", "agent_uninstall_v1",
 		"mdm_enroll_v1",
 	},
 	"windows": {
 		"script_inline_body_v1", "task_artifacts_v1", "desktop_notify_v1", "dlp_warn_v1",
-		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1",
+		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1", "agent_uninstall_v1",
 		"mdm_sync_v1", "mdm_enroll_v1", "mdm_unenroll_v1", "admin_password_rotation_v1", "dlp_network_control_v1",
 	},
 }

@@ -28,7 +28,15 @@ var AgentCapabilities = []string{
 	"yara_scan_v1",          // YARA ruleset sync, scans, match events (#404, #416). Server: agent_get_yara_ruleset sends a disabled bundle without it
 	"yara_on_write_v1",      // scan files written into watched folders (#418). Server: bundle on_write only for agents with it
 	"yara_scan_report_v1",   // scan progress and richer scan_summary (#497). Server: agent_enqueue_yara_events accepts scan_progress only with it
+	CapabilityAgentUninstall,
 }
+
+// CapabilityAgentUninstall means the agent runs the agent-uninstall native
+// task: it fetches the uninstall token with agent_get_uninstall_grant and
+// removes itself (#578, contract: Compliance-OS#1247). Every OS, both builds.
+// Server: native command → capability map, and the device page's Uninstall
+// agent.
+const CapabilityAgentUninstall = "agent_uninstall_v1"
 
 // RetiredCapabilities were advertised once and dropped because nothing on
 // the server checks them (#563). Their names must never be reused, so an

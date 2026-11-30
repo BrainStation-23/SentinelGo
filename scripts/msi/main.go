@@ -40,12 +40,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"sentinelgo/internal/agentuninstall"
 )
 
 // UpgradeCode identifies the SentinelGo agent MSI across all versions and
 // flavors. Never change it: MSIs with another UpgradeCode don't upgrade each
-// other.
-const UpgradeCode = "{80615706-0C1E-43A0-8101-8F2B18A05C7B}"
+// other. agent-uninstall finds the installed product by it (#578).
+const UpgradeCode = agentuninstall.GenericMSIUpgradeCode
 
 // The agent builds (#547): the slugs of Compliance-OS's agent_flavors.
 // FlavorFull is the build the manifest's top-level msi and pkg describe.

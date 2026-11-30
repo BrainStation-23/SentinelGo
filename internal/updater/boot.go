@@ -69,6 +69,10 @@ func registerBoot(m *Marker, markerPath string) {
 	}
 }
 
+// UnregisterBootWatchdog removes the update watchdog's boot job, if any:
+// agent-uninstall's cleanup (#578).
+func UnregisterBootWatchdog() { unregisterBoot() }
+
 // unregisterBoot removes the boot job, logging on error.
 func unregisterBoot() {
 	if err := unregisterBootWatchdogFn(); err != nil && !errors.Is(err, errBootUnsupported) {
