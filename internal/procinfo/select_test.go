@@ -1,6 +1,7 @@
 package procinfo
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -98,5 +99,32 @@ func TestInstallPaths(t *testing.T) {
 		if len(paths) != 2 || filepath.Base(paths[0]) != "sentinelgo.exe" || paths[1] != `C:\SentinelGo\sentinelgo.exe` {
 			t.Errorf("InstallPaths() = %v", paths)
 		}
+	}
+}
+
+// The kernel reports an executable with symlinks resolved, so an install path
+// under a symlinked folder still has to match.
+func TestSelectAgents_InstallPathThroughSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks needs a privilege on Windows")
+	}
+	fakeVersion(t)
+	target := t.TempDir()
+	exe := filepath.Join(target, "sentinelgo")
+	if err := os.WriteFile(exe, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "opt")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := filepath.Join(link, "sentinelgo")
+	got := selectAgents([]candidate{{pid: 5, exe: resolved, ownerOK: true}}, []string{inst}, "", 1)
+	if len(got) != 1 {
+		t.Fatalf("selectAgents(%q) with install path %q = %+v, want a match", resolved, inst, got)
 	}
 }

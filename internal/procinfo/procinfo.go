@@ -154,8 +154,21 @@ func matchInstalled(exe string, installed []string) string {
 	return ""
 }
 
-// samePath compares two executable paths, ignoring case on Windows.
-func samePath(a, b string) bool {
+// samePath reports whether exe, as the kernel reports it, is the file at
+// known, ignoring case on Windows. known is a fixed path (an install path or
+// os.Executable), never process data, so it's also compared with its
+// symlinks resolved: the kernel reports the resolved path (macOS gives
+// /private/var/... for /var/...).
+func samePath(exe, known string) bool {
+	exe = filepath.Clean(exe)
+	if equalPath(exe, known) {
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(known)
+	return err == nil && equalPath(exe, resolved)
+}
+
+func equalPath(a, b string) bool {
 	a, b = filepath.Clean(a), filepath.Clean(b)
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(a, b)
