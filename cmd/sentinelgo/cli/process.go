@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	svcsub "sentinelgo/cmd/sentinelgo/service"
@@ -170,11 +171,7 @@ func showSentinelGoStatus() error {
 	}
 	fmt.Printf("Found %d SentinelGo process(es):\n", len(processes))
 	for _, proc := range processes {
-		status := "unknown"
-		if proc.CmdLine != "" {
-			status = "running"
-		}
-		fmt.Printf("  PID: %-8d Version: %-12s Status: %s\n", proc.PID, proc.Version, status)
+		fmt.Printf("  PID: %-8d Version: %-12s Status: %s  %s\n", proc.PID, proc.Version, strings.ToLower(proc.Status), proc.Exe)
 	}
 	return nil
 }

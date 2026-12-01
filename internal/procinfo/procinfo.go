@@ -1,27 +1,43 @@
+// Package procinfo finds the running SentinelGo agent for `sentinelgo -stop`
+// and `-status`.
+//
+// Those commands usually run as root or Administrator, so nothing here may
+// trust what another user can put in the process list (#580). A process is
+// the agent only when its executable, as the kernel reports it (not its
+// command line), is an installed agent binary, and on Linux and macOS when it
+// runs as root. The version of another process comes from the installed
+// binary at a fixed path, never from a path read out of process data.
 package procinfo
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
-	"sentinelgo/internal/binpath"
+	"github.com/shirou/gopsutil/v4/process"
+
+	"sentinelgo/internal/config"
 )
 
-// versionFlag is the short-form version flag SentinelGo binaries accept,
-// checked both when parsing another process's command line and when probing
-// a binary directly.
+// versionFlag is the flag that makes a SentinelGo binary print its version.
 const versionFlag = "-version"
 
-// ProcessInfo contains information about a running SentinelGo process
+// unknownVersion is reported when a process's version can't be learned.
+const unknownVersion = "unknown"
+
+// versionTimeout bounds `<installed binary> -version`.
+const versionTimeout = 5 * time.Second
+
+// ProcessInfo describes one running SentinelGo agent process.
 type ProcessInfo struct {
 	PID     int
 	Version string
-	CmdLine string
+	Exe     string // the executable path the kernel reports
 	Status  string
 }
 
@@ -41,135 +57,147 @@ func GetCheckpointPath() string {
 	}
 }
 
-// ExtractVersionFromCmd tries to extract version from command line arguments
-func ExtractVersionFromCmd(cmdLine string) string {
-	// Look for -version flag in command line
-	if strings.Contains(cmdLine, "-version=") {
-		parts := strings.Split(cmdLine, "-version=")
-		if len(parts) > 1 {
-			version := strings.Split(parts[1], " ")[0]
-			return strings.Trim(version, `"`)
+// InstallPaths returns where the installers put the agent binary on this OS.
+// Each directory is writable only by root, SYSTEM or Administrators.
+func InstallPaths() []string {
+	switch runtime.GOOS {
+	case "windows":
+		pf := os.Getenv("ProgramFiles")
+		if pf == "" {
+			pf = `C:\Program Files`
 		}
-	}
-
-	// Look for version flag as separate argument
-	if strings.Contains(cmdLine, versionFlag) || strings.Contains(cmdLine, "--version") {
-		// Try to find version after the flag
-		parts := strings.Fields(cmdLine)
-		for i, part := range parts {
-			if (part == versionFlag || part == "--version") && i+1 < len(parts) {
-				return strings.Trim(parts[i+1], `"`)
-			}
+		return []string{
+			filepath.Join(pf, "SentinelGo", "sentinelgo.exe"), // MSI
+			`C:\SentinelGo\sentinelgo.exe`,                    // install.bat
 		}
+	case "linux", "darwin":
+		return []string{"/opt/sentinelgo/sentinelgo"}
+	default:
+		return nil
 	}
-
-	return "unknown"
 }
 
-// resolveVersion tries ExtractVersionFromCmd first (fast, no subprocess),
-// falling back to actually invoking the binary with -version.
-func resolveVersion(cmdLine string) string {
-	version := ExtractVersionFromCmd(cmdLine)
-	if version == "unknown" {
-		version = GetBinaryVersion(cmdLine)
-	}
-	return version
+// candidate is one entry of the process list, reduced to what the checks need.
+type candidate struct {
+	pid     int
+	exe     string // as the kernel reports it; "" when it couldn't be read
+	ownerOK bool   // runs as root (Linux, macOS); always true on Windows
 }
 
-// tasklistCmdLineField is the index of the command-line column read from a
-// `tasklist /fo csv /v` row, so a row needs at least tasklistCmdLineField+1 fields.
-const tasklistCmdLineField = 8
+// Seams for tests.
+var (
+	listCandidates = listSystemCandidates
+	installPaths   = InstallPaths
+	selfExe        = os.Executable
+	runVersion     = runInstalledVersion
+)
 
-// parseWindowsProcessLine parses one line of `tasklist /fo csv /v` output,
-// returning a zero-value ProcessInfo (PID 0) when the line isn't a
-// sentinelgo.exe entry or doesn't have enough CSV fields.
-func parseWindowsProcessLine(line string) ProcessInfo {
-	var info ProcessInfo
-	if !strings.Contains(line, "sentinelgo.exe") {
-		return info
+// FindProcesses returns the running SentinelGo agent processes, other than
+// this one. It never runs a binary named by process data.
+func FindProcesses() ([]ProcessInfo, error) {
+	cands, err := listCandidates()
+	if err != nil {
+		return nil, err
 	}
-	fields := strings.Split(line, ",")
-	if len(fields) <= tasklistCmdLineField {
-		return info
-	}
-	pid, _ := strconv.Atoi(strings.Trim(fields[1], `"`))
-	info.PID = pid
-	info.CmdLine = strings.Trim(fields[tasklistCmdLineField], `"`)
-	info.Status = "Running"
-	info.Version = resolveVersion(info.CmdLine)
-	return info
+	self, _ := selfExe()
+	return selectAgents(cands, installPaths(), self, os.Getpid()), nil
 }
 
-// unixProcessLineExclusions filters out `ps aux` lines that merely mention
-// "sentinelgo" incidentally (the grep command itself, or a service manager
-// / log viewer / editor showing it) rather than being the process itself.
-var unixProcessLineExclusions = []string{"grep", "systemctl", "journalctl", "editor"}
-
-// parseUnixProcessLine parses one line of `ps aux` output, returning a
-// zero-value ProcessInfo (PID 0) when the line isn't a real sentinelgo
-// process entry or doesn't have enough whitespace-separated fields.
-func parseUnixProcessLine(line string) ProcessInfo {
-	var info ProcessInfo
-	if !strings.Contains(line, "sentinelgo") {
-		return info
-	}
-	for _, excl := range unixProcessLineExclusions {
-		if strings.Contains(line, excl) {
-			return info
-		}
-	}
-	fields := strings.Fields(line)
-	if len(fields) < 11 {
-		return info
-	}
-	pid, _ := strconv.Atoi(fields[1])
-	info.PID = pid
-	info.CmdLine = strings.Join(fields[10:], " ")
-	info.Status = "Running"
-	info.Version = resolveVersion(info.CmdLine)
-	return info
-}
-
-// ParseProcessOutput parses the output of process listing commands
-func ParseProcessOutput(output string) []ProcessInfo {
-	var processes []ProcessInfo
-
-	for _, line := range strings.Split(output, "\n") {
-		if strings.TrimSpace(line) == "" {
+// selectAgents keeps the candidates whose executable is an installed agent
+// binary or this binary, and whose owner passed the check, and fills in each
+// one's version.
+func selectAgents(cands []candidate, installed []string, self string, selfPID int) []ProcessInfo {
+	var out []ProcessInfo
+	versions := map[string]string{}
+	for _, c := range cands {
+		if c.pid == selfPID || c.pid <= 0 || !c.ownerOK || c.exe == "" {
 			continue
 		}
-
-		var info ProcessInfo
-		switch runtime.GOOS {
-		case "windows":
-			info = parseWindowsProcessLine(line)
-		case "linux", "darwin":
-			info = parseUnixProcessLine(line)
+		exe := normalizeExe(c.exe)
+		var version string
+		switch {
+		case self != "" && samePath(exe, self):
+			version = currentVersion()
+		case matchInstalled(exe, installed) != "":
+			path := matchInstalled(exe, installed)
+			v, ok := versions[path]
+			if !ok {
+				v = runVersion(path)
+				versions[path] = v
+			}
+			version = v
+		default:
+			continue
 		}
-
-		if info.PID > 0 {
-			processes = append(processes, info)
-		}
+		out = append(out, ProcessInfo{PID: c.pid, Version: version, Exe: exe, Status: "Running"})
 	}
-
-	return processes
+	return out
 }
 
-// resolveBinaryPath extracts the executable from cmdLine's first field,
-// resolving it against PATH when it's a bare name (non-Windows only, since
-// Windows process command lines are already absolute paths).
-func resolveBinaryPath(cmdLine string) string {
-	parts := strings.Fields(cmdLine)
-	if len(parts) == 0 {
-		return ""
+// normalizeExe cleans an executable path. On Linux, /proc/<pid>/exe gets a
+// " (deleted)" suffix once the self-updater has replaced the file, and the
+// old agent is still the agent.
+func normalizeExe(exe string) string {
+	if runtime.GOOS == "linux" {
+		exe = strings.TrimSuffix(exe, " (deleted)")
 	}
-	binaryPath := parts[0]
-	if !strings.Contains(binaryPath, "/") && runtime.GOOS != "windows" {
-		if path, err := exec.LookPath(binaryPath); err == nil {
-			binaryPath = path
+	return filepath.Clean(exe)
+}
+
+// matchInstalled returns the entry of installed that exe is, or "".
+func matchInstalled(exe string, installed []string) string {
+	for _, p := range installed {
+		if samePath(exe, p) {
+			return p
 		}
 	}
-	return binaryPath
+	return ""
+}
+
+// samePath reports whether exe, as the kernel reports it, is the file at
+// known, ignoring case on Windows. known is a fixed path (an install path or
+// os.Executable), never process data, so it's also compared with its
+// symlinks resolved: the kernel reports the resolved path (macOS gives
+// /private/var/... for /var/...).
+func samePath(exe, known string) bool {
+	exe = filepath.Clean(exe)
+	if equalPath(exe, known) {
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(known)
+	return err == nil && equalPath(exe, resolved)
+}
+
+func equalPath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func currentVersion() string {
+	if config.Version == "" {
+		return unknownVersion
+	}
+	return config.Version
+}
+
+// runInstalledVersion runs `<path> -version`. path is always an entry of
+// InstallPaths, a fixed location only an administrator can write, never a
+// path taken from the process list.
+func runInstalledVersion(path string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
+	defer cancel()
+	// #nosec G204 -- path is a fixed install location from InstallPaths, not process data
+	output, err := exec.CommandContext(ctx, path, versionFlag).Output()
+	if err != nil {
+		return unknownVersion
+	}
+	if version := extractVersionFromOutput(string(output)); version != "" {
+		return version
+	}
+	return unknownVersion
 }
 
 // extractVersionFromOutput scans `<binary> -version` output for the first
@@ -189,62 +217,25 @@ func extractVersionFromOutput(output string) string {
 	return ""
 }
 
-// GetBinaryVersion tries to get version from the binary executable
-func GetBinaryVersion(cmdLine string) string {
-	binaryPath := resolveBinaryPath(cmdLine)
-	if binaryPath == "" {
-		return "unknown"
-	}
-
-	// #nosec G204 - binaryPath is a controlled path from self-update process
-	output, err := exec.Command(binaryPath, versionFlag).Output()
+// listSystemCandidates reads the process table through gopsutil: the
+// executable comes from /proc/<pid>/exe (Linux), proc_pidpath (macOS) or
+// QueryFullProcessImageNameW (Windows), none of which a process can set for
+// itself. Processes whose executable can't be read are left out.
+func listSystemCandidates() ([]candidate, error) {
+	procs, err := process.Processes()
 	if err != nil {
-		return "unknown"
+		return nil, fmt.Errorf("list processes: %w", err)
 	}
-
-	if version := extractVersionFromOutput(string(output)); version != "" {
-		return version
-	}
-	return "unknown"
-}
-
-// FindProcesses finds all running SentinelGo processes
-func FindProcesses() ([]ProcessInfo, error) {
-	var cmd *exec.Cmd
-
-	switch runtime.GOOS {
-	case "windows":
-		// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
-		cmd = exec.Command(binpath.Resolve("tasklist"), "/fi", "imagename eq sentinelgo.exe", "/fo", "csv", "/v")
-	case "linux", "darwin":
-		// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
-		cmd = exec.Command(binpath.Resolve("ps"), "aux")
-	default:
-		return nil, fmt.Errorf("unsupported OS: %s", runtime.GOOS)
-	}
-
-	// Add timeout to prevent goroutine leaks in tests
-	type result struct {
-		output []byte
-		err    error
-	}
-
-	resultChan := make(chan result, 1)
-	go func() {
-		output, err := cmd.Output()
-		resultChan <- result{output, err}
-	}()
-
-	select {
-	case res := <-resultChan:
-		if res.err != nil {
-			return nil, res.err
+	out := make([]candidate, 0, 8)
+	for _, p := range procs {
+		exe, err := p.Exe()
+		if err != nil || exe == "" {
+			continue
 		}
-		return ParseProcessOutput(string(res.output)), nil
-	case <-time.After(5 * time.Second):
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
+		if !strings.Contains(strings.ToLower(filepath.Base(exe)), "sentinelgo") {
+			continue // cheap pre-filter; the real check is selectAgents
 		}
-		return nil, fmt.Errorf("process listing timed out after 5 seconds")
+		out = append(out, candidate{pid: int(p.Pid), exe: exe, ownerOK: ownerAllowed(p)})
 	}
+	return out, nil
 }
