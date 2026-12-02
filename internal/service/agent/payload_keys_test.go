@@ -27,7 +27,7 @@ var inventoryKeys = []string{
 	"build_flavor", "build_features", "fqdn", "chassis_type", "kernel_version",
 	"gpus", "disks", "firmware", "network_adapters", "peripherals",
 	"audio_devices", "printers", "os_information", "security_info", "mdm",
-	"power_telemetry", "sessions", "capabilities",
+	"power_telemetry", "sessions", "capabilities", "consent_mode",
 	"local_admin_members", "signed_in_users", "last_signed_in_user", "identity_join",
 }
 

@@ -7,6 +7,7 @@ import (
 
 	"sentinelgo/internal/binpath"
 	"sentinelgo/internal/buildflavor"
+	"sentinelgo/internal/consent/dialog"
 )
 
 // AgentCapabilities are the task features this binary supports, sent in the
@@ -28,7 +29,15 @@ var AgentCapabilities = []string{
 	"yara_scan_v1",          // YARA ruleset sync, scans, match events (#404, #416). Server: agent_get_yara_ruleset sends a disabled bundle without it
 	"yara_on_write_v1",      // scan files written into watched folders (#418). Server: bundle on_write only for agents with it
 	"yara_scan_report_v1",   // scan progress and richer scan_summary (#497). Server: agent_enqueue_yara_events accepts scan_progress only with it
+	CapabilityAgentUninstall,
 }
+
+// CapabilityAgentUninstall means the agent runs the agent-uninstall native
+// task: it fetches the uninstall token with agent_get_uninstall_grant and
+// removes itself (#578, contract: Compliance-OS#1247). Every OS, both builds.
+// Server: native command → capability map, and the device page's Uninstall
+// agent.
+const CapabilityAgentUninstall = "agent_uninstall_v1"
 
 // RetiredCapabilities were advertised once and dropped because nothing on
 // the server checks them (#563). Their names must never be reused, so an
@@ -41,6 +50,15 @@ var RetiredCapabilities = []string{
 	"dlp_at_rest_v1",       // #331
 	"apple_mdm_state_v1",   // #349
 }
+
+// CapabilityCommandConsent means the agent asks the device's owner before a
+// command a person started runs, and enforces it locally (#581, Agent
+// contract v1 §1 in Compliance-OS#1277). Advertised per OS once its dialog
+// works: Windows (#584), macOS (#586), and Linux with zenity or kdialog
+// installed (#587). It must match consent.PromptSupported on the device
+// (TestPromptSupportedMatchesCapability). Server: routes the device-side
+// approval to the device instead of the portal.
+const CapabilityCommandConsent = "command_consent_v1"
 
 // CapabilityScriptPwsh means .ps1 scripts run under PowerShell 7 (pwsh) on
 // macOS and Linux (#222). It depends on the device, so Capabilities adds it
@@ -75,6 +93,11 @@ const CapabilityAdminPasswordRotation = "admin_password_rotation_v1" // #nosec G
 // (#427, Compliance-OS#910). Windows only. Server: the policy bundle
 // carries network_control only for agents with it.
 const CapabilityDLPNetworkControl = "dlp_network_control_v1"
+
+// linuxConsentDialog is dialog.Available: on Linux, whether zenity or
+// kdialog is installed (#587). Checked on every call, like pwsh. A var so
+// tests can stub it.
+var linuxConsentDialog = dialog.Available
 
 // goos is runtime.GOOS; a var so tests can check other platforms' lists.
 var goos = runtime.GOOS
@@ -114,8 +137,9 @@ var ReadOnlyLacks = []string{
 	CapabilityAdminPasswordRotation, CapabilityMDMSync, CapabilityMDMUnenroll, // DeviceActions
 	"dlp_warn_v1", CapabilityDLPNetworkControl, // DLPEnforcement
 	"yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1", // YARA
-	"desktop_notify_v1", // NotifyUser
-	CapabilityMDMEnroll, // MDMEnroll
+	"desktop_notify_v1",      // NotifyUser
+	CapabilityMDMEnroll,      // MDMEnroll
+	CapabilityCommandConsent, // Scripts: no commands a person starts, so nothing to ask
 }
 
 // deviceCapabilities is every capability of the full build on this device.
@@ -124,12 +148,16 @@ func deviceCapabilities() []string {
 	if pwshInstalled() {
 		caps = append(caps, CapabilityScriptPwsh)
 	}
+	if goos == "linux" && linuxConsentDialog() {
+		caps = append(caps, CapabilityCommandConsent)
+	}
+
 	switch goos {
 	case "darwin":
-		caps = append(caps, CapabilityMDMEnroll)
+		caps = append(caps, CapabilityMDMEnroll, CapabilityCommandConsent)
 	case "windows":
 		caps = append(caps, CapabilityMDMSync, CapabilityMDMEnroll, CapabilityMDMUnenroll, CapabilityAdminPasswordRotation,
-			CapabilityDLPNetworkControl)
+			CapabilityDLPNetworkControl, CapabilityCommandConsent)
 	}
 	return caps
 }

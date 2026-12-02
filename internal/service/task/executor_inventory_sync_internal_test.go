@@ -71,11 +71,11 @@ func exitScript(code string) map[string]interface{} {
 }
 
 func kindScriptTask(id, kind, exitCode string) taskstore.Task {
-	return taskstore.Task{ID: id, Slug: "usb-storage-disable", CommandKind: kind, Scripts: exitScript(exitCode)}
+	return taskstore.Task{Provenance: "policy", ID: id, Slug: "usb-storage-disable", CommandKind: kind, Scripts: exitScript(exitCode)}
 }
 
 func nativeTask(id, slug string) taskstore.Task {
-	return taskstore.Task{ID: id, Slug: slug, CommandKind: taskstore.CommandKindNative}
+	return taskstore.Task{Provenance: "policy", ID: id, Slug: slug, CommandKind: taskstore.CommandKindNative}
 }
 
 // runBatch stores tasks in order, runs one ExecutePendingTasks pass and
@@ -128,7 +128,8 @@ func TestInventorySync_SystemScriptTimedOut(t *testing.T) {
 		t.Skip("a killed cmd.exe can keep the temp dir busy past test cleanup")
 	}
 	tk := taskstore.Task{
-		ID: "t1", Slug: "os-update", CommandKind: taskstore.CommandKindSystem,
+		Provenance: "policy",
+		ID:         "t1", Slug: "os-update", CommandKind: taskstore.CommandKindSystem,
 		Payload: map[string]interface{}{"timeout_minutes": 0.002},
 		Scripts: map[string]interface{}{runtime.GOOS: map[string]interface{}{"filename": "run.sh", "body": "exec sleep 5\n"}},
 	}
@@ -313,7 +314,8 @@ func TestRunTask_NativeKindWithoutHandler(t *testing.T) {
 	client := &fakeTaskClient{}
 	s, _ := newExecutorFixture(t, client, srv.URL)
 	tk := taskstore.Task{
-		ID: "t1", Slug: "future-native", CommandKind: taskstore.CommandKindNative,
+		Provenance: "policy",
+		ID:         "t1", Slug: "future-native", CommandKind: taskstore.CommandKindNative,
 		Scripts: map[string]interface{}{runtime.GOOS: map[string]interface{}{"path": "x/run.sh"}},
 	}
 	seedTasks(t, s.pollingSvc, tk)
@@ -343,7 +345,7 @@ func TestRunTask_KindMismatchRunsNativeAndWarnsOnce(t *testing.T) {
 		runs++
 		return "enabled", nil
 	}
-	tk := taskstore.Task{ID: "t1", Slug: "firewall-enable", CommandKind: taskstore.CommandKindSystem}
+	tk := taskstore.Task{Provenance: "policy", ID: "t1", Slug: "firewall-enable", CommandKind: taskstore.CommandKindSystem}
 	for i := 0; i < 2; i++ {
 		if _, err := s.runTask(context.Background(), tk); err != nil {
 			t.Fatalf("runTask: %v", err)

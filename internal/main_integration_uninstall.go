@@ -5,21 +5,33 @@ import (
 	"log"
 	"runtime"
 
+	"sentinelgo/internal/agentuninstall"
 	"sentinelgo/internal/config"
 	"sentinelgo/internal/scheduler"
 	authsvc "sentinelgo/internal/service/auth"
+	"sentinelgo/internal/service/task/native"
 	"sentinelgo/internal/supabase"
 	"sentinelgo/internal/uninstallprotect"
 )
 
-// startUninstallProtection schedules the uninstall token sync (#566).
-// Windows only: the console shows a device's token on Windows devices, and
-// only the MSI runs the check. Both builds have it: it stops a removal and
-// changes nothing on the device.
+// startUninstallProtection schedules the uninstall token sync (#566) and
+// sets up agent-uninstall (#578). The sync is Windows only: the console
+// shows a device's token on Windows devices, and only the MSI runs the
+// check. Both builds have both: the sync stops a removal and changes nothing
+// on the device, and removing the agent changes only the agent.
 func (mi *MainIntegration) startUninstallProtection() {
-	if runtime.GOOS != "windows" || mi.cfg.Path == "" {
+	if mi.cfg.Path == "" {
 		return
 	}
+	var s *uninstallprotect.Syncer
+	if runtime.GOOS == "windows" {
+		s = mi.scheduleUninstallProtection()
+	}
+	mi.setAgentUninstallHooks(s)
+}
+
+// scheduleUninstallProtection adds the sync task and returns its syncer.
+func (mi *MainIntegration) scheduleUninstallProtection() *uninstallprotect.Syncer {
 	cfg := mi.cfg
 	s := uninstallprotect.NewSyncer(
 		func() uninstallprotect.RPC { return supabase.FromConfig(cfg) },
@@ -34,6 +46,26 @@ func (mi *MainIntegration) startUninstallProtection() {
 	if err != nil {
 		log.Printf("Warning: uninstall protection sync not scheduled: %v", err)
 	}
+	return s
+}
+
+// setAgentUninstallHooks gives agent-uninstall (#578) its server calls. s
+// is nil where the agent doesn't sync the protection state.
+func (mi *MainIntegration) setAgentUninstallHooks(s *uninstallprotect.Syncer) {
+	cfg := mi.cfg
+	retry := agentuninstall.Retrier(authRetrier(cfg, mi.authSvc))
+	hooks := &native.AgentUninstallHooks{
+		Grant: func(ctx context.Context, taskID string) (string, error) {
+			return agentuninstall.Grant(ctx, supabase.FromConfig(cfg), retry, taskID)
+		},
+		Report: func(ctx context.Context, r agentuninstall.Report) error {
+			return agentuninstall.SendReport(ctx, supabase.FromConfig(cfg), retry, r)
+		},
+	}
+	if s != nil {
+		hooks.SyncProtection = s.SyncNow
+	}
+	native.SetAgentUninstall(hooks)
 }
 
 // uninstallProtectionHandler syncs unless the session is degraded (the

@@ -67,23 +67,26 @@ func TestCapabilities_PwshDependsOnDevice(t *testing.T) {
 var documentedCapabilities = map[string][]string{
 	"linux": {
 		"script_inline_body_v1", "task_artifacts_v1", "desktop_notify_v1", "dlp_warn_v1",
-		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1",
+		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1", "agent_uninstall_v1",
 	},
 	"darwin": {
 		"script_inline_body_v1", "task_artifacts_v1", "desktop_notify_v1", "dlp_warn_v1",
-		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1",
-		"mdm_enroll_v1",
+		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1", "agent_uninstall_v1",
+		"mdm_enroll_v1", "command_consent_v1",
 	},
 	"windows": {
 		"script_inline_body_v1", "task_artifacts_v1", "desktop_notify_v1", "dlp_warn_v1",
-		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1",
+		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1", "agent_uninstall_v1",
 		"mdm_sync_v1", "mdm_enroll_v1", "mdm_unenroll_v1", "admin_password_rotation_v1", "dlp_network_control_v1",
+		"command_consent_v1",
 	},
 }
 
 func TestCapabilities_MatchDocumentedList(t *testing.T) {
 	defer func(g string, p func() bool) { goos, pwshInstalled = g, p }(goos, pwshInstalled)
 	pwshInstalled = func() bool { return false }
+	defer func(d func() bool) { linuxConsentDialog = d }(linuxConsentDialog)
+	linuxConsentDialog = func() bool { return false }
 	for os, want := range documentedCapabilities {
 		goos = os
 		if got := Capabilities(); !slices.Equal(got, want) {
@@ -238,5 +241,23 @@ func TestWithoutReadOnlyLacks(t *testing.T) {
 	got := withoutReadOnlyLacks([]string{"script_inline_body_v1", "yara_scan_v1", CapabilityMDMEnroll, "packages_v1"})
 	if !slices.Equal(got, []string{"packages_v1"}) {
 		t.Errorf("withoutReadOnlyLacks = %v", got)
+	}
+}
+
+// Linux advertises command_consent_v1 only with a dialog tool installed
+// (#587, option A); Windows and macOS always do.
+func TestCapabilities_LinuxConsentDialog(t *testing.T) {
+	defer func(g string, p, d func() bool) { goos, pwshInstalled, linuxConsentDialog = g, p, d }(goos, pwshInstalled, linuxConsentDialog)
+	pwshInstalled = func() bool { return false }
+	for _, installed := range []bool{false, true} {
+		linuxConsentDialog = func() bool { return installed }
+		for _, os := range []string{"linux", "darwin", "windows"} {
+			goos = os
+			got := slices.Contains(Capabilities(), CapabilityCommandConsent)
+			want := os != "linux" || installed
+			if got != want {
+				t.Errorf("%s, dialog tool installed=%v: command_consent_v1 = %v, want %v", os, installed, got, want)
+			}
+		}
 	}
 }

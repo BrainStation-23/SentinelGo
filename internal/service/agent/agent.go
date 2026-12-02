@@ -8,6 +8,7 @@ import (
 
 	"sentinelgo/internal/buildflavor"
 	"sentinelgo/internal/config"
+	"sentinelgo/internal/consent"
 	"sentinelgo/internal/constants"
 	"sentinelgo/internal/httpx"
 	"sentinelgo/internal/osinfo/shared"
@@ -64,6 +65,10 @@ type AgentUpdatePayload struct {
 	// v1 §6). Always sent, even empty, so the backend can tell "none" from
 	// an agent too old to report them.
 	Capabilities []string `json:"capabilities"`
+	// ConsentMode is who gives the device-side consent for commands, owner
+	// or custodian, pinned on the device (#581, contract v1 §1). The server
+	// stores it in agents.consent_mode; it never sets it.
+	ConsentMode string `json:"consent_mode,omitempty"`
 	// local_admin_members, signed_in_users, last_signed_in_user and
 	// identity_join (#223), at the top level next to local_users. A list
 	// that couldn't be read is sent as null.
@@ -107,6 +112,9 @@ func NewAgentService() *AgentService {
 // UpdateAgentInfo updates agent information via the agent_enqueue_inventory RPC.
 func (s *AgentService) UpdateAgentInfo(ctx context.Context, cfg *config.Config, sysInfo *shared.SystemInfo) error {
 	payload := buildPayload(sysInfo)
+	if cfg != nil && cfg.Path != "" {
+		payload.ConsentMode = string(consent.LoadMode(consent.ModePath(cfg.Path)))
+	}
 	if f := sessionsSource.Load(); f != nil {
 		payload.Sessions = (*f)()
 	}

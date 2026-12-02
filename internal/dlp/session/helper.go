@@ -72,6 +72,9 @@ type HelperOptions struct {
 	// AskOverride shows the block_override dialog (#336, prompt.Show); nil
 	// means this helper can't, and answers cancel.
 	AskOverride func(ctx context.Context, a ipc.AskOverride) (choice, reason string, err error)
+	// AskConsent shows the command consent dialog (#581); nil means this
+	// helper can't, and answers dismiss with an error.
+	AskConsent func(ctx context.Context, a ipc.AskConsent) (choice string, err error)
 	// SetProxy points the user's desktop proxy at a PAC URL, and with ""
 	// puts their own setting back (#426, Linux: desktopproxy.Manager.Set);
 	// nil means this platform doesn't. Errors are desktopproxy's. The
@@ -223,14 +226,8 @@ func (r *helperRuntime) dispatch(ctx context.Context, m ipc.Message) {
 		if m.OpenURL != nil {
 			go r.openURL(*m.OpenURL)
 		}
-	case ipc.TypeOfferEnroll:
-		if m.OfferEnroll != nil {
-			go r.offerEnroll(ctx, *m.OfferEnroll)
-		}
-	case ipc.TypeAskOverride:
-		if m.AskOverride != nil {
-			go r.askOverride(ctx, *m.AskOverride)
-		}
+	case ipc.TypeOfferEnroll, ipc.TypeAskConsent, ipc.TypeAskOverride:
+		r.dispatchDialog(ctx, m)
 	case ipc.TypeSetProxy:
 		if m.SetProxy != nil {
 			// In order, on the read loop: a set and the clear after it
@@ -241,6 +238,19 @@ func (r *helperRuntime) dispatch(ctx context.Context, m ipc.Message) {
 		if m.UserFileAck != nil {
 			r.released(m.UserFileAck.ID)
 		}
+	}
+}
+
+// dispatchDialog starts the dialog m asks for; each waits for the user in
+// its own goroutine.
+func (r *helperRuntime) dispatchDialog(ctx context.Context, m ipc.Message) {
+	switch {
+	case m.Type == ipc.TypeOfferEnroll && m.OfferEnroll != nil:
+		go r.offerEnroll(ctx, *m.OfferEnroll)
+	case m.Type == ipc.TypeAskConsent && m.AskConsent != nil:
+		go r.askConsent(ctx, *m.AskConsent)
+	case m.Type == ipc.TypeAskOverride && m.AskOverride != nil:
+		go r.askOverride(ctx, *m.AskOverride)
 	}
 }
 
@@ -490,6 +500,31 @@ func (r *helperRuntime) askOverride(ctx context.Context, a ipc.AskOverride) {
 		}
 	}
 	r.send(ipc.Message{Type: ipc.TypeOverrideAnswer, OverrideAnswer: ans})
+}
+
+// askConsentWait bounds how long a consent dialog stays open; the service
+// asks again later.
+const askConsentWait = 15 * time.Minute
+
+// askConsent shows the command consent dialog and answers with the owner's
+// choice. A dialog closed or left unanswered is a dismiss.
+func (r *helperRuntime) askConsent(ctx context.Context, a ipc.AskConsent) {
+	ans := &ipc.ConsentAnswer{ID: a.ID, Choice: ipc.ConsentDismiss}
+	if r.o.AskConsent == nil {
+		ans.Error = "this helper can't ask for consent on this platform"
+	} else {
+		ctx, cancel := context.WithTimeout(ctx, askConsentWait)
+		choice, err := r.o.AskConsent(ctx, a)
+		cancel()
+		switch {
+		case err != nil:
+			log.Printf("Session helper: consent dialog %s failed: %v", a.ID, err)
+			ans.Error = err.Error()
+		case choice == ipc.ConsentAllow || choice == ipc.ConsentDeny:
+			ans.Choice = choice
+		}
+	}
+	r.send(ipc.Message{Type: ipc.TypeConsentAnswer, ConsentAnswer: ans})
 }
 
 // openProfile presents a configuration profile to this helper's user, with

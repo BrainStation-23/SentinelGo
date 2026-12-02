@@ -46,6 +46,15 @@ type TaskManager struct {
 	// reschedule wakes the task loop to re-read the polling interval after
 	// the server changed it (#466). Buffered (1); nil in bare test literals.
 	reschedule chan struct{}
+
+	// afterPoll runs after each successful poll, before execution: the
+	// consent runner asks the owner about requests waiting for them (#581).
+	afterPoll func(ctx context.Context)
+}
+
+// SetAfterPoll sets fn to run after each successful poll. Set it before Run.
+func (tm *TaskManager) SetAfterPoll(fn func(ctx context.Context)) {
+	tm.afterPoll = fn
 }
 
 // Reschedule makes the running task loop pick up a changed
@@ -219,6 +228,9 @@ func (tm *TaskManager) pollTasks(ctx context.Context) {
 	if err := tm.pollingSvc.PollAndStoreTasks(ctx); err != nil {
 		log.Printf("TaskManager: Error polling tasks: %v", sanitize.ForLog(err.Error()))
 		return
+	}
+	if tm.afterPoll != nil {
+		tm.afterPoll(ctx)
 	}
 
 	tasks, err := tm.pollingSvc.GetLocalTasks()

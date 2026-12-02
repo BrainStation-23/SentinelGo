@@ -33,12 +33,17 @@ readonly LAUNCHD_PLIST_PATH="/Library/LaunchDaemons/com.sentinelgo.agent.plist"
 # The script's own arguments, so the sudo re-run gets the same command and
 # options. --readonly installs the read-only build (#548), the
 # sentinelgo-readonly-<os>-<arch> release asset; the others are the command.
+# --custodian pins custodian consent mode (#581) for a device without an
+# interactive owner: its custodian approves commands in the portal.
 ORIG_ARGS=("$@")
 FLAVOR="full"
+CONSENT_MODE=""
 CMD_ARGS=()
 for arg in "$@"; do
     if [[ "$arg" == "--readonly" ]]; then
         FLAVOR="readonly"
+    elif [[ "$arg" == "--custodian" ]]; then
+        CONSENT_MODE="custodian"
     else
         CMD_ARGS+=("$arg")
     fi
@@ -731,11 +736,13 @@ fix_service() {
 show_help() {
     printf '%s\n' 'SentinelGo Universal Installation Script'
     printf '%s\n' ''
-    printf '%s\n' 'Usage: ./install.sh [COMMAND] [--readonly] (auto-elevates with sudo if needed)'
+    printf '%s\n' 'Usage: ./install.sh [COMMAND] [--readonly] [--custodian] (auto-elevates with sudo if needed)'
     printf '%s\n' ''
     printf '%s\n' 'Options:'
     printf '%s\n' '  --readonly  Install or update to the read-only build (sentinelgo-readonly-<os>-<arch>):'
     printf '%s\n' '              it reports inventory but runs no scripts or device commands'
+    printf '%s\n' '  --custodian For a device without an interactive owner (e.g. a server): its custodian'
+    printf '%s\n' '              approves commands in the portal instead of an owner on the device'
     printf '%s\n' ''
     printf '%s\n' 'Commands:'
     printf '%s\n' '  install     Install SentinelGo as a service (default)'
@@ -760,6 +767,7 @@ show_help() {
     printf '%s\n' 'Examples:'
     printf '%s\n' '  ./install.sh install'
     printf '%s\n' '  ./install.sh install --readonly'
+    printf '%s\n' '  ./install.sh install --custodian'
     printf '%s\n' '  ./install.sh uninstall'
     printf '%s\n' '  ./install.sh status'
     printf '%s\n' '  ./install.sh fix-service'
@@ -814,6 +822,16 @@ install_service() {
     
     print_success "SentinelGo installed successfully!"
     print_status "Use './install.sh status' to check service status"
+
+    # Custodian consent mode (#581), pinned on the device. Without
+    # --custodian nothing is written, so a reinstall keeps the device's mode.
+    if [[ -n "$CONSENT_MODE" ]]; then
+        if "$INSTALL_DIR/$BINARY_NAME" -consent-mode "$CONSENT_MODE"; then
+            print_success "Consent mode set to $CONSENT_MODE"
+        else
+            print_error "Failed to set consent mode; run: sudo $INSTALL_DIR/$BINARY_NAME -consent-mode $CONSENT_MODE"
+        fi
+    fi
     
     # Automatically enable auto-updates
     print_status "Enabling automatic updates..."

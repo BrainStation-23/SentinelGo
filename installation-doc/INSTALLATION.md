@@ -126,6 +126,16 @@ install.bat install --readonly
 - The read-only agent reports inventory but runs no scripts or device commands, and DLP only monitors
 - The console can switch a device between the two builds later; the agent follows on its next update check
 
+### Devices without an interactive owner
+```bash
+sudo ./install.sh install --custodian
+```
+```bat
+install.bat install --custodian
+```
+- Commands a person starts in the console need the device side's approval. By default (`owner` mode) the device's owner approves on the device. On a device with no interactive owner, such as a server, `--custodian` lets its custodian approve in the portal instead.
+- The mode is pinned on the device; the console can't change it. To change it later, as root or Administrator: `sentinelgo -consent-mode custodian` (or `owner`). Without `--custodian` a reinstall keeps the device's mode.
+
 ### Update
 ```bash
 sudo ./install.sh update
@@ -422,6 +432,7 @@ msiexec /i sentinelgo-windows-amd64.msi /qn SERVER_URL=https://<project>.supabas
 - Without the properties (a manual install, or an upgrade), nothing is saved and an existing config is kept. A device installed without a token has the service installed but not running; the Application event log (source `SentinelGo`) says why.
 - A newer MSI upgrades in place and keeps the agent's identity. Installed apps shows no Uninstall button for SentinelGo, so it isn't removed casually. The MDM or an administrator removes it with `msiexec /x sentinelgo-windows-amd64.msi /qn` (or `msiexec /x {ProductCode} /qn`; the code is in `sentinelgo-installers.json`). That removes the service and the program and leaves `C:\SentinelGo\.sentinelgo`.
 - **Uninstall protection.** With uninstall protection switched on in the console (Settings → Agent), removing the agent needs the device's uninstall token, shown on the device's Management tab: `msiexec /x {ProductCode} /qn UNINSTALL_TOKEN=XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`, or for a script install `sentinelgo.exe -uninstall -uninstall-token -` with the token on stdin. Case, dashes and spaces don't matter. Without the right token the uninstall fails (1603 for the MSI) and the service keeps running. The agent syncs the token's hash every 15 minutes, so a rotated token stops working after the next sync; until a device's first sync, it lets the uninstall through. Installing a newer MSI over it never needs the token. This is a deterrent, not tamper protection: an administrator can still stop and delete the service by hand (`sc stop`, `sc delete`).
+- On a device without an interactive owner (a server, a kiosk), add `CONSENT_MODE=custodian`: its custodian approves commands in the portal instead of an owner on the device. Without it the device keeps its mode (`owner` on a new install).
 - It doesn't install over an agent installed by `install.bat` or a per-agent package: uninstall that first.
 - The MSI isn't Authenticode-signed yet, so SmartScreen warns when it is opened by hand. Check it against `SHA256SUMS` (it has a `.sig` like every asset). `sentinelgo-installers.json` lists the MSI's ProductCode and SHA-256 for deployment tools.
 - `sentinelgo-readonly-windows-amd64.msi` is the same package with the read-only agent, for deploying read-only devices with Intune, GPO or another tool. It takes the same properties, with a read-only deployment token. **The console doesn't issue deployment tokens yet** (Compliance-OS#1082): until it does, the read-only MSI installs but can't enroll. To install a read-only device today, use its per-device installer download from the console, or `install.bat --readonly`. It has its own ProductCode (in `sentinelgo-installers.json`, under `flavors.readonly`), and installing either MSI replaces the other. `sentinelgo-readonly-darwin-universal.pkg` is the read-only macOS package.

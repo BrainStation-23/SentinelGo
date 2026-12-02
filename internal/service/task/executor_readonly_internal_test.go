@@ -28,14 +28,14 @@ func TestReadOnly_RefusesScriptsAndRemovedCommands(t *testing.T) {
 	s, _ := newExecutorFixture(t, client, srv.URL)
 	body := "echo hi"
 	tasks := []taskstore.Task{
-		{ID: "script", Slug: "custom-script", CommandKind: taskstore.CommandKindSystem,
+		{Provenance: "policy", ID: "script", Slug: "custom-script", CommandKind: taskstore.CommandKindSystem,
 			Scripts: map[string]interface{}{runtime.GOOS: map[string]interface{}{"path": "x/run.sh"}}},
-		{ID: "inline", Slug: "inline-script",
+		{Provenance: "policy", ID: "inline", Slug: "inline-script",
 			Scripts: map[string]interface{}{runtime.GOOS: map[string]interface{}{"body": body, "filename": "run.sh"}}},
-		{ID: "reboot", Slug: "device-reboot", CommandKind: taskstore.CommandKindNative},
-		{ID: "admin", Slug: "local-admin-add", CommandKind: taskstore.CommandKindNative},
+		{Provenance: "policy", ID: "reboot", Slug: "device-reboot", CommandKind: taskstore.CommandKindNative},
+		{Provenance: "policy", ID: "admin", Slug: "local-admin-add", CommandKind: taskstore.CommandKindNative},
 		// An older console sends device-reboot as a script: refused too.
-		{ID: "reboot-script", Slug: "device-reboot",
+		{Provenance: "policy", ID: "reboot-script", Slug: "device-reboot",
 			Scripts: map[string]interface{}{runtime.GOOS: map[string]interface{}{"path": "x/reboot.sh"}}},
 	}
 	seedTasks(t, s.pollingSvc, tasks...)

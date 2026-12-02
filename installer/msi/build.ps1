@@ -21,7 +21,9 @@
       after InstallFiles and before StartServices;
     - the uninstall check (#566) runs the same way, right after
       InstallInitialize and before StopServices, only on a full removal
-      that isn't a major upgrade.
+      that isn't a major upgrade;
+    - CONSENT_MODE (#581) is secure, and SetConsentMode runs deferred and
+      elevated after InstallFiles and before StartServices.
 #>
 param(
   [Parameter(Mandatory)] [string] $Tag,
@@ -113,6 +115,16 @@ if (-not ($seq.ContainsKey("RemoveExistingProducts") -and $seq.InstallInitialize
 }
 if (-not ($seq.ContainsKey("EnrollAgent") -and $seq.InstallFiles -lt $seq.EnrollAgent -and $seq.EnrollAgent -lt $seq.StartServices)) {
   $failed += "EnrollAgent must run after InstallFiles and before StartServices"
+}
+# The consent mode (#581) is set by the installed exe as SYSTEM, before the
+# service first starts.
+if ($secure -notcontains "CONSENT_MODE") { $failed += "CONSENT_MODE isn't in SecureCustomProperties" }
+$ca = Get-Rows "SELECT ``Type``, ``Target`` FROM ``CustomAction`` WHERE ``Action`` = 'SetConsentMode'" 2
+if ($ca.Count -ne 1 -or $ca[0][1] -ne "WixSilentExec64" -or (([int] $ca[0][0]) -band 0x0C00) -ne 0x0C00) {
+  $failed += "SetConsentMode must be a deferred, no-impersonate WixSilentExec64 action: $($ca | ForEach-Object { $_ -join ' ' })"
+}
+if (-not ($seq.ContainsKey("SetConsentMode") -and $seq.InstallFiles -lt $seq.SetConsentMode -and $seq.SetConsentMode -lt $seq.StartServices)) {
+  $failed += "SetConsentMode must run after InstallFiles and before StartServices"
 }
 # The uninstall check runs before anything is stopped or removed, and never
 # on a major upgrade (UPGRADINGPRODUCTCODE), which must not need the token.

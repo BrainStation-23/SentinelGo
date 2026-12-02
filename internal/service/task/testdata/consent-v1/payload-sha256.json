@@ -1,0 +1,6 @@
+{
+  "payload_json": "{\"profile\": \"all\"}",
+  "payload_sha256": "3ff0ea33e69bc4150635389394fa7df106a4cd06c4a0c9553ffc8cbaf6cf9cf0",
+  "script_body": "Write-Output \"hi\"",
+  "script_sha256": "1fd27301a33e81fafd96017bca7eae42ddf740223b5a9d161ca237745078387f"
+}

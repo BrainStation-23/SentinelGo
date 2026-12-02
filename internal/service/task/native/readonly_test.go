@@ -12,6 +12,7 @@ import (
 // else on the device. A new handler is left out of the read-only build until
 // it is added here, and only once it is gated or proven harmless.
 var readOnlySlugs = []string{
+	"agent-uninstall",
 	"agent-update",
 	"dlp-sync-policy", "dlp_sync_policy",
 	"sync-inventory",

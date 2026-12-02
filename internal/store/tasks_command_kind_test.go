@@ -60,8 +60,8 @@ func TestTaskCommandKind_MigrationV6KeepsOldRows(t *testing.T) {
 		t.Fatalf("NewTaskStore (migrate from v5): %v", err)
 	}
 	t.Cleanup(func() { _ = ts.Close() })
-	if v, _ := CurrentVersion(ts.db); v != 6 {
-		t.Errorf("schema version = %d, want 6", v)
+	if v, _ := CurrentVersion(ts.db); v != len(tasksMigrations) {
+		t.Errorf("schema version = %d, want %d", v, len(tasksMigrations))
 	}
 	got, err := ts.GetAssignedTasks()
 	if err != nil || len(got) != 1 || got[0].ID != "old" || got[0].CommandKind != "" {

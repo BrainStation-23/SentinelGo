@@ -313,3 +313,22 @@ func TestSyncUsesRetrier(t *testing.T) {
 		t.Fatalf("Tick = %v, retrier used = %t", err, used)
 	}
 }
+
+// agent-uninstall (#578) syncs on demand, even inside a permanent backoff.
+func TestSyncNowIgnoresBackoff(t *testing.T) {
+	f := &fakeRPC{answers: []any{
+		&supabase.APIError{Status: 403, Code: "42501"},
+		`{"enabled":false,"version":2,"salt":null,"token_hash":null}`,
+	}}
+	s, path, _ := newTestSyncer(t, f)
+	ctx := context.Background()
+	if err := s.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SyncNow(ctx); err != nil || f.calls != 2 {
+		t.Fatalf("SyncNow: %v after %d calls", err, f.calls)
+	}
+	if st, err := Load(path); err != nil || st == nil || st.Version != 2 {
+		t.Errorf("state %+v, %v", st, err)
+	}
+}

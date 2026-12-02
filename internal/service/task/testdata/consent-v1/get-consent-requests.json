@@ -1,0 +1,39 @@
+{
+  "server_time": "2026-12-01T14:02:00.000000+00:00",
+  "grace_minutes": 30,
+  "requests": [
+    {
+      "request_id": "8f0c2b6e-1d7a-4c39-9a51-2f4e8b7d6c01",
+      "phase": "approve",
+      "direction": "admin",
+      "command": {
+        "id": "4b1e9c3a-7f20-4d8e-b6a5-0c9d8e7f6a52",
+        "slug": "clear-teams-cache",
+        "name": "Clear Teams cache",
+        "description": "Clears the Microsoft Teams cache for every user profile.",
+        "command_kind": "normal"
+      },
+      "requested_by": { "name": "Rahim Uddin", "email": "rahim@example.com" },
+      "approved_by": null,
+      "reason": "Teams won't sign in",
+      "requested_at": "2026-12-01T14:01:40.000000+00:00",
+      "expires_at": "2026-12-04T14:01:40.000000+00:00",
+      "owner": {
+        "name": "Karim Ahmed",
+        "email": "karim@example.com",
+        "os_users": ["karim", "CORP\\karim"]
+      },
+      "scripts": {
+        "windows": {
+          "filename": "clear-teams.ps1",
+          "content_type": "text/plain",
+          "source": "request",
+          "body": "Write-Output \"hi\""
+        }
+      },
+      "script_sha256": "1fd27301a33e81fafd96017bca7eae42ddf740223b5a9d161ca237745078387f",
+      "payload_json": "{\"profile\": \"all\"}",
+      "payload_sha256": "3ff0ea33e69bc4150635389394fa7df106a4cd06c4a0c9553ffc8cbaf6cf9cf0"
+    }
+  ]
+}

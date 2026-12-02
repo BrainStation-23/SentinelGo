@@ -48,6 +48,13 @@ func main() {
 		os.Exit(cli.RunLocalAdmin(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
+	// The detached uninstaller agent-uninstall starts (#578), from a temp
+	// copy of the binary. Before the config and the process lock: the
+	// service it removes still holds the lock.
+	if len(os.Args) > 1 && os.Args[1] == cli.AgentUninstallRunCommand {
+		os.Exit(cli.RunAgentUninstall(os.Args[2:], os.Stdin, os.Stderr))
+	}
+
 	// `sentinelgo uninstall-check -token T`: the MSI's uninstall gate (#566).
 	if len(os.Args) > 1 && os.Args[1] == cli.UninstallCheckCommand {
 		os.Exit(cli.RunUninstallCheck(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
@@ -112,6 +119,8 @@ func main() {
 // Returns true if a subcommand was dispatched (caller should return after).
 func dispatchConfigFlags(f *cliFlags, cfg *config.Config) bool {
 	switch {
+	case *f.consentMode != "":
+		os.Exit(cli.HandleConsentMode(cfg.Path, *f.consentMode, os.Stdout, os.Stderr))
 	case *f.agentTaskPolling:
 		cli.HandleAgentTaskPolling(cfg)
 	case *f.agentTaskExecution:

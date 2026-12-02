@@ -16,7 +16,8 @@ import (
 func TestInventorySync_NotWhenInterpreterMissing(t *testing.T) {
 	stubInterpreters(t)
 	tk := taskstore.Task{
-		ID: "t1", Slug: "usb-storage-disable", CommandKind: taskstore.CommandKindSystem,
+		Provenance: "policy",
+		ID:         "t1", Slug: "usb-storage-disable", CommandKind: taskstore.CommandKindSystem,
 		Scripts: map[string]interface{}{runtime.GOOS: map[string]interface{}{"filename": "run.ps1", "body": "Write-Output hi\n"}},
 	}
 	_, client, rec := runBatch(t, context.Background(), nil, tk)

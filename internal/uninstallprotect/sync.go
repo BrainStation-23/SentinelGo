@@ -70,6 +70,15 @@ func (s *Syncer) Tick(ctx context.Context) error {
 	return err
 }
 
+// SyncNow syncs right away, whatever the backoff: agent-uninstall (#578)
+// calls it when the granted token doesn't match the stored hash, since the
+// token may have been rotated since the last tick.
+func (s *Syncer) SyncNow(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sync(ctx)
+}
+
 func (s *Syncer) sync(ctx context.Context) error {
 	var raw json.RawMessage
 	err := s.retry(ctx, func() error {
