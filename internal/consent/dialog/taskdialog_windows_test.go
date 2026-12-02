@@ -126,10 +126,10 @@ func TestPlain_CutsLongText(t *testing.T) {
 
 func TestVariablesLine(t *testing.T) {
 	for in, want := range map[string]string{
-		"":                         "",
-		"{}":                       "",
-		`{"b": 2, "a": "x"}`:       "a = x, b = 2",
-		`{"o": {"k": [1]}}`:        `o = {"k": [1]}`,
+		"":                        "",
+		"{}":                      "",
+		`{"b": 2, "a": "x"}`:      "a = x, b = 2",
+		`{"o": {"k": [1]}}`:       `o = {"k": [1]}`,
 		`["not", "an", "object"]`: `["not", "an", "object"]`,
 	} {
 		if got := variablesLine(in); got != want {
