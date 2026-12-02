@@ -7,6 +7,7 @@ import (
 
 	"sentinelgo/internal/binpath"
 	"sentinelgo/internal/buildflavor"
+	"sentinelgo/internal/consent/dialog"
 )
 
 // AgentCapabilities are the task features this binary supports, sent in the
@@ -53,7 +54,8 @@ var RetiredCapabilities = []string{
 // CapabilityCommandConsent means the agent asks the device's owner before a
 // command a person started runs, and enforces it locally (#581, Agent
 // contract v1 §1 in Compliance-OS#1277). Advertised per OS once its dialog
-// works: Windows (#584), then macOS (#586). It must match consent/dialog.Supported per OS
+// works: Windows (#584), macOS (#586), and Linux with zenity or kdialog
+// installed (#587). It must match consent.PromptSupported on the device
 // (TestPromptSupportedMatchesCapability). Server: routes the device-side
 // approval to the device instead of the portal.
 const CapabilityCommandConsent = "command_consent_v1"
@@ -91,6 +93,11 @@ const CapabilityAdminPasswordRotation = "admin_password_rotation_v1" // #nosec G
 // (#427, Compliance-OS#910). Windows only. Server: the policy bundle
 // carries network_control only for agents with it.
 const CapabilityDLPNetworkControl = "dlp_network_control_v1"
+
+// linuxConsentDialog is dialog.Available: on Linux, whether zenity or
+// kdialog is installed (#587). Checked on every call, like pwsh. A var so
+// tests can stub it.
+var linuxConsentDialog = dialog.Available
 
 // goos is runtime.GOOS; a var so tests can check other platforms' lists.
 var goos = runtime.GOOS
@@ -140,6 +147,9 @@ func deviceCapabilities() []string {
 	caps := append([]string{}, AgentCapabilities...)
 	if pwshInstalled() {
 		caps = append(caps, CapabilityScriptPwsh)
+	}
+	if goos == "linux" && linuxConsentDialog() {
+		caps = append(caps, CapabilityCommandConsent)
 	}
 
 	switch goos {

@@ -98,7 +98,7 @@ func helperOptions(setProxy func(string) error) session.HelperOptions {
 		}
 		o.SetProxy = setProxy
 	}
-	if consent.PromptSupported {
+	if consent.PromptSupported() {
 		// The command consent dialog (#581), only where it's supported and
 		// commands a person starts can run (not the read-only build).
 		o.AskConsent = func(ctx context.Context, a ipc.AskConsent) (string, error) {

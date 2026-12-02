@@ -61,11 +61,14 @@ requests pending until they expire (72 h, server side).
 
 An OS enforces local consent, and advertises `command_consent_v1`, only once
 its dialog works there (`consent.PromptSupported`, from
-`consent/dialog.Supported`; a test keeps the capability in step). That's
-**Windows** (#584) and **macOS** (#586) now; Linux follows (#587), and until
-then it stays on the old-agent path: the owner approves in the portal, and the agent runs request
-tasks as the server sends them. Custodian mode never needs a local click. The
-read-only build neither asks nor enforces, and doesn't advertise it.
+`consent/dialog.Available`; a test keeps the capability in step). That's
+**Windows** (#584), **macOS** (#586), and **Linux with zenity or kdialog
+installed** (#587). The check runs each time, so installing a tool later is
+picked up without a restart. Elsewhere, such as a Linux server with no desktop,
+the device stays on the old-agent path: the owner approves in the portal, and
+the agent runs request tasks as the server sends them. Custodian mode never
+needs a local click. The read-only build neither asks nor enforces, and doesn't
+advertise it.
 
 Where it's enforced, a task with `provenance = request` runs only if all of these hold:
 
@@ -111,7 +114,7 @@ Entries are reconciled against each `agent_get_consent_requests()` answer:
   the request leaves the list.
 - Anything older than 7 days is dropped.
 
-## The dialog (Windows, macOS)
+## The dialog (Windows, macOS, Linux)
 
 On each task poll (default every 5 minutes), in owner mode, the service runs
 `consent.Runner`:
@@ -125,7 +128,9 @@ On each task poll (default every 5 minutes), in owner mode, the service runs
    logged.
 3. **Find the owner.** It looks up the session at the console
    (`WTSGetActiveConsoleSessionId` on Windows; on macOS, the owner of
-   `/dev/console`, whose uid is the helper's session) and the user the OS
+   `/dev/console`; on Linux, `loginctl`'s active session on seat0, which must
+   be a local, active user session. On macOS and Linux its uid is the helper's
+   session) and the user the OS
    reports for that session's helper connection. It asks only if that user is in
    `owner.os_users` (case-insensitive, with or without `DOMAIN\`). Otherwise
    the request waits, and the portal shows "waiting for the owner to sign in".
@@ -143,6 +148,17 @@ On each task poll (default every 5 minutes), in owner mode, the service runs
      file in the user's own temp folder and opens it in Quick Look
      (`qlmanage -p`). The file is deleted when the preview closes, and the
      question is asked again.
+   - **Linux:** `zenity`, or `kdialog` where zenity isn't installed, from fixed
+     paths, with the text as plain arguments and never through a shell.
+     - **zenity:** `--question` with **Allow**, **Not now**, **Deny** and
+       **View script**. `--no-markup` shows the request's text as written,
+       and `--default-cancel` makes Return answer Not now.
+     - **kdialog:** a menu with Allow, Deny and View script.
+     - **Closing the window:** neither tool can tell this from its cancel
+       button, so cancel is never Deny. Closing is a dismiss, asked again
+       later.
+     - **View script:** shows a 0600 temp file in `--text-info` (zenity) or
+       `--textbox` (kdialog), then asks again.
 5. **Record and report.** On Allow or Deny, the service records the entry
    (local clock, the OS user, the server's `grace_minutes`) and reports it
    with `agent_report_consent` (§4).
@@ -157,6 +173,6 @@ On each task poll (default every 5 minutes), in owner mode, the service runs
 The helper only returns a choice. The service took the hashes from its own
 check, so a helper can't change what's allowed.
 
-Not done yet: a tray badge while anything is pending, asking again at unlock,
-and the Linux dialog (#587). The macOS pkg takes no options: run
+Not done yet: a tray badge while anything is pending, and asking again at
+unlock. The macOS pkg takes no options: run
 `sudo /opt/sentinelgo/sentinelgo -consent-mode custodian` after installing it.

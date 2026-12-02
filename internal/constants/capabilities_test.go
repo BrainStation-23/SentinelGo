@@ -85,6 +85,8 @@ var documentedCapabilities = map[string][]string{
 func TestCapabilities_MatchDocumentedList(t *testing.T) {
 	defer func(g string, p func() bool) { goos, pwshInstalled = g, p }(goos, pwshInstalled)
 	pwshInstalled = func() bool { return false }
+	defer func(d func() bool) { linuxConsentDialog = d }(linuxConsentDialog)
+	linuxConsentDialog = func() bool { return false }
 	for os, want := range documentedCapabilities {
 		goos = os
 		if got := Capabilities(); !slices.Equal(got, want) {
@@ -239,5 +241,23 @@ func TestWithoutReadOnlyLacks(t *testing.T) {
 	got := withoutReadOnlyLacks([]string{"script_inline_body_v1", "yara_scan_v1", CapabilityMDMEnroll, "packages_v1"})
 	if !slices.Equal(got, []string{"packages_v1"}) {
 		t.Errorf("withoutReadOnlyLacks = %v", got)
+	}
+}
+
+// Linux advertises command_consent_v1 only with a dialog tool installed
+// (#587, option A); Windows and macOS always do.
+func TestCapabilities_LinuxConsentDialog(t *testing.T) {
+	defer func(g string, p, d func() bool) { goos, pwshInstalled, linuxConsentDialog = g, p, d }(goos, pwshInstalled, linuxConsentDialog)
+	pwshInstalled = func() bool { return false }
+	for _, installed := range []bool{false, true} {
+		linuxConsentDialog = func() bool { return installed }
+		for _, os := range []string{"linux", "darwin", "windows"} {
+			goos = os
+			got := slices.Contains(Capabilities(), CapabilityCommandConsent)
+			want := os != "linux" || installed
+			if got != want {
+				t.Errorf("%s, dialog tool installed=%v: command_consent_v1 = %v, want %v", os, installed, got, want)
+			}
+		}
 	}
 }

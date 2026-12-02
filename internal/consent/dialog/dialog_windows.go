@@ -11,8 +11,8 @@ import (
 	"sentinelgo/internal/binpath"
 )
 
-// Supported: Windows shows the dialog.
-const Supported = true
+// available: Windows always has the dialog (Windows PowerShell).
+func available() bool { return true }
 
 // winScript shows the request with View script, Allow and Deny, and prints
 // the choice. The title, message and variables come from environment
