@@ -522,6 +522,7 @@ func (mi *MainIntegration) startDLP(ctx context.Context) {
 	// the binary (#547).
 	if buildflavor.NotifyUser {
 		native.SetUserNotifier(mi.notifyUser)
+		native.SetUserModal(mi.modalUser)
 	}
 	if buildflavor.MDMEnroll {
 		native.SetMDMEnroller(mi.mdmEnrollHook(cfg))
@@ -780,11 +781,53 @@ func (mi *MainIntegration) notifyUser(ctx context.Context, n native.DesktopNotif
 		}
 	}
 
-	// Sessions() includes both connected helpers (already in answered) and
-	// sessions whose helper hasn't connected yet (starting, failed, etc.).
-	// Only report those that did not answer as unreached.
+	unreached := unreachedSessions(sup.Sessions(), answered)
+	log.Printf("notify-user: %d session(s) answered, %d not reached", len(results), len(unreached))
+	return results, unreached
+}
+
+// modalUser is the notify-user modal hook (#600): it shows m as a modal
+// dialog in every session with a connected helper, waits for each user, and
+// lists the signed-in users it couldn't reach. The helpers close their
+// dialogs after m.Timeout; ctx ends a little later.
+func (mi *MainIntegration) modalUser(ctx context.Context, m native.DesktopModal) ([]native.ModalResult, []string) {
+	mi.mu.Lock()
+	sup := mi.sessions
+	mi.mu.Unlock()
+	if sup == nil {
+		return nil, nil
+	}
+
+	msgResults := sup.ShowMessage(ctx, ipc.ShowMessage{
+		Title: m.Title, Message: m.Message, Level: m.Level, Buttons: m.Buttons,
+		TimeoutSeconds: max(1, int((m.Timeout+time.Second-1)/time.Second)), // whole seconds, rounded up: 0 would mean no timeout
+	})
+	answered := make(map[string]bool, len(msgResults))
+	results := make([]native.ModalResult, 0, len(msgResults))
+	for _, r := range msgResults {
+		res := native.ModalResult{User: r.User, Err: r.Err}
+		if res.Err == "" {
+			a := r.Answer
+			res.Outcome, res.Choice, res.AnsweredAt, res.Err = a.Outcome, a.Choice, a.AnsweredAt, a.Error
+		}
+		results = append(results, res)
+		answered[r.User] = true
+		if r.SessionID != "" {
+			answered[r.SessionID] = true
+		}
+	}
+	unreached := unreachedSessions(sup.Sessions(), answered)
+	log.Printf("notify-user: modal: %d session(s) answered, %d not reached", len(results), len(unreached))
+	return results, unreached
+}
+
+// unreachedSessions lists the sessions not in answered (by user or session
+// ID) with why: Sessions() includes both connected helpers (already in
+// answered) and sessions whose helper hasn't connected yet (starting,
+// failed, etc.).
+func unreachedSessions(infos []session.Info, answered map[string]bool) []string {
 	var unreached []string
-	for _, in := range sup.Sessions() {
+	for _, in := range infos {
 		if answered[in.User] || (in.SessionID != "" && answered[in.SessionID]) {
 			continue
 		}
@@ -794,8 +837,7 @@ func (mi *MainIntegration) notifyUser(ctx context.Context, n native.DesktopNotif
 		}
 		unreached = append(unreached, fmt.Sprintf("%s (%s)", in.User, why))
 	}
-	log.Printf("notify-user: %d session(s) answered, %d not reached", len(results), len(unreached))
-	return results, unreached
+	return unreached
 }
 
 // sessionNotifier lets file DLP tell the user of one session why a file was
@@ -1026,6 +1068,7 @@ func (mi *MainIntegration) Stop() error {
 	native.SetAdminPasswordRotator(nil)
 	native.SetAgentUninstall(nil)
 	native.SetUserNotifier(nil)
+	native.SetUserModal(nil)
 	agentsvc.SetSessionsSource(nil)
 	native.SetMDMEnroller(nil)
 	mi.stopMDMOffers()

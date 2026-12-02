@@ -60,6 +60,15 @@ var RetiredCapabilities = []string{
 // approval to the device instead of the portal.
 const CapabilityCommandConsent = "command_consent_v1"
 
+// CapabilityDesktopModal means notify-user runs payload.mode "modal": the
+// message in a native dialog in front of the user's session that waits for
+// a button, and the answers in the task's note (#600, Compliance-OS#1307).
+// Advertised where the dialog works: Windows and macOS, and Linux with
+// zenity or kdialog installed. It must match dialog.Available on the device
+// (TestDesktopModalMatchesAvailable). Server: offers the modal mode only to
+// agents with it.
+const CapabilityDesktopModal = "desktop_modal_v1"
+
 // CapabilityScriptPwsh means .ps1 scripts run under PowerShell 7 (pwsh) on
 // macOS and Linux (#222). It depends on the device, so Capabilities adds it
 // only when pwsh is installed. Windows runs .ps1 with Windows PowerShell and
@@ -94,10 +103,10 @@ const CapabilityAdminPasswordRotation = "admin_password_rotation_v1" // #nosec G
 // carries network_control only for agents with it.
 const CapabilityDLPNetworkControl = "dlp_network_control_v1"
 
-// linuxConsentDialog is dialog.Available: on Linux, whether zenity or
-// kdialog is installed (#587). Checked on every call, like pwsh. A var so
-// tests can stub it.
-var linuxConsentDialog = dialog.Available
+// linuxDialog is dialog.Available: on Linux, whether zenity or kdialog is
+// installed (#587), for command_consent_v1 and desktop_modal_v1. Checked on
+// every call, like pwsh. A var so tests can stub it.
+var linuxDialog = dialog.Available
 
 // goos is runtime.GOOS; a var so tests can check other platforms' lists.
 var goos = runtime.GOOS
@@ -137,7 +146,7 @@ var ReadOnlyLacks = []string{
 	CapabilityAdminPasswordRotation, CapabilityMDMSync, CapabilityMDMUnenroll, // DeviceActions
 	"dlp_warn_v1", CapabilityDLPNetworkControl, // DLPEnforcement
 	"yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1", // YARA
-	"desktop_notify_v1",      // NotifyUser
+	"desktop_notify_v1", CapabilityDesktopModal, // NotifyUser
 	CapabilityMDMEnroll,      // MDMEnroll
 	CapabilityCommandConsent, // Scripts: no commands a person starts, so nothing to ask
 }
@@ -148,16 +157,16 @@ func deviceCapabilities() []string {
 	if pwshInstalled() {
 		caps = append(caps, CapabilityScriptPwsh)
 	}
-	if goos == "linux" && linuxConsentDialog() {
-		caps = append(caps, CapabilityCommandConsent)
+	if goos == "linux" && linuxDialog() {
+		caps = append(caps, CapabilityCommandConsent, CapabilityDesktopModal)
 	}
 
 	switch goos {
 	case "darwin":
-		caps = append(caps, CapabilityMDMEnroll, CapabilityCommandConsent)
+		caps = append(caps, CapabilityMDMEnroll, CapabilityCommandConsent, CapabilityDesktopModal)
 	case "windows":
 		caps = append(caps, CapabilityMDMSync, CapabilityMDMEnroll, CapabilityMDMUnenroll, CapabilityAdminPasswordRotation,
-			CapabilityDLPNetworkControl, CapabilityCommandConsent)
+			CapabilityDLPNetworkControl, CapabilityCommandConsent, CapabilityDesktopModal)
 	}
 	return caps
 }

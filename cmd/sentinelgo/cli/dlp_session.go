@@ -105,6 +105,11 @@ func helperOptions(setProxy func(string) error) session.HelperOptions {
 			return dialog.Show(ctx, dialog.Ask{Title: a.Title, Message: a.Message, Script: a.Script, Variables: a.Variables, Details: a.Details})
 		}
 	}
+	if buildflavor.NotifyUser {
+		// notify-user's modal mode (#600): an admin's message in a native
+		// dialog that waits for the user.
+		o.ShowMessage = showModalMessage
+	}
 	if buildflavor.MDMEnroll {
 		// mdm-enroll presents the enrollment profile in the user's session
 		// (#350) and offers Enroll now until the Mac is enrolled (#545).
@@ -160,4 +165,20 @@ func openHelperLog() io.WriteCloser {
 		return nil
 	}
 	return f
+}
+
+// showModalMessage shows a notify-user modal (#600) with the native dialog;
+// the notification level critical is the dialog's error icon.
+func showModalMessage(ctx context.Context, m ipc.ShowMessage) (string, error) {
+	level := dialog.LevelInfo
+	switch m.Level {
+	case ipc.LevelWarning:
+		level = dialog.LevelWarning
+	case ipc.LevelCritical:
+		level = dialog.LevelError
+	}
+	return dialog.ShowMessage(ctx, dialog.Msg{
+		Title: m.Title, Body: m.Message, Level: level, Buttons: m.Buttons,
+		Timeout: time.Duration(m.TimeoutSeconds) * time.Second,
+	})
 }

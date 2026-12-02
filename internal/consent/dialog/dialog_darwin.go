@@ -24,13 +24,18 @@ return button returned of r`
 // maxViews bounds how often View script can reopen the dialog.
 const maxViews = 20
 
-// Seams for tests: the dialog and the read-only viewer.
+// Seams for tests: osascript, the consent dialog and the read-only viewer.
 var (
-	runDialog = func(ctx context.Context, title, message string) (string, error) {
-		cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", darwinScript) // #nosec G204 -- fixed script; text arrives via environment
-		cmd.Env = append(cmd.Environ(), "SG_TITLE="+clip(title), "SG_MSG="+clip(message))
+	// runOsascript runs an AppleScript built from fixed parts; every text
+	// it shows arrives through env, never inside the script.
+	runOsascript = func(ctx context.Context, script string, env []string) (string, error) {
+		cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script) // #nosec G204 -- fixed script; text arrives via environment
+		cmd.Env = append(cmd.Environ(), env...)
 		out, err := cmd.Output()
 		return string(out), err
+	}
+	runDialog = func(ctx context.Context, title, message string) (string, error) {
+		return runOsascript(ctx, darwinScript, []string{"SG_TITLE=" + clip(title), "SG_MSG=" + clip(message)})
 	}
 	runViewer = viewReadOnly
 )

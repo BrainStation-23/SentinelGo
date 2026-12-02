@@ -67,6 +67,9 @@ type Service interface {
 	// Notify shows n in every session with a connected helper and returns
 	// each one's answer.
 	Notify(ctx context.Context, n ipc.Notify) []NotifyResult
+	// ShowMessage shows m as a modal dialog in every session with a
+	// connected helper and returns each user's answer (#600).
+	ShowMessage(ctx context.Context, m ipc.ShowMessage) []MessageResult
 	// OpenProfile presents p to the user of one session (its SessionID) and
 	// waits for the helper's answer.
 	OpenProfile(ctx context.Context, sessionID string, p ipc.OpenProfile) error

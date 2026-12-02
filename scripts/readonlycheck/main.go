@@ -49,6 +49,7 @@ var sentinels = []sentinel{
 	{"YARA", pkg + "dlp/scanworker.(*yaraState).compile", nil},
 	{"YARA", pkg + "yara/engine.(*goYara).Compile", nil},
 	{"NotifyUser", pkg + "service/task/native.(*notifyUserHandler).Run", nil},
+	{"NotifyUser", pkg + "consent/dialog.ShowMessage", nil},
 	{"MDMEnroll", pkg + "mdmenroll.(*Enroller).Enroll", nil},
 }
 
