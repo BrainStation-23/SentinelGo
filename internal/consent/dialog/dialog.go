@@ -1,17 +1,22 @@
-// Package dialog shows the command consent dialog in the device owner's
-// session (#581). It runs in the session helper, as the user. The service
-// decides what to ask and records the answer; this package only shows the
-// request and returns the owner's choice.
+// Package dialog shows native dialogs in the signed-in user's session: the
+// command consent dialog (#581, Show) and an admin's message that waits for
+// the user's acknowledgment (#600, ShowMessage). It runs in the session
+// helper, as the user. The service decides what to ask and records the
+// answer; this package only shows the dialog and returns the user's choice.
 //
 // Windows: the native Task Dialog, in-process (#595); View the script opens
 // a read-only viewer in Windows PowerShell, which gets the text through
 // environment variables and the script through stdin, never inside the
-// PowerShell script itself. macOS and Linux show Title and Message.
+// PowerShell script itself. macOS: osascript, with the text in environment
+// variables. Linux: zenity or kdialog, with the text as plain arguments.
 package dialog
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -57,14 +62,14 @@ const (
 	ChoiceDismiss = "dismiss"
 )
 
-// Available reports whether this device can show the dialog: always on
+// Available reports whether this device can show the dialogs: always on
 // Windows and macOS, and on Linux when zenity or kdialog is installed (#587,
-// option A). The agent advertises command_consent_v1 and enforces local
-// consent only where it is true.
+// option A). The agent advertises command_consent_v1 (and enforces local
+// consent) and desktop_modal_v1 only where it is true.
 func Available() bool { return available() }
 
 // ErrUnavailable means no dialog can be shown in this session.
-var ErrUnavailable = errors.New("no consent dialog available in this session")
+var ErrUnavailable = errors.New("no dialog available in this session")
 
 // maxEnvText caps the text passed through one environment variable; Windows
 // allows 32767 characters per variable.
@@ -90,4 +95,99 @@ func parseChoice(out string) string {
 		return c
 	}
 	return ChoiceDismiss
+}
+
+// Msg is an admin's message shown as a modal dialog that waits for the user
+// (#600). All text is the server's and is shown as plain text.
+type Msg struct {
+	Title string
+	Body  string
+	Level string // LevelInfo, LevelWarning or LevelError; anything else is info
+	// Buttons are the labels, 1 or 2; the first is the default button.
+	// Empty means one OK button.
+	Buttons []string
+	// Timeout closes the dialog unanswered; 0 means it stays until ctx ends.
+	Timeout time.Duration
+}
+
+// Message levels: the dialog's icon.
+const (
+	LevelInfo    = "info"
+	LevelWarning = "warning"
+	LevelError   = "error"
+)
+
+// ErrNoAnswer is ShowMessage's result when the timeout (or ctx) closed the
+// dialog before the user clicked a button.
+var ErrNoAnswer = errors.New("no answer")
+
+// Button limits: at most maxButtons, each cut to maxButtonLabel runes.
+const (
+	maxButtons     = 2
+	maxButtonLabel = 32
+	defaultButton  = "OK"
+)
+
+// MsgButtons is the buttons a dialog for labels shows: trimmed, on one line,
+// empty and repeated ones dropped, at most 2, each at most 32 runes, and OK
+// when none is left. Distinct labels let the answer name one button.
+func MsgButtons(labels []string) []string {
+	var out []string
+	for _, b := range labels {
+		b = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return ' '
+			}
+			return r
+		}, strings.ToValidUTF8(b, "")))
+		if utf8.RuneCountInString(b) > maxButtonLabel {
+			b = strings.TrimSpace(string([]rune(b)[:maxButtonLabel]))
+		}
+		if b == "" || slices.Contains(out, b) {
+			continue
+		}
+		out = append(out, b)
+		if len(out) == maxButtons {
+			break
+		}
+	}
+	if len(out) == 0 {
+		out = []string{defaultButton}
+	}
+	return out
+}
+
+// msgLevel is a level the dialogs know, info when unknown.
+func msgLevel(level string) string {
+	switch level {
+	case LevelWarning, LevelError:
+		return level
+	}
+	return LevelInfo
+}
+
+// ShowMessage shows m as a modal dialog in front of the helper's (the
+// user's) session and waits for a button. It returns the clicked button's
+// label; "" with a nil error when the user closed the dialog without one
+// (where the OS can tell them apart); ErrNoAnswer when m.Timeout or ctx
+// closed it first. The text is never logged.
+func ShowMessage(ctx context.Context, m Msg) (string, error) {
+	m.Buttons, m.Level = MsgButtons(m.Buttons), msgLevel(m.Level)
+	m.Title, m.Body = clip(m.Title), clip(m.Body)
+	if m.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, m.Timeout)
+		defer cancel()
+	}
+	choice, err := showMessage(ctx, m)
+	if err != nil {
+		return "", err
+	}
+	if !slices.Contains(m.Buttons, choice) {
+		choice = "" // closed, or output that names no button
+	}
+	if choice == "" && ctx.Err() != nil {
+		return "", ErrNoAnswer
+	}
+	return choice, nil
 }

@@ -9,3 +9,6 @@ func available() bool { return false }
 
 // Show isn't available on this OS yet.
 func Show(context.Context, Ask) (string, error) { return "", ErrUnavailable }
+
+// showMessage isn't available on this OS yet.
+func showMessage(context.Context, Msg) (string, error) { return "", ErrUnavailable }

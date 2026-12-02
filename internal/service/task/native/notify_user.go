@@ -80,6 +80,13 @@ func init() {
 func (h *notifyUserHandler) Slugs() []string { return []string{"notify-user", "notify_user"} }
 
 func (h *notifyUserHandler) Run(ctx context.Context, _ *config.Config, task taskstore.Task) (string, error) {
+	mode, err := parseNotifyMode(task.Payload)
+	if err != nil {
+		return "", err
+	}
+	if mode == NotifyModeModal {
+		return runModal(ctx, task.Payload)
+	}
 	n, err := parseNotification(task.Payload)
 	if err != nil {
 		return "", err
@@ -100,11 +107,16 @@ func (h *notifyUserHandler) Run(ctx context.Context, _ *config.Config, task task
 // strings, cut to their limits; an unknown level is info; other keys are
 // ignored.
 func parseNotification(p map[string]interface{}) (DesktopNotification, error) {
+	return parseText(p, maxNotifyMessage)
+}
+
+// parseText reads title, message (cut to maxMessage runes) and level.
+func parseText(p map[string]interface{}, maxMessage int) (DesktopNotification, error) {
 	title, err := requiredText(p, "title", maxNotifyTitle)
 	if err != nil {
 		return DesktopNotification{}, err
 	}
-	message, err := requiredText(p, "message", maxNotifyMessage)
+	message, err := requiredText(p, "message", maxMessage)
 	if err != nil {
 		return DesktopNotification{}, err
 	}

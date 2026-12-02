@@ -65,6 +65,7 @@ type helper struct {
 	pending map[string]chan string             // notify id -> its result (guarded by Hub.mu)
 	asks    map[string]chan ipc.OverrideAnswer // ask or offer id -> the user's answer (guarded by Hub.mu)
 	proxies map[string]chan ipc.SetProxyResult // set_proxy id -> its result (guarded by Hub.mu)
+	msgs    map[string]chan ipc.MessageAnswer  // show_message id -> the user's answer (guarded by Hub.mu)
 	// redirect is the session's upload redirect from its last SetProxy
 	// answer (CapUploadRedirect); "" before any.
 	redirect string
@@ -180,13 +181,74 @@ func (h *Hub) Notify(ctx context.Context, n ipc.Notify) []NotifyResult {
 		select {
 		case r.Err = <-w.ch:
 		case <-w.hp.done:
-			r.Err = "the session helper disconnected"
+			r.Err = errTextHelperGone
 		case <-ctx.Done():
-			r.Err = "no answer from the session helper (it may run an older agent)"
+			r.Err = errTextNoAnswer
 		}
 		h.mu.Lock()
 		r.Readiness = w.hp.caps[CapNotifications]
 		h.mu.Unlock()
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].User < out[j].User })
+	return out
+}
+
+// MessageResult is one session's answer to ShowMessage: Answer when the
+// helper answered (its Error says the dialog couldn't be shown), else Err
+// says why there is none.
+type MessageResult struct {
+	User      string
+	SessionID string
+	Answer    ipc.MessageAnswer
+	Err       string
+}
+
+// ShowMessage shows m as a modal dialog in every session with a connected
+// helper (#600) and waits for each user's answer until ctx ends; each helper
+// closes its dialog after m.TimeoutSeconds, so ctx should end a little
+// later. The text is never logged.
+func (h *Hub) ShowMessage(ctx context.Context, m ipc.ShowMessage) []MessageResult {
+	if m.ID == "" {
+		m.ID = newNotifyID()
+	}
+	type wait struct {
+		hp *helper
+		ch chan ipc.MessageAnswer
+	}
+	h.mu.Lock()
+	waits := make([]wait, 0, len(h.helpers))
+	for hp := range h.helpers {
+		ch := make(chan ipc.MessageAnswer, 1)
+		if hp.msgs == nil {
+			hp.msgs = map[string]chan ipc.MessageAnswer{}
+		}
+		hp.msgs[m.ID] = ch
+		waits = append(waits, wait{hp, ch})
+	}
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		for _, w := range waits {
+			delete(w.hp.msgs, m.ID)
+		}
+		h.mu.Unlock()
+	}()
+
+	for _, w := range waits {
+		h.send(w.hp, ipc.Message{Type: ipc.TypeShowMessage, ShowMessage: &m})
+	}
+	out := make([]MessageResult, 0, len(waits))
+	for _, w := range waits {
+		r := MessageResult{User: w.hp.id.User, SessionID: w.hp.id.SessionID}
+		select {
+		case r.Answer = <-w.ch:
+			r.Answer.Error = boundError(r.Answer.Error)
+		case <-w.hp.done:
+			r.Err = errTextHelperGone
+		case <-ctx.Done():
+			r.Err = errTextNoAnswer
+		}
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].User < out[j].User })
@@ -248,9 +310,9 @@ func (h *Hub) SetProxy(ctx context.Context, pacURL string) []ProxyResult {
 		case res := <-w.ch:
 			r.Reason, r.Err = boundError(res.Reason), boundError(res.Error)
 		case <-w.hp.done:
-			r.Reason, r.Err = "no_answer", "the session helper disconnected"
+			r.Reason, r.Err = "no_answer", errTextHelperGone
 		case <-ctx.Done():
-			r.Reason, r.Err = "no_answer", "no answer from the session helper (it may run an older agent)"
+			r.Reason, r.Err = "no_answer", errTextNoAnswer
 		}
 		state := redirectActive
 		switch {
@@ -368,7 +430,7 @@ func (h *Hub) ask(ctx context.Context, sessionID, id string, m ipc.Message) (ipc
 		}
 		return ans, nil
 	case <-target.done:
-		return ipc.OverrideAnswer{}, errors.New("the session helper disconnected")
+		return ipc.OverrideAnswer{}, errors.New(errTextHelperGone)
 	case <-ctx.Done():
 		return ipc.OverrideAnswer{}, errors.New("no answer from the session helper")
 	}
@@ -423,9 +485,9 @@ func (h *Hub) askSession(ctx context.Context, sessionID, id string, m ipc.Messag
 		}
 		return nil
 	case <-target.done:
-		return errors.New("the session helper disconnected")
+		return errors.New(errTextHelperGone)
 	case <-ctx.Done():
-		return errors.New("no answer from the session helper (it may run an older agent)")
+		return errors.New(errTextNoAnswer)
 	}
 }
 
@@ -743,6 +805,8 @@ func (h *Hub) handle(hp *helper, m ipc.Message) {
 	case m.Type == ipc.TypeConsentAnswer && m.ConsentAnswer != nil:
 		a := m.ConsentAnswer
 		h.overrideAnswer(hp, ipc.OverrideAnswer{ID: a.ID, Choice: a.Choice, Error: a.Error})
+	case m.Type == ipc.TypeMessageAnswer && m.MessageAnswer != nil:
+		h.messageAnswer(hp, *m.MessageAnswer)
 	case m.Type == ipc.TypeOfferEnrollAnswer && m.OfferEnrollAnswer != nil:
 		a := m.OfferEnrollAnswer
 		h.overrideAnswer(hp, ipc.OverrideAnswer{ID: a.ID, Choice: a.Choice, Error: a.Error})
@@ -780,6 +844,17 @@ func (h *Hub) overrideAnswer(hp *helper, a ipc.OverrideAnswer) {
 	select {
 	case ch <- a:
 	default:
+	}
+}
+
+// messageAnswer delivers the user's answer to the ShowMessage waiting on it.
+func (h *Hub) messageAnswer(hp *helper, a ipc.MessageAnswer) {
+	h.mu.Lock()
+	ch := hp.msgs[a.ID]
+	delete(hp.msgs, a.ID)
+	h.mu.Unlock()
+	if ch != nil {
+		ch <- a
 	}
 }
 
@@ -833,3 +908,9 @@ func (h *Hub) writeLoop(hp *helper) {
 		}
 	}
 }
+
+// Why a session has no answer, in results and errors.
+const (
+	errTextHelperGone = "the session helper disconnected"
+	errTextNoAnswer   = "no answer from the session helper (it may run an older agent)"
+)

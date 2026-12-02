@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"sentinelgo/internal/consent/dialog"
 	"sentinelgo/internal/dlp/channel"
 	"sentinelgo/internal/dlp/desktopproxy"
 	"sentinelgo/internal/dlp/events"
@@ -75,6 +76,11 @@ type HelperOptions struct {
 	// AskConsent shows the command consent dialog (#581); nil means this
 	// helper can't, and answers dismiss with an error.
 	AskConsent func(ctx context.Context, a ipc.AskConsent) (choice string, err error)
+	// ShowMessage shows an admin's message as a modal dialog and waits for a
+	// button (#600, dialog.ShowMessage): the clicked label, "" when the user
+	// closed it, dialog.ErrNoAnswer when ctx ended first. nil means this
+	// helper can't, and answers with an error.
+	ShowMessage func(ctx context.Context, m ipc.ShowMessage) (choice string, err error)
 	// SetProxy points the user's desktop proxy at a PAC URL, and with ""
 	// puts their own setting back (#426, Linux: desktopproxy.Manager.Set);
 	// nil means this platform doesn't. Errors are desktopproxy's. The
@@ -226,7 +232,7 @@ func (r *helperRuntime) dispatch(ctx context.Context, m ipc.Message) {
 		if m.OpenURL != nil {
 			go r.openURL(*m.OpenURL)
 		}
-	case ipc.TypeOfferEnroll, ipc.TypeAskConsent, ipc.TypeAskOverride:
+	case ipc.TypeOfferEnroll, ipc.TypeAskConsent, ipc.TypeAskOverride, ipc.TypeShowMessage:
 		r.dispatchDialog(ctx, m)
 	case ipc.TypeSetProxy:
 		if m.SetProxy != nil {
@@ -251,6 +257,8 @@ func (r *helperRuntime) dispatchDialog(ctx context.Context, m ipc.Message) {
 		go r.askConsent(ctx, *m.AskConsent)
 	case m.Type == ipc.TypeAskOverride && m.AskOverride != nil:
 		go r.askOverride(ctx, *m.AskOverride)
+	case m.Type == ipc.TypeShowMessage && m.ShowMessage != nil:
+		go r.showMessage(ctx, *m.ShowMessage)
 	}
 }
 
@@ -525,6 +533,46 @@ func (r *helperRuntime) askConsent(ctx context.Context, a ipc.AskConsent) {
 		}
 	}
 	r.send(ipc.Message{Type: ipc.TypeConsentAnswer, ConsentAnswer: ans})
+}
+
+// maxMessageWait caps how long a modal message stays open, whatever the
+// service asks; the notify-user task allows at most 240 minutes.
+const maxMessageWait = 4 * time.Hour
+
+// messageWait is how long a ShowMessage stays open: its timeout, capped,
+// and the cap when it has none.
+func messageWait(m ipc.ShowMessage) time.Duration {
+	d := time.Duration(m.TimeoutSeconds) * time.Second
+	if d <= 0 || d > maxMessageWait {
+		return maxMessageWait
+	}
+	return d
+}
+
+// showMessage shows an admin's modal message and answers with what the user
+// did: the button and when, closed, or no answer by the timeout. The text
+// is never logged.
+func (r *helperRuntime) showMessage(ctx context.Context, m ipc.ShowMessage) {
+	ans := &ipc.MessageAnswer{ID: m.ID}
+	if r.o.ShowMessage == nil {
+		ans.Error = "this helper can't show a modal dialog on this platform"
+	} else {
+		ctx, cancel := context.WithTimeout(ctx, messageWait(m))
+		choice, err := r.o.ShowMessage(ctx, m)
+		cancel()
+		switch {
+		case errors.Is(err, dialog.ErrNoAnswer):
+			ans.Outcome = ipc.MessageTimeout
+		case err != nil:
+			log.Printf("Session helper: modal message %s failed: %v", m.ID, err)
+			ans.Error = err.Error()
+		case choice == "":
+			ans.Outcome = ipc.MessageClosed
+		default:
+			ans.Outcome, ans.Choice, ans.AnsweredAt = ipc.MessageAnswered, choice, time.Now().UTC()
+		}
+	}
+	r.send(ipc.Message{Type: ipc.TypeMessageAnswer, MessageAnswer: ans})
 }
 
 // openProfile presents a configuration profile to this helper's user, with

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"sentinelgo/internal/buildflavor"
+	"sentinelgo/internal/consent/dialog"
 	"sentinelgo/internal/yara"
 )
 
@@ -72,21 +74,21 @@ var documentedCapabilities = map[string][]string{
 	"darwin": {
 		"script_inline_body_v1", "task_artifacts_v1", "desktop_notify_v1", "dlp_warn_v1",
 		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1", "agent_uninstall_v1",
-		"mdm_enroll_v1", "command_consent_v1",
+		"mdm_enroll_v1", "command_consent_v1", "desktop_modal_v1",
 	},
 	"windows": {
 		"script_inline_body_v1", "task_artifacts_v1", "desktop_notify_v1", "dlp_warn_v1",
 		"packages_v1", "yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1", "agent_uninstall_v1",
 		"mdm_sync_v1", "mdm_enroll_v1", "mdm_unenroll_v1", "admin_password_rotation_v1", "dlp_network_control_v1",
-		"command_consent_v1",
+		"command_consent_v1", "desktop_modal_v1",
 	},
 }
 
 func TestCapabilities_MatchDocumentedList(t *testing.T) {
 	defer func(g string, p func() bool) { goos, pwshInstalled = g, p }(goos, pwshInstalled)
 	pwshInstalled = func() bool { return false }
-	defer func(d func() bool) { linuxConsentDialog = d }(linuxConsentDialog)
-	linuxConsentDialog = func() bool { return false }
+	defer func(d func() bool) { linuxDialog = d }(linuxDialog)
+	linuxDialog = func() bool { return false }
 	for os, want := range documentedCapabilities {
 		goos = os
 		if got := Capabilities(); !slices.Equal(got, want) {
@@ -247,10 +249,10 @@ func TestWithoutReadOnlyLacks(t *testing.T) {
 // Linux advertises command_consent_v1 only with a dialog tool installed
 // (#587, option A); Windows and macOS always do.
 func TestCapabilities_LinuxConsentDialog(t *testing.T) {
-	defer func(g string, p, d func() bool) { goos, pwshInstalled, linuxConsentDialog = g, p, d }(goos, pwshInstalled, linuxConsentDialog)
+	defer func(g string, p, d func() bool) { goos, pwshInstalled, linuxDialog = g, p, d }(goos, pwshInstalled, linuxDialog)
 	pwshInstalled = func() bool { return false }
 	for _, installed := range []bool{false, true} {
-		linuxConsentDialog = func() bool { return installed }
+		linuxDialog = func() bool { return installed }
 		for _, os := range []string{"linux", "darwin", "windows"} {
 			goos = os
 			got := slices.Contains(Capabilities(), CapabilityCommandConsent)
@@ -259,5 +261,33 @@ func TestCapabilities_LinuxConsentDialog(t *testing.T) {
 				t.Errorf("%s, dialog tool installed=%v: command_consent_v1 = %v, want %v", os, installed, got, want)
 			}
 		}
+	}
+}
+
+// Linux advertises desktop_modal_v1 only with a dialog tool installed, like
+// command_consent_v1; Windows and macOS always do (#600).
+func TestCapabilities_LinuxDesktopModal(t *testing.T) {
+	defer func(g string, p, d func() bool) { goos, pwshInstalled, linuxDialog = g, p, d }(goos, pwshInstalled, linuxDialog)
+	pwshInstalled = func() bool { return false }
+	for _, installed := range []bool{false, true} {
+		linuxDialog = func() bool { return installed }
+		for _, os := range []string{"linux", "darwin", "windows"} {
+			goos = os
+			got := slices.Contains(Capabilities(), CapabilityDesktopModal)
+			if want := os != "linux" || installed; got != want {
+				t.Errorf("%s, dialog tool installed=%v: desktop_modal_v1 = %v, want %v", os, installed, got, want)
+			}
+		}
+	}
+}
+
+// desktop_modal_v1 is advertised exactly where the modal dialog can be shown
+// (#600): a server that sends a modal to an agent without a dialog gets a
+// task that fails on the device, and one that never sends it to an agent
+// with a dialog leaves the feature unused.
+func TestDesktopModalMatchesAvailable(t *testing.T) {
+	advertised := slices.Contains(Capabilities(), CapabilityDesktopModal)
+	if want := buildflavor.NotifyUser && dialog.Available(); advertised != want {
+		t.Errorf("desktop_modal_v1 advertised = %v, want %v (NotifyUser %v, dialog.Available %v)", advertised, want, buildflavor.NotifyUser, dialog.Available())
 	}
 }
