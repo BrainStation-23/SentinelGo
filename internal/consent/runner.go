@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"sentinelgo/internal/consent/dialog"
 	"sentinelgo/internal/sanitize"
 )
 
@@ -29,6 +30,7 @@ type Prompt struct {
 	Message   string
 	Script    string
 	Variables string
+	Details   *dialog.Details
 }
 
 // Asker is the session helpers as the runner sees them.
@@ -229,7 +231,9 @@ func (r *Runner) report(ctx context.Context, e Entry) {
 // bytes that were hashed.
 func (r *Runner) prompt(ctx context.Context, q *Request, grace int) (Prompt, Hashes, error) {
 	var script []byte
+	var scriptName string
 	if s, ok := q.Script(r.goos()); ok {
+		scriptName = s.Filename
 		if s.Path != "" {
 			if r.Download == nil {
 				return Prompt{}, Hashes{}, errors.New("path script and no downloader")
@@ -253,7 +257,42 @@ func (r *Runner) prompt(ctx context.Context, q *Request, grace int) (Prompt, Has
 		Message:   promptMessage(q, grace),
 		Script:    string(script),
 		Variables: prettyJSON(*q.PayloadJSON),
+		Details:   promptDetails(q, grace, scriptName, h),
 	}, h, nil
+}
+
+// promptDetails is the request's parts for a dialog that lays them out
+// (Windows, #595). Times are display text in this device's time zone.
+func promptDetails(q *Request, grace int, scriptName string, h Hashes) *dialog.Details {
+	d := &dialog.Details{
+		Command:          commandName(q),
+		Description:      q.Command.Description,
+		Phase:            q.Phase,
+		RequestedBy:      q.RequestedBy.Name,
+		RequestedByEmail: q.RequestedBy.Email,
+		Reason:           q.Reason,
+		RequestedAt:      displayTime(q.RequestedAt),
+		ExpiresAt:        displayTime(q.ExpiresAt),
+		GraceMinutes:     int(Grace(grace) / time.Minute),
+		ScriptSHA256:     h.Script,
+	}
+	if h.Script != "" {
+		d.ScriptName = scriptName
+	}
+	if q.ApprovedBy != nil {
+		d.ApprovedBy = person(*q.ApprovedBy)
+	}
+	return d
+}
+
+// displayTime is an RFC 3339 time as "2 Jan 2006, 15:04" local time, or ""
+// when it doesn't parse.
+func displayTime(s string) string {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return ""
+	}
+	return t.Local().Format("2 Jan 2006, 15:04")
 }
 
 func commandName(q *Request) string {

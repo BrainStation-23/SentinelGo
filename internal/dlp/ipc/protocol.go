@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 
+	"sentinelgo/internal/consent/dialog"
 	"sentinelgo/internal/dlp/events"
 )
 
@@ -124,6 +125,10 @@ type AskConsent struct {
 	Message   string `json:"message"`
 	Script    string `json:"script,omitempty"`
 	Variables string `json:"variables,omitempty"`
+	// Details are the request's parts for a dialog that lays them out
+	// (Windows, #595); a helper that predates them ignores them and shows
+	// Title and Message.
+	Details *dialog.Details `json:"details,omitempty"`
 }
 
 // Choices in a ConsentAnswer.

@@ -1,0 +1,1 @@
+- Windows: the command consent prompt is now the native Windows dialog for security prompts, with a security banner, Allow and Deny buttons that say what each does, and a Details section with the script name, SHA-256, variables and expiry. View the script opens a read-only viewer with PowerShell syntax highlighting, line numbers and a variables table (#595).

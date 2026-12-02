@@ -102,7 +102,7 @@ func helperOptions(setProxy func(string) error) session.HelperOptions {
 		// The command consent dialog (#581), only where it's supported and
 		// commands a person starts can run (not the read-only build).
 		o.AskConsent = func(ctx context.Context, a ipc.AskConsent) (string, error) {
-			return dialog.Show(ctx, dialog.Ask{Title: a.Title, Message: a.Message, Script: a.Script, Variables: a.Variables})
+			return dialog.Show(ctx, dialog.Ask{Title: a.Title, Message: a.Message, Script: a.Script, Variables: a.Variables, Details: a.Details})
 		}
 	}
 	if buildflavor.MDMEnroll {
