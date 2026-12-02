@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// Supported: macOS shows the dialog (#586).
-const Supported = true
+// available: macOS always has the dialog (osascript, #586).
+func available() bool { return true }
 
 // darwinScript asks with View script, Deny and Allow and prints the button.
 // The title and message come from the environment, never inside the script.

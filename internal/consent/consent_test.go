@@ -110,7 +110,7 @@ func TestMode_ServerCantSetCustodian(t *testing.T) {
 	if got := LoadMode(ModePath(cfgPath)); got != ModeOwner {
 		t.Errorf("mode = %s, want owner: only the pinned file sets it", got)
 	}
-	if !Enforced(ModeOwner) && PromptSupported {
+	if !Enforced(ModeOwner) && PromptSupported() {
 		t.Error("owner mode with a dialog must enforce local consent")
 	}
 	if Enforced(ModeCustodian) {
@@ -359,11 +359,11 @@ func TestReport_Errors(t *testing.T) {
 // enforces must advertise it, or requests stall or skip the device.
 func TestPromptSupportedMatchesCapability(t *testing.T) {
 	advertised := slices.Contains(constants.Capabilities(), constants.CapabilityCommandConsent)
-	if advertised != PromptSupported {
-		t.Errorf("command_consent_v1 advertised = %v, PromptSupported = %v", advertised, PromptSupported)
+	if advertised != PromptSupported() {
+		t.Errorf("command_consent_v1 advertised = %v, PromptSupported = %v", advertised, PromptSupported())
 	}
-	if PromptSupported != Enforced(ModeOwner) {
-		t.Errorf("owner mode enforced = %v, want %v", Enforced(ModeOwner), PromptSupported)
+	if PromptSupported() != Enforced(ModeOwner) {
+		t.Errorf("owner mode enforced = %v, want %v", Enforced(ModeOwner), PromptSupported())
 	}
 }
 

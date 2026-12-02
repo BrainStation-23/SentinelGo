@@ -30,6 +30,12 @@ const (
 	ChoiceDismiss = "dismiss"
 )
 
+// Available reports whether this device can show the dialog: always on
+// Windows and macOS, and on Linux when zenity or kdialog is installed (#587,
+// option A). The agent advertises command_consent_v1 and enforces local
+// consent only where it is true.
+func Available() bool { return available() }
+
 // ErrUnavailable means no dialog can be shown in this session.
 var ErrUnavailable = errors.New("no consent dialog available in this session")
 

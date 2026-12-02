@@ -1,12 +1,11 @@
-//go:build !windows && !darwin
+//go:build !windows && !darwin && !linux
 
 package dialog
 
 import "context"
 
-// Supported is false: only Windows and macOS have the dialog so far (#581:
-// Windows first, then macOS, then Linux, #587).
-const Supported = false
+// available is false: no dialog on this OS.
+func available() bool { return false }
 
 // Show isn't available on this OS yet.
 func Show(context.Context, Ask) (string, error) { return "", ErrUnavailable }

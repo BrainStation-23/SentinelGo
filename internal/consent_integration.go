@@ -5,11 +5,11 @@ import (
 	"context"
 	"log"
 
+	"sentinelgo/internal/buildflavor"
 	"sentinelgo/internal/config"
 	"sentinelgo/internal/consent"
 	"sentinelgo/internal/dlp/ipc"
 	"sentinelgo/internal/dlp/session"
-	"sentinelgo/internal/mdmenroll"
 	"sentinelgo/internal/sanitize"
 	tasksvc "sentinelgo/internal/service/task"
 	"sentinelgo/internal/supabase"
@@ -20,10 +20,11 @@ import (
 const maxConsentScript = 10 << 20
 
 // startConsent asks the device's owner about command requests on each task
-// poll (#581). Only where the dialog works (consent.PromptSupported: Windows,
-// full build); elsewhere the owner approves in the portal.
+// poll (#581). It runs in every full build; each pass checks
+// consent.Enforced, which needs a device that can show the dialog
+// (consent.PromptSupported), so a dialog tool installed later is picked up.
 func (mi *MainIntegration) startConsent(tm *tasksvc.TaskManager) {
-	if !consent.PromptSupported || mi.cfg.Path == "" {
+	if !buildflavor.Scripts || mi.cfg.Path == "" {
 		return
 	}
 	cfg := mi.cfg
@@ -61,9 +62,6 @@ func downloadCommandScript(ctx context.Context, cfg *config.Config, retry func(c
 	})
 	return buf.Bytes(), err
 }
-
-// consoleSession is the session at the console; a var so tests can set it.
-var consoleSession = mdmenroll.ConsoleSession
 
 // consentAsker reaches the owner through the session helpers.
 type consentAsker struct{ mi *MainIntegration }

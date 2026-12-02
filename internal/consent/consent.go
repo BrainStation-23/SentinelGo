@@ -180,18 +180,18 @@ func writeSecure(path string, data []byte) error {
 	return nil
 }
 
-// PromptSupported reports whether this build can show the consent dialog in
-// the owner's session. Decided on #581: an OS advertises command_consent_v1
-// (constants.Capabilities, from the same dialog.Supported), and the agent
-// enforces local consent there, only once its dialog works: Windows first,
-// then macOS, then Linux. Until then the OS stays on the old-agent path and
-// the owner approves in the portal. The read-only build runs no commands a
+// PromptSupported reports whether this device can show the consent dialog in
+// the owner's session (dialog.Available). Decided on #581: the agent
+// advertises command_consent_v1 (constants.Capabilities, from the same
+// check) and enforces local consent only where its dialog works: Windows,
+// macOS, and Linux with zenity or kdialog installed (#587). Elsewhere the
+// owner approves in the portal. The read-only build runs no commands a
 // person starts, so it neither asks nor enforces.
-const PromptSupported = dialog.Supported && buildflavor.Scripts
+func PromptSupported() bool { return buildflavor.Scripts && dialog.Available() }
 
 // Enforced reports whether request tasks need a local allow entry: owner
 // mode on an OS whose dialog works. In custodian mode the custodian approves
 // in the portal and the agent trusts the server (§1).
 func Enforced(m Mode) bool {
-	return PromptSupported && m == ModeOwner
+	return m == ModeOwner && PromptSupported()
 }
