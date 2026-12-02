@@ -7,8 +7,19 @@ import (
 	"os/exec"
 	"syscall"
 
+	"golang.org/x/sys/windows"
+
 	"sentinelgo/internal/binpath"
 )
+
+// formProcAttr starts the PowerShell that shows the form without a console
+// window (CREATE_NO_WINDOW). It must not set HideWindow: that passes SW_HIDE
+// in STARTUPINFO, which Windows applies to the process's first window, and
+// with no console that is the form itself, so the prompt would never be
+// seen (#593).
+func formProcAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+}
 
 // winScript shows a small WinForms dialog and prints {"choice","reason"} as
 // one JSON line. All text comes from environment variables.
@@ -69,7 +80,7 @@ func Show(ctx context.Context, a Ask) (Answer, error) {
 	cmd := exec.CommandContext(ctx, ps, "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command", winScript) // #nosec G204 -- fixed script; text arrives via environment
 	cmd.Env = append(cmd.Environ(), "SG_TITLE="+a.Title, "SG_MSG="+a.Message, "SG_PROMPT="+reasonPrompt,
 		"SG_CAN_OVERRIDE="+flag(a.CanOverride), "SG_CAN_REQUEST="+flag(a.CanRequest))
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // no console window; the form still shows
+	cmd.SysProcAttr = formProcAttr()
 	out, err := cmd.Output()
 	if err != nil {
 		return Answer{}, err

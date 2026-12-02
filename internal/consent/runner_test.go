@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"sentinelgo/internal/consent/dialog"
 	"sentinelgo/internal/supabase"
 )
 
@@ -297,5 +298,34 @@ func TestPromptTextFallbacks(t *testing.T) {
 	q := Request{Command: Command{Name: "X"}}
 	if got := promptMessage(&q, 0); !strings.Contains(got, "IT asks to run") || !strings.Contains(got, "30 minutes") {
 		t.Errorf("message = %q", got)
+	}
+}
+
+// The dialog also gets the request's parts, for Windows' layout (#595);
+// times are shown in this device's time zone.
+func TestRunner_PromptDetails(t *testing.T) {
+	f := newRunnerFixture(t, "allow")
+	f.poll(t)
+	if f.asker.count() != 1 {
+		t.Fatalf("asked %d times", f.asker.count())
+	}
+	d := f.asker.asks[0].Details
+	if d == nil {
+		t.Fatal("no Details")
+	}
+	at := time.Date(2026, 12, 1, 14, 1, 40, 0, time.UTC).Local().Format("2 Jan 2006, 15:04")
+	exp := time.Date(2026, 12, 4, 14, 1, 40, 0, time.UTC).Local().Format("2 Jan 2006, 15:04")
+	want := dialog.Details{
+		Command: "Clear Teams cache", Description: "Clears the Microsoft Teams cache for every user profile.",
+		Phase: PhaseApprove, RequestedBy: "Rahim Uddin", RequestedByEmail: "rahim@example.com",
+		Reason: "Teams won't sign in", RequestedAt: at, ExpiresAt: exp, GraceMinutes: 30,
+		ScriptName:   "clear-teams.ps1",
+		ScriptSHA256: "1fd27301a33e81fafd96017bca7eae42ddf740223b5a9d161ca237745078387f",
+	}
+	if *d != want {
+		t.Errorf("Details =\n%+v\nwant\n%+v", *d, want)
+	}
+	if got := displayTime("not a time"); got != "" {
+		t.Errorf("displayTime(invalid) = %q", got)
 	}
 }

@@ -4,90 +4,354 @@ package dialog
 
 import (
 	"context"
-	"os/exec"
-	"strings"
+	"encoding/binary"
+	"fmt"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
+	"unsafe"
 
-	"sentinelgo/internal/binpath"
+	"golang.org/x/sys/windows"
 )
 
-// available: Windows always has the dialog (Windows PowerShell).
+// available: Windows always has the dialog (the Task Dialog, comctl32 v6).
 func available() bool { return true }
 
-// winScript shows the request with View script, Allow and Deny, and prints
-// the choice. The title, message and variables come from environment
-// variables, the script from stdin.
-const winScript = `$ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = [System.Text.Encoding]::UTF8
-$script = [Console]::In.ReadToEnd()
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$nl = [Environment]::NewLine
-$f = New-Object System.Windows.Forms.Form
-$f.Text = $env:SG_TITLE
-$f.TopMost = $true
-$f.StartPosition = 'CenterScreen'
-$f.FormBorderStyle = 'FixedDialog'
-$f.MaximizeBox = $false
-$f.MinimizeBox = $false
-$f.ClientSize = New-Object System.Drawing.Size(540, 280)
-$f.Tag = 'dismiss'
-$l = New-Object System.Windows.Forms.Label
-$l.Text = ($env:SG_MSG -replace "\r?\n", $nl)
-$l.SetBounds(12, 12, 516, 210)
-$f.Controls.Add($l)
-function Show-Script {
-  $v = New-Object System.Windows.Forms.Form
-  $v.Text = $env:SG_TITLE + ' - script'
-  $v.StartPosition = 'CenterParent'
-  $v.ClientSize = New-Object System.Drawing.Size(820, 560)
-  $t = New-Object System.Windows.Forms.TextBox
-  $t.Multiline = $true
-  $t.ReadOnly = $true
-  $t.WordWrap = $false
-  $t.ScrollBars = 'Both'
-  $t.Font = New-Object System.Drawing.Font('Consolas', 9)
-  $t.Dock = 'Fill'
-  $t.MaxLength = 0
-  $t.Text = ($script -replace "\r?\n", $nl) + $nl + $nl + '--- Variables ---' + $nl + ($env:SG_VARS -replace "\r?\n", $nl)
-  $v.Controls.Add($t)
-  [void]$v.ShowDialog($f)
+// formProcAttr starts the PowerShell that shows the script viewer without a
+// console window (CREATE_NO_WINDOW). It must not set HideWindow: that passes
+// SW_HIDE in STARTUPINFO, which Windows applies to the process's first
+// window, and with no console that is the form itself, so it would never be
+// seen (#593).
+func formProcAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 }
-$view = New-Object System.Windows.Forms.Button
-$view.Text = 'View script'
-$view.SetBounds(12, 236, 120, 32)
-$view.Add_Click({ Show-Script })
-$f.Controls.Add($view)
-$x = 284
-foreach ($c in @(@('Allow', 'allow'), @('Deny', 'deny'))) {
-  $b = New-Object System.Windows.Forms.Button
-  $b.Text = $c[0]
-  $b.Tag = $c[1]
-  $b.SetBounds($x, 236, 120, 32)
-  $b.Add_Click({ param($s, $e) $f.Tag = $s.Tag; $f.Close() })
-  $f.Controls.Add($b)
-  $x += 128
-}
-[void]$f.ShowDialog()
-Write-Output $f.Tag`
 
-// Show asks the owner with a WinForms dialog in the helper's (the user's)
-// session and returns ChoiceAllow, ChoiceDeny or ChoiceDismiss.
+// Task Dialog values (commctrl.h).
+const (
+	tdfEnableHyperlinks        = 0x0001
+	tdfAllowDialogCancellation = 0x0008
+	tdfUseCommandLinks         = 0x0010
+	tdfSizeToContent           = 0x01000000
+
+	tdnCreated          = 0
+	tdnHyperlinkClicked = 3
+	tdnDestroyed        = 5
+
+	tdmClickButton = 0x0400 + 102 // WM_USER + 102
+
+	idCancel = 2
+	idAllow  = 100
+	idDeny   = 101
+
+	// Main icons are MAKEINTRESOURCE values. The banner shield (yellow band,
+	// as Windows uses for security prompts) has been in comctl32 since
+	// Vista but isn't in the SDK headers; the plain shield is the fallback.
+	iconSecurityWarning = 0xFFFA // MAKEINTRESOURCE(-6)
+	iconShield          = 0xFFFC // TD_SHIELD_ICON
+	iconInformation     = 0xFFFD // TD_INFORMATION_ICON
+)
+
+// Show asks the owner with the native Task Dialog in the helper's (the
+// user's) session and returns ChoiceAllow, ChoiceDeny or ChoiceDismiss.
+// View the script opens the read-only viewer; it closes with the dialog.
 func Show(ctx context.Context, a Ask) (string, error) {
-	ps, ok := binpath.Lookup("powershell")
-	if !ok {
-		return "", ErrUnavailable
-	}
-	cmd := exec.CommandContext(ctx, ps, "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command", winScript) // #nosec G204 -- fixed script; text arrives via environment and stdin
-	cmd.Env = append(cmd.Environ(), "SG_TITLE="+clip(a.Title), "SG_MSG="+clip(a.Message), "SG_VARS="+clip(a.Variables))
-	cmd.Stdin = strings.NewReader(a.Script)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // no console window; the form still shows
-	out, err := cmd.Output()
+	proc, actx, err := taskDialog()
 	if err != nil {
-		if ctx.Err() != nil {
-			return ChoiceDismiss, nil // timed out: ask again later
-		}
 		return "", err
 	}
-	return parseChoice(string(out)), nil
+	vctx, stopViewer := context.WithCancel(ctx)
+	v := &viewer{ctx: vctx, a: a}
+	defer func() { stopViewer(); v.wait() }()
+
+	st := &tdState{onLink: v.open}
+	id := dialogIDs.Add(1)
+	dialogs.Store(id, st)
+	defer dialogs.Delete(id)
+
+	type result struct {
+		pressed int32
+		err     error
+	}
+	done := make(chan result, 1)
+	text := taskDialogText(a)
+	go func() {
+		// The dialog's window lives on this thread. The goroutine exits
+		// locked, so Go retires the thread with it.
+		runtime.LockOSThread()
+		pressed, err := runTaskDialog(proc, actx, text, id)
+		done <- result{pressed, err}
+	}()
+
+	var r result
+	select {
+	case r = <-done:
+	case <-ctx.Done():
+		// Timed out: close the dialog (as Cancel) and wait for it.
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+	closing:
+		for {
+			if h := st.hwnd.Load(); h != 0 {
+				_, _, _ = procPostMessageW.Call(h, tdmClickButton, idCancel, 0)
+			}
+			select {
+			case r = <-done:
+				break closing
+			case <-tick.C:
+			}
+		}
+		if r.err != nil {
+			return "", r.err
+		}
+		return ChoiceDismiss, nil
+	}
+	if r.err != nil {
+		return "", r.err
+	}
+	switch r.pressed {
+	case idAllow:
+		return ChoiceAllow, nil
+	case idDeny:
+		return ChoiceDeny, nil
+	}
+	return ChoiceDismiss, nil
+}
+
+// tdState is one open dialog, found from its callback by id.
+type tdState struct {
+	hwnd   atomic.Uintptr
+	onLink func()
+}
+
+var (
+	dialogs   sync.Map // uintptr id → *tdState
+	dialogIDs atomic.Uintptr
+	// One callback for every dialog: Windows callbacks made by
+	// syscall.NewCallback are never freed, so they mustn't be per dialog.
+	tdCallback = syscall.NewCallback(taskDialogCallback)
+)
+
+func taskDialogCallback(hwnd, msg, _, _, ref uintptr) uintptr {
+	v, ok := dialogs.Load(ref)
+	if !ok {
+		return 0
+	}
+	st := v.(*tdState)
+	switch msg {
+	case tdnCreated:
+		st.hwnd.Store(hwnd)
+		bringToFront(hwnd)
+	case tdnDestroyed:
+		st.hwnd.Store(0)
+	case tdnHyperlinkClicked:
+		// The only link is ours (taskDialogText makes server text unable to
+		// open one), so the target needn't be read.
+		st.onLink()
+	}
+	return 0 // S_OK
+}
+
+var (
+	user32                       = windows.NewLazySystemDLL("user32.dll")
+	procSetWindowPos             = user32.NewProc("SetWindowPos")
+	procPostMessageW             = user32.NewProc("PostMessageW")
+	procSetForegroundWindow      = user32.NewProc("SetForegroundWindow")
+	procSetThreadDpiAwarenessCtx = user32.NewProc("SetThreadDpiAwarenessContext")
+	kernel32                     = windows.NewLazySystemDLL("kernel32.dll")
+	procCreateActCtxW            = kernel32.NewProc("CreateActCtxW")
+	procActivateActCtx           = kernel32.NewProc("ActivateActCtx")
+	procDeactivateActCtx         = kernel32.NewProc("DeactivateActCtx")
+)
+
+// bringToFront keeps the dialog above other windows, as the WinForms dialog
+// did (TopMost): a prompt the owner can't see is no prompt.
+func bringToFront(hwnd uintptr) {
+	const swpNoSize, swpNoMove = 0x0001, 0x0002
+	hwndTopmost := ^uintptr(0) // HWND_TOPMOST, (HWND)-1
+	_, _, _ = procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, swpNoSize|swpNoMove)
+	_, _, _ = procSetForegroundWindow.Call(hwnd)
+}
+
+// actCtx is ACTCTXW.
+type actCtx struct {
+	cbSize                 uint32
+	dwFlags                uint32
+	lpSource               *uint16
+	wProcessorArchitecture uint16
+	wLangID                uint16
+	lpAssemblyDirectory    *uint16
+	lpResourceName         uintptr
+	lpApplicationName      *uint16
+	hModule                uintptr
+}
+
+var (
+	tdOnce sync.Once
+	tdProc uintptr
+	tdActx uintptr
+	tdErr  error
+)
+
+// taskDialog finds TaskDialogIndirect, which only Common Controls v6 has.
+// The binary's manifest doesn't ask for v6, so an activation context from
+// the manifest Windows ships in shell32.dll (resource 124) loads it, without
+// touching the rest of the process.
+func taskDialog() (proc, actx uintptr, err error) {
+	tdOnce.Do(func() {
+		sys, err := windows.GetSystemDirectory()
+		if err != nil {
+			tdErr = err
+			return
+		}
+		src, err := windows.UTF16PtrFromString(sys + `\shell32.dll`)
+		if err != nil {
+			tdErr = err
+			return
+		}
+		const actctxFlagResourceNameValid = 0x008
+		ac := actCtx{dwFlags: actctxFlagResourceNameValid, lpSource: src, lpResourceName: 124}
+		ac.cbSize = uint32(unsafe.Sizeof(ac))
+		h, _, e := procCreateActCtxW.Call(uintptr(unsafe.Pointer(&ac)))
+		if h == uintptr(windows.InvalidHandle) {
+			tdErr = fmt.Errorf("common controls v6: %w", e)
+			return
+		}
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		var cookie uintptr
+		if r, _, e := procActivateActCtx.Call(h, uintptr(unsafe.Pointer(&cookie))); r == 0 {
+			tdErr = fmt.Errorf("common controls v6: %w", e)
+			return
+		}
+		defer func() { _, _, _ = procDeactivateActCtx.Call(0, cookie) }()
+		m, err := windows.LoadLibraryEx("comctl32.dll", 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+		if err != nil {
+			tdErr = fmt.Errorf("common controls v6: %w", err)
+			return
+		}
+		p, err := windows.GetProcAddress(m, "TaskDialogIndirect")
+		if err != nil {
+			tdErr = fmt.Errorf("common controls v6 not available: %w", err)
+			return
+		}
+		tdProc, tdActx = p, h
+	})
+	return tdProc, tdActx, tdErr
+}
+
+// runTaskDialog shows the dialog on the calling (locked) thread and returns
+// the button pressed.
+func runTaskDialog(proc, actx uintptr, t tdText, id uintptr) (int32, error) {
+	if procSetThreadDpiAwarenessCtx.Find() == nil {
+		// Per-monitor v2, so text is sharp on scaled displays even in a
+		// process without the agent's manifest.
+		_, _, _ = procSetThreadDpiAwarenessCtx.Call(^uintptr(3)) // (DPI_AWARENESS_CONTEXT)-4
+	}
+	var cookie uintptr
+	if r, _, e := procActivateActCtx.Call(actx, uintptr(unsafe.Pointer(&cookie))); r == 0 {
+		return 0, fmt.Errorf("common controls v6: %w", e)
+	}
+	defer func() { _, _, _ = procDeactivateActCtx.Call(0, cookie) }()
+
+	var err error
+	for _, icon := range []uintptr{iconSecurityWarning, iconShield} {
+		cfg := buildConfig(t, icon, id)
+		var pressed int32
+		hr, _, _ := syscall.SyscallN(proc, uintptr(unsafe.Pointer(&cfg.b[0])), uintptr(unsafe.Pointer(&pressed)), 0, 0)
+		runtime.KeepAlive(cfg)
+		if hr == 0 {
+			return pressed, nil
+		}
+		err = fmt.Errorf("TaskDialogIndirect: HRESULT %#x", uint32(hr))
+	}
+	return 0, err
+}
+
+// taskDialogConfig is a TASKDIALOGCONFIG as bytes: commctrl.h declares it
+// with pack(1), which a Go struct can't express. strs keeps the strings it
+// points to alive.
+type taskDialogConfig struct {
+	b       []byte
+	buttons []byte
+	strs    [][]uint16
+}
+
+func (c *taskDialogConfig) u32(buf *[]byte, v uint32) {
+	*buf = binary.LittleEndian.AppendUint32(*buf, v)
+}
+
+func (c *taskDialogConfig) ptr(buf *[]byte, v uintptr) {
+	if unsafe.Sizeof(v) == 8 {
+		*buf = binary.LittleEndian.AppendUint64(*buf, uint64(v))
+	} else {
+		*buf = binary.LittleEndian.AppendUint32(*buf, uint32(v))
+	}
+}
+
+func (c *taskDialogConfig) str(s string) uintptr {
+	if s == "" {
+		return 0
+	}
+	u, err := windows.UTF16FromString(s)
+	if err != nil { // a NUL in server text: drop it rather than fail
+		u, _ = windows.UTF16FromString(stripNUL(s))
+	}
+	c.strs = append(c.strs, u)
+	return uintptr(unsafe.Pointer(&u[0]))
+}
+
+func stripNUL(s string) string {
+	out := make([]rune, 0, len(s))
+	for _, r := range s {
+		if r != 0 {
+			out = append(out, r)
+		}
+	}
+	return string(out)
+}
+
+// buildConfig lays out TASKDIALOGCONFIG field by field, in commctrl.h order.
+func buildConfig(t tdText, icon, id uintptr) *taskDialogConfig {
+	c := &taskDialogConfig{}
+	// TASKDIALOG_BUTTON {int nButtonID; PCWSTR pszButtonText;}
+	for _, btn := range []struct {
+		id   uint32
+		text string
+	}{{idAllow, t.Allow}, {idDeny, t.Deny}} {
+		c.u32(&c.buttons, btn.id)
+		c.ptr(&c.buttons, c.str(btn.text))
+	}
+	var expandedText, expandLabel, collapseLabel uintptr
+	if t.Expanded != "" {
+		expandedText, expandLabel, collapseLabel = c.str(t.Expanded), c.str("Hide details"), c.str("Details")
+	}
+	b := &c.b
+	c.u32(b, 0) // cbSize, set below
+	c.ptr(b, 0) // hwndParent
+	c.ptr(b, 0) // hInstance
+	c.u32(b, tdfEnableHyperlinks|tdfAllowDialogCancellation|tdfUseCommandLinks|tdfSizeToContent)
+	c.u32(b, 0)                                      // dwCommonButtons
+	c.ptr(b, c.str(windowTitle))                     // pszWindowTitle
+	c.ptr(b, icon)                                   // pszMainIcon
+	c.ptr(b, c.str(t.Instruction))                   // pszMainInstruction
+	c.ptr(b, c.str(t.Content))                       // pszContent
+	c.u32(b, 2)                                      // cButtons
+	c.ptr(b, uintptr(unsafe.Pointer(&c.buttons[0]))) // pButtons
+	c.u32(b, idDeny)                                 // nDefaultButton: Enter never allows
+	c.u32(b, 0)                                      // cRadioButtons
+	c.ptr(b, 0)                                      // pRadioButtons
+	c.u32(b, 0)                                      // nDefaultRadioButton
+	c.ptr(b, 0)                                      // pszVerificationText
+	c.ptr(b, expandedText)                           // pszExpandedInformation
+	c.ptr(b, expandLabel)                            // pszExpandedControlText
+	c.ptr(b, collapseLabel)                          // pszCollapsedControlText
+	c.ptr(b, iconInformation)                        // pszFooterIcon
+	c.ptr(b, c.str(t.Footer))                        // pszFooter
+	c.ptr(b, tdCallback)                             // pfCallback
+	c.ptr(b, id)                                     // lpCallbackData
+	c.u32(b, 0)                                      // cxWidth: Windows picks
+	binary.LittleEndian.PutUint32(c.b, uint32(len(c.b)))
+	return c
 }
