@@ -17,6 +17,10 @@
 
     msiexec /i sentinelgo-windows-amd64.msi /qn SERVER_URL=https://… ANON_KEY=… ENROLLMENT_TOKEN=…
 
+  On a device without an interactive owner, add CONSENT_MODE=custodian
+  (#581): its custodian approves commands in the portal instead of an owner
+  on the device.
+
   - The binary goes to Program Files\SentinelGo, whose inherited ACL lets
     users run it (the per-user DLP helpers are this binary) but not change it.
   - The config stays at the agent's standard path, C:\SentinelGo\.sentinelgo,
@@ -75,10 +79,16 @@
          Hidden and Secure like the enrollment token, and so is the check's
          command line that carries it. -->
     <Property Id="UNINSTALL_TOKEN" Hidden="yes" Secure="yes" />
+    <!-- Who approves commands a person starts on this device (#581): owner
+         (the default, nothing to set) or custodian for a device without an
+         interactive owner. Pinned on the device; the server can't change it. -->
+    <Property Id="CONSENT_MODE" Secure="yes" />
     <Property Id="UninstallCheck" Hidden="yes" />
 
     <Launch Condition="NOT ENROLLMENT_TOKEN OR (SERVER_URL AND ANON_KEY)"
             Message="ENROLLMENT_TOKEN needs SERVER_URL and ANON_KEY too." />
+    <Launch Condition="NOT CONSENT_MODE OR CONSENT_MODE=&quot;owner&quot; OR CONSENT_MODE=&quot;custodian&quot;"
+            Message="CONSENT_MODE must be owner or custodian." />
 
     <!-- A SentinelGo service this package didn't install (the script
          installer, or a per-agent MSI): two can't share the service name. -->
@@ -163,6 +173,17 @@
     <CustomAction Id="EnrollAgent" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec64"
                   Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
 
+    <!-- Consent mode (#581): with CONSENT_MODE set, `sentinelgo -consent-mode`
+         pins it next to config.json before the service starts. Deferred and
+         elevated (LocalSystem). Without it nothing is written, so an upgrade
+         keeps the device's mode. -->
+    <SetProperty Id="SetConsentMode"
+                 Value="&quot;[#AgentExe]&quot; -consent-mode [CONSENT_MODE] -config &quot;[CONFIGFOLDER]config.json&quot;"
+                 Before="SetConsentMode" Sequence="execute"
+                 Condition="CONSENT_MODE AND NOT REMOVE" />
+    <CustomAction Id="SetConsentMode" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec64"
+                  Execute="deferred" Impersonate="no" Return="check" />
+
     <!-- Uninstall protection (#566): before anything is removed, the
          installed binary checks UNINSTALL_TOKEN against the hash it synced
          from the console (`sentinelgo uninstall-check`). Exit 0 (token
@@ -181,6 +202,7 @@
                   Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
     <InstallExecuteSequence>
       <Custom Action="EnrollAgent" After="InstallFiles" Condition="ENROLLMENT_TOKEN AND NOT REMOVE" />
+      <Custom Action="SetConsentMode" After="InstallFiles" Condition="CONSENT_MODE AND NOT REMOVE" />
       <Custom Action="UninstallCheck" After="InstallInitialize" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
   </Package>
