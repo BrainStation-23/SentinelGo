@@ -71,7 +71,7 @@ func TestTaskPersistenceBetweenPollingAndExecution(t *testing.T) {
 	}
 
 	testTasks := []taskstore.Task{
-		{ID: "persistence-task-1", CommandID: "cmd-1", Slug: "persistence-slug-1", Name: "Persistence Task 1", Status: "assigned", Payload: map[string]interface{}{"test": "persistence"}, Scripts: map[string]interface{}{"linux": map[string]string{"path": "/bin/echo"}}},
+		{Provenance: "policy", ID: "persistence-task-1", CommandID: "cmd-1", Slug: "persistence-slug-1", Name: "Persistence Task 1", Status: "assigned", Payload: map[string]interface{}{"test": "persistence"}, Scripts: map[string]interface{}{"linux": map[string]string{"path": "/bin/echo"}}},
 	}
 
 	ts, err := store.NewTaskStore(dbPath)
@@ -183,7 +183,7 @@ func TestTaskManagerWithRealDatabaseOperations(t *testing.T) {
 	defer func() { _ = ts.Close() }()
 
 	if err := ts.StoreTasks([]taskstore.Task{
-		{ID: "real-db-task-1", CommandID: "cmd-1", Slug: "real-db-slug-1", Name: "Real DB Task 1", Status: "assigned", Payload: map[string]interface{}{"test": "real-db"}, Scripts: map[string]interface{}{"linux": map[string]string{"path": "/bin/echo"}}},
+		{Provenance: "policy", ID: "real-db-task-1", CommandID: "cmd-1", Slug: "real-db-slug-1", Name: "Real DB Task 1", Status: "assigned", Payload: map[string]interface{}{"test": "real-db"}, Scripts: map[string]interface{}{"linux": map[string]string{"path": "/bin/echo"}}},
 	}); err != nil {
 		t.Fatalf("Failed to store test tasks: %v", err)
 	}

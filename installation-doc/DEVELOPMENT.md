@@ -152,3 +152,9 @@ rm -rf ~/.sentinelgo
 - HTTPS-only communication
 - Proper timeout and retry logic
 - Graceful error handling
+
+### Command consent (#581)
+- A task runs only with a valid `provenance` (`request`, `policy`, `remediation` or `housekeeping`). Anything else is refused, including a missing value.
+- Commands a person starts need the device side's consent. In `owner` mode (the default) the owner approves on the device, and the agent checks its local record of the click (`consent_store.json`) and a 30-minute grace period before running the task. `custodian` mode is set only on the device: `sudo ./sentinelgo -consent-mode custodian` (Windows: an elevated prompt).
+- The script and payload are checked against `script_sha256` / `payload_sha256` before anything is written to disk; `payload_json` is written as `payload.json` byte for byte.
+- Details: [docs/command-consent.md](../docs/command-consent.md).

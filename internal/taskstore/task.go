@@ -44,6 +44,25 @@ type Task struct {
 	CreatedAt   *time.Time      `json:"created_at"`
 	UpdatedAt   *time.Time      `json:"updated_at"`
 	CreatedBy   string          `json:"created_by"`
+	// The consent fields of contract v1 §5 (#581, Compliance-OS#1277). A v1
+	// server always sends them, null where they don't apply.
+	//
+	// RequestID is the command request that started the task, "" if none.
+	RequestID string `json:"request_id"`
+	// Provenance is who started it: request, policy, remediation or
+	// housekeeping. "" (missing or null) is refused, like any other value.
+	Provenance string `json:"provenance"`
+	// NotBefore is when the server let the task go out; informational, the
+	// agent counts the grace period from its own record of the click.
+	NotBefore *time.Time `json:"not_before"`
+	// ScriptSHA256 is the hex SHA-256 of the script bytes for this OS, ""
+	// for a native command.
+	ScriptSHA256 string `json:"script_sha256"`
+	// PayloadJSON is the payload frozen as an exact string; when set, the
+	// agent writes it verbatim as payload.json. nil means null.
+	PayloadJSON *string `json:"payload_json"`
+	// PayloadSHA256 is the hex SHA-256 of PayloadJSON's bytes.
+	PayloadSHA256 string `json:"payload_sha256"`
 	// Result is the structured outcome the agent reports with the final
 	// status (exit_code plus anything the script wrote, sentinel-ops#49).
 	// Agent-side only: kept in the local store so a retried report carries

@@ -158,7 +158,7 @@ func resultScript() (name, body string) {
 
 func scriptResultTask() taskstore.Task {
 	name, body := resultScript()
-	return taskstore.Task{ID: "t1", Slug: "install", Scripts: map[string]interface{}{
+	return taskstore.Task{Provenance: "policy", ID: "t1", Slug: "install", Scripts: map[string]interface{}{
 		runtime.GOOS: map[string]interface{}{"filename": name, "body": body},
 	}}
 }
@@ -219,7 +219,7 @@ func TestExecuteTask_NativeHandler_NoResult(t *testing.T) {
 	s, _ := newExecutorFixture(t, &fakeTaskClient{}, "")
 	s.pollingSvc.client = client
 	s.nativeHandlers["test-native"] = func(context.Context, taskstore.Task) (string, error) { return "ok", nil }
-	tk := taskstore.Task{ID: "t1", Slug: "test-native"}
+	tk := taskstore.Task{Provenance: "policy", ID: "t1", Slug: "test-native"}
 	seedTasks(t, s.pollingSvc, tk)
 
 	s.executeTask(context.Background(), tk)

@@ -78,9 +78,10 @@ func reportScript() (name, body string) {
 func artifactTask(payload map[string]interface{}, specs ...artifact.Spec) taskstore.Task {
 	name, body := reportScript()
 	return taskstore.Task{
-		ID:      "t1",
-		Slug:    "install-package",
-		Payload: payload,
+		Provenance: "policy",
+		ID:         "t1",
+		Slug:       "install-package",
+		Payload:    payload,
 		Scripts: map[string]interface{}{
 			runtime.GOOS: map[string]interface{}{"filename": name, "body": body},
 		},
@@ -242,7 +243,7 @@ func TestRunTask_NativeSlugWithArtifacts_Fails(t *testing.T) {
 		ran = true
 		return "", nil
 	}
-	_, err := s.runTask(context.Background(), taskstore.Task{ID: "t1", Slug: "test-native", Artifacts: []artifact.Spec{installerSpec("x")}})
+	_, err := s.runTask(context.Background(), taskstore.Task{Provenance: "policy", ID: "t1", Slug: "test-native", Artifacts: []artifact.Spec{installerSpec("x")}})
 	if err == nil || !strings.Contains(err.Error(), "only supported for script tasks") {
 		t.Fatalf("err = %v", err)
 	}
@@ -252,7 +253,7 @@ func TestRunTask_NativeSlugWithArtifacts_Fails(t *testing.T) {
 }
 
 func TestScriptEnv(t *testing.T) {
-	task := taskstore.Task{ID: "t9", Artifacts: []artifact.Spec{{ID: "installer"}, {ID: "config_2"}}}
+	task := taskstore.Task{Provenance: "policy", ID: "t9", Artifacts: []artifact.Spec{{ID: "installer"}, {ID: "config_2"}}}
 	got := scriptEnv(task, "/tmp/d", "/tmp/d/artifacts", map[string]string{"installer": "/tmp/d/artifacts/a.msi", "config_2": "/tmp/d/artifacts/c.json"})
 	want := []string{
 		"SENTINEL_TASK_ID=t9",

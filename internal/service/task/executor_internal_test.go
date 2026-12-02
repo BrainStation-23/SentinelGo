@@ -9,8 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -377,8 +375,7 @@ func TestResolveScript_InlineBodyAtLimit(t *testing.T) {
 
 // ── downloadScript ────────────────────────────────────────────────────────────
 
-// TestDownloadScript_Success verifies that a 200 response body is written to
-// the local path.
+// TestDownloadScript_Success verifies that a 200 response body is returned.
 func TestDownloadScript_Success(t *testing.T) {
 	content := "#!/bin/bash\necho hello"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -390,11 +387,10 @@ func TestDownloadScript_Success(t *testing.T) {
 	cfg := &config.Config{SupabaseURL: srv.URL, SupabaseKey: "test-key"}
 	s := &TaskExecutorService{cfg: cfg, client: &http.Client{}}
 
-	localPath := filepath.Join(t.TempDir(), "script.sh")
-	if err := s.downloadScript(context.Background(), "path/to/script.sh", localPath); err != nil {
+	got, err := s.downloadScript(context.Background(), "path/to/script.sh")
+	if err != nil {
 		t.Fatalf("downloadScript: %v", err)
 	}
-	got, _ := os.ReadFile(localPath)
 	if string(got) != content {
 		t.Errorf("downloaded content = %q, want %q", got, content)
 	}
@@ -411,8 +407,7 @@ func TestDownloadScript_NotFound(t *testing.T) {
 	cfg := &config.Config{SupabaseURL: srv.URL}
 	s := &TaskExecutorService{cfg: cfg, client: &http.Client{}}
 
-	err := s.downloadScript(context.Background(), "missing.sh",
-		filepath.Join(t.TempDir(), "missing.sh"))
+	_, err := s.downloadScript(context.Background(), "missing.sh")
 	if err == nil {
 		t.Error("expected error for 404 response, got nil")
 	}
@@ -429,16 +424,15 @@ func TestDownloadScript_ServerError(t *testing.T) {
 	cfg := &config.Config{SupabaseURL: srv.URL}
 	s := &TaskExecutorService{cfg: cfg, client: &http.Client{}}
 
-	err := s.downloadScript(context.Background(), "script.sh",
-		filepath.Join(t.TempDir(), "script.sh"))
+	_, err := s.downloadScript(context.Background(), "script.sh")
 	if err == nil {
 		t.Error("expected error for 500 response, got nil")
 	}
 }
 
 // TestDownloadScript_RejectsOversizedScript: a script over the limit used to
-// be truncated by io.LimitReader and then executed. It must now fail, and
-// leave nothing behind to run.
+// be truncated by io.LimitReader and then executed. It must now fail and
+// return nothing to run.
 func TestDownloadScript_RejectsOversizedScript(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(bytes.Repeat([]byte("#"), maxScriptBytes+1))
@@ -446,13 +440,12 @@ func TestDownloadScript_RejectsOversizedScript(t *testing.T) {
 	defer srv.Close()
 
 	s := &TaskExecutorService{cfg: &config.Config{SupabaseURL: srv.URL}, client: &http.Client{}}
-	localPath := filepath.Join(t.TempDir(), "big.sh")
-	err := s.downloadScript(context.Background(), "big.sh", localPath)
+	got, err := s.downloadScript(context.Background(), "big.sh")
 	if !errors.Is(err, supabase.ErrTooLarge) {
 		t.Fatalf("err = %v, want ErrTooLarge", err)
 	}
-	if _, statErr := os.Stat(localPath); !os.IsNotExist(statErr) {
-		t.Errorf("oversized script was left on disk (stat err = %v)", statErr)
+	if got != nil {
+		t.Errorf("oversized script returned %d bytes, want none", len(got))
 	}
 }
 
@@ -466,7 +459,7 @@ func TestDownloadScript_PathByteIdentical(t *testing.T) {
 	defer srv.Close()
 
 	s := &TaskExecutorService{cfg: &config.Config{SupabaseURL: srv.URL}, client: &http.Client{}}
-	if err := s.downloadScript(context.Background(), "commands/9668bfbe/linux.sh", filepath.Join(t.TempDir(), "s.sh")); err != nil {
+	if _, err := s.downloadScript(context.Background(), "commands/9668bfbe/linux.sh"); err != nil {
 		t.Fatal(err)
 	}
 	if want := "/storage/v1/object/authenticated/command-scripts/commands/9668bfbe/linux.sh"; got != want {

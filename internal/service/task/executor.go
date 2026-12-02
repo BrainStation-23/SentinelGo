@@ -1,6 +1,7 @@
 package task
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"sentinelgo/internal/artifact"
 	"sentinelgo/internal/buildflavor"
 	"sentinelgo/internal/config"
+	"sentinelgo/internal/consent"
 	"sentinelgo/internal/httpx"
 	"sentinelgo/internal/sanitize"
 	"sentinelgo/internal/service/task/native"
@@ -50,6 +52,8 @@ type TaskExecutorService struct {
 	activeRunning map[string]activeTask // task ID → {cancel, deadline}
 
 	kindWarned sync.Map // slug → struct{}: kind mismatch already logged
+
+	consent consentGate // provenance and local consent (#581)
 }
 
 // NewTaskExecutorService creates a new task execution service.
@@ -60,6 +64,7 @@ func NewTaskExecutorService(cfg *config.Config, pollingSvc *TaskPollingService) 
 		client:        httpx.NewClient(2 * time.Minute),
 		runningTasks:  make(map[string]bool),
 		activeRunning: make(map[string]activeTask),
+		consent:       newConsentGate(cfg),
 	}
 	s.registerNativeHandlers()
 	return s
@@ -202,6 +207,17 @@ type taskOutcome struct {
 // executeTask marks a single task as executing, runs it, and reports the result.
 // Extracted from ExecutePendingTasks to keep complexity within the linter limit.
 func (s *TaskExecutorService) executeTask(ctx context.Context, task taskstore.Task) taskOutcome {
+	// Provenance and the owner's consent (#581), before the task is marked
+	// executing: a held task stays 'assigned' and is checked again on the
+	// next pass, also after a restart.
+	switch verdict, err := s.gateTask(&task); verdict {
+	case gateHold:
+		return taskOutcome{}
+	case gateRefuse:
+		s.refuseTask(ctx, task, err)
+		return taskOutcome{}
+	}
+
 	// Mark 'executing' in SQLite BEFORE running the script. If the agent is
 	// killed mid-execution (e.g. by a reboot script), the task stays
 	// 'executing' on disk. GetAssignedTasks only returns 'assigned' rows, so
@@ -212,6 +228,10 @@ func (s *TaskExecutorService) executeTask(ctx context.Context, task taskstore.Ta
 	if err := s.pollingSvc.MarkTaskExecuting(task.ID); err != nil {
 		log.Printf("Executor: could not mark task %s as 'executing' — skipping to avoid unsafe re-execution: %v", task.ID, err)
 		return taskOutcome{}
+	}
+	// A consent is used once, whatever the outcome.
+	if task.Provenance == consent.ProvenanceRequest {
+		s.useConsent(task.RequestID)
 	}
 
 	log.Printf("Executor: Starting task %s (%s)", task.ID, task.Slug)
@@ -316,6 +336,17 @@ func (s *TaskExecutorService) runScriptTask(taskCtx context.Context, timeout tim
 		return "", nil, false, err
 	}
 
+	// The script is read into memory and checked against script_sha256
+	// before anything is written: a refused script never reaches the disk
+	// (#581).
+	scriptBytes, err := s.scriptBytes(taskCtx, script)
+	if err != nil {
+		return "", nil, false, err
+	}
+	if err := verifyScript(task, scriptBytes); err != nil {
+		return "", resultFor(err), false, err
+	}
+
 	tempDir, err := os.MkdirTemp("", "sentinel-task-"+task.ID)
 	if err != nil {
 		return "", nil, false, fmt.Errorf("create temp dir: %w", err)
@@ -329,12 +360,8 @@ func (s *TaskExecutorService) runScriptTask(taskCtx context.Context, timeout tim
 	}()
 
 	localScriptPath := filepath.Join(tempDir, script.Filename)
-	if script.Body != nil {
-		if err := writeInlineScript(localScriptPath, *script.Body); err != nil {
-			return "", nil, false, fmt.Errorf("write inline script: %w", err)
-		}
-	} else if err := s.downloadScript(taskCtx, script.RemotePath, localScriptPath); err != nil {
-		return "", nil, false, fmt.Errorf("download script: %w", err)
+	if err := writeScript(localScriptPath, scriptBytes); err != nil {
+		return "", nil, false, fmt.Errorf("write script: %w", err)
 	}
 
 	// Downloads run under taskCtx, so they count against the task timeout;
@@ -437,6 +464,15 @@ type artifactInfo struct {
 // anything the server put there (contract §3.6); without, the payload is
 // written unchanged.
 func writePayload(path string, task taskstore.Task, artifactPaths map[string]string) error {
+	// A v1 task's frozen payload_json is written byte for byte, never
+	// re-serialised (contract v1 §2, §5; #581). Artifact locations then come
+	// only from the SENTINEL_ARTIFACT_* variables.
+	if task.PayloadJSON != nil {
+		if err := os.WriteFile(path, []byte(*task.PayloadJSON), 0600); err != nil {
+			return fmt.Errorf("write payload: %w", err)
+		}
+		return nil
+	}
 	payload := task.Payload
 	if len(task.Artifacts) > 0 {
 		payload = make(map[string]interface{}, len(task.Payload)+1)
@@ -556,34 +592,36 @@ func validateScriptFilename(name string) error {
 	return nil
 }
 
-// writeInlineScript writes an inline body into the task temp dir with the
-// same 0700 mode that downloaded scripts get before they run.
-func writeInlineScript(localPath, body string) error {
+// writeScript writes the script into the task temp dir, mode 0700 so its
+// owner can run it.
+func writeScript(localPath string, script []byte) error {
 	// #nosec G306 - the script must be executable by its owner; the temp dir is 0700
-	return os.WriteFile(localPath, []byte(body), 0700)
+	return os.WriteFile(localPath, script, 0700)
 }
 
-func (s *TaskExecutorService) downloadScript(ctx context.Context, remotePath, localPath string) error {
-	// #nosec G304 - localPath is a controlled path from task store
-	out, err := os.Create(localPath)
-	if err != nil {
-		return err
+// scriptBytes returns the script's bytes: the inline body, or the file
+// downloaded from the command-scripts bucket.
+func (s *TaskExecutorService) scriptBytes(ctx context.Context, script scriptRef) ([]byte, error) {
+	if script.Body != nil {
+		return []byte(*script.Body), nil
 	}
+	b, err := s.downloadScript(ctx, script.RemotePath)
+	if err != nil {
+		return nil, fmt.Errorf("download script: %w", err)
+	}
+	return b, nil
+}
 
+// downloadScript reads a script from the command-scripts bucket into memory.
+func (s *TaskExecutorService) downloadScript(ctx context.Context, remotePath string) ([]byte, error) {
 	// A script over the limit is rejected (supabase.ErrTooLarge) instead of
 	// being truncated and then executed, as io.LimitReader used to do.
+	var buf bytes.Buffer
 	c := supabase.FromConfig(s.cfg, supabase.WithHTTPClient(s.client))
-	_, dlErr := c.Download(ctx, "command-scripts", remotePath, true, out, maxScriptBytes)
-	closeErr := out.Close()
-	if dlErr != nil {
-		_ = os.Remove(localPath)
-		return dlErr
+	if _, err := c.Download(ctx, "command-scripts", remotePath, true, &buf, maxScriptBytes); err != nil {
+		return nil, err
 	}
-	if closeErr != nil {
-		_ = os.Remove(localPath)
-		return fmt.Errorf("close downloaded script: %w", closeErr)
-	}
-	return nil
+	return buf.Bytes(), nil
 }
 
 // maxScriptBytes is the largest command script the agent will download.
