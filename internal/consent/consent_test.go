@@ -366,3 +366,15 @@ func TestPromptSupportedMatchesCapability(t *testing.T) {
 		t.Errorf("owner mode enforced = %v, want %v", Enforced(ModeOwner), PromptSupported)
 	}
 }
+
+// An installer can pin the mode before the agent first ran: the config
+// folder is created.
+func TestSaveMode_CreatesFolder(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "not-yet", ".sentinelgo", "config.json")
+	if err := SaveMode(ModePath(cfgPath), ModeCustodian); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadMode(ModePath(cfgPath)); got != ModeCustodian {
+		t.Errorf("mode = %s, want custodian", got)
+	}
+}

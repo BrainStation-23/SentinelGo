@@ -47,7 +47,7 @@ the device; nothing the server sends changes it.
 | Mode | Who approves | Set by |
 |---|---|---|
 | `owner` (default) | the device's owner, on the device | nothing: it's the default |
-| `custodian` | the device's custodian, in the portal; the agent trusts the server | `sentinelgo -consent-mode custodian` as root or Administrator (an installer `CONSENT_MODE=custodian` option is still to come) |
+| `custodian` | the device's custodian, in the portal; the agent trusts the server | `sentinelgo -consent-mode custodian` as root or Administrator; installers: MSI `CONSENT_MODE=custodian`, `install.sh` / `install.bat` `--custodian` |
 
 The mode lives in `consent_mode` next to `config.json`. Like the config, only
 root or SYSTEM and Administrators can write it. A missing, unreadable or
@@ -150,4 +150,5 @@ The helper only returns a choice. The service took the hashes from its own
 check, so a helper can't change what's allowed.
 
 Not done yet: a tray badge while anything is pending, asking again at unlock,
-the macOS and Linux dialogs, and an installer `CONSENT_MODE=custodian` option.
+and the macOS and Linux dialogs. The macOS pkg takes no options: run
+`sudo /opt/sentinelgo/sentinelgo -consent-mode custodian` after installing it.

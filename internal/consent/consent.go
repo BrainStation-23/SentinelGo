@@ -142,8 +142,28 @@ func SaveMode(path string, m Mode) error {
 	if _, err := ParseMode(string(m)); err != nil {
 		return err
 	}
+	// An installer may set the mode before the agent first ran: create the
+	// config folder, locked down like the agent does.
+	if err := ensureDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("save consent mode: %w", err)
+	}
 	if err := writeSecure(path, []byte(string(m)+"\n")); err != nil {
 		return fmt.Errorf("save consent mode: %w", err)
+	}
+	return nil
+}
+
+// ensureDir creates dir (0700, SYSTEM and Administrators only on Windows)
+// when it doesn't exist yet.
+func ensureDir(dir string) error {
+	if _, err := os.Stat(dir); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := winsec.SecurePath(dir); err != nil {
+		log.Printf("Consent: could not restrict access to %s: %v", dir, err)
 	}
 	return nil
 }

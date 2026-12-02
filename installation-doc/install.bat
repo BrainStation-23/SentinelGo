@@ -1,7 +1,7 @@
 @echo off
 REM SentinelGo Windows Agent Installation Script
 REM Enhanced version with better error handling and auto-start configuration
-REM Usage: install.bat [install|uninstall|update|status|help|enable-autostart|disable-autostart] [--readonly]
+REM Usage: install.bat [install|uninstall|update|status|help|enable-autostart|disable-autostart] [--readonly] [--custodian]
 REM 
 REM To run as administrator:
 REM   - Right-click install.bat and select "Run as administrator"
@@ -22,11 +22,16 @@ set REQUIRED_BINARY=sentinelgo-windows-amd64.exe
 REM Arguments: the command (default install) and options, in any order.
 REM --readonly installs the read-only build (#548): it reports inventory but
 REM runs no scripts or device commands.
+REM --custodian pins custodian consent mode (#581) for a device without an
+REM interactive owner: its custodian approves commands in the portal.
 set COMMAND=
 set FLAVOR_ARG=
+set CONSENT_ARG=
 for %%A in (%*) do (
     if /i "%%~A"=="--readonly" (
         set FLAVOR_ARG=--readonly
+    ) else if /i "%%~A"=="--custodian" (
+        set CONSENT_ARG=--custodian
     ) else if not defined COMMAND (
         set "COMMAND=%%~A"
     )
@@ -44,7 +49,7 @@ if %errorLevel% neq 0 (
     echo Set UAC = CreateObject^("Shell.Application"^) > "%temp%\getadmin.vbs"
     REM Relaunch with the same command and options (it used to always
     REM relaunch as "install").
-    echo UAC.ShellExecute "%~f0", "!COMMAND! !FLAVOR_ARG!", "", "runas", 1 >> "%temp%\getadmin.vbs"
+    echo UAC.ShellExecute "%~f0", "!COMMAND! !FLAVOR_ARG! !CONSENT_ARG!", "", "runas", 1 >> "%temp%\getadmin.vbs"
     "%temp%\getadmin.vbs"
     del "%temp%\getadmin.vbs" >nul 2>&1
     exit /b 0
@@ -255,6 +260,17 @@ if %errorLevel% equ 0 (
     echo [SUCCESS] Auto-start on boot enabled
 ) else (
     echo [WARNING] Failed to enable auto-start
+)
+
+REM Custodian consent mode (#581), before the service first starts. Without
+REM --custodian nothing is written, so a reinstall keeps the device's mode.
+if defined CONSENT_ARG (
+    "%INSTALL_DIR%\%BINARY_NAME%" -consent-mode custodian -config "%CONFIG_DIR%\config.json"
+    if !errorLevel! equ 0 (
+        echo [SUCCESS] Consent mode set to custodian
+    ) else (
+        echo [WARNING] Failed to set consent mode. As administrator, run: "%INSTALL_DIR%\%BINARY_NAME%" -consent-mode custodian
+    )
 )
 
 echo [INFO] Forcefully starting service...
@@ -502,12 +518,15 @@ echo ========================================
 echo SentinelGo Installation Script Help
 echo ========================================
 echo.
-echo Usage: install.bat [command] [--readonly]
+echo Usage: install.bat [command] [--readonly] [--custodian]
 echo.
 echo Options:
 echo   --readonly           Install or update to the read-only build
 echo                        (sentinelgo-readonly-windows-amd64.exe): it reports
 echo                        inventory but runs no scripts or device commands
+echo   --custodian          For a device without an interactive owner (e.g. a
+echo                        server): its custodian approves commands in the
+echo                        portal instead of an owner on the device
 echo.
 echo Commands:
 echo   install              Install SentinelGo service (default)
