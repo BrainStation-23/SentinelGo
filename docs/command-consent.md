@@ -47,7 +47,7 @@ the device; nothing the server sends changes it.
 | Mode | Who approves | Set by |
 |---|---|---|
 | `owner` (default) | the device's owner, on the device | nothing: it's the default |
-| `custodian` | the device's custodian, in the portal; the agent trusts the server | `sentinelgo -consent-mode custodian` as root or Administrator (installers: `CONSENT_MODE=custodian`) |
+| `custodian` | the device's custodian, in the portal; the agent trusts the server | `sentinelgo -consent-mode custodian` as root or Administrator (an installer `CONSENT_MODE=custodian` option is still to come) |
 
 The mode lives in `consent_mode` next to `config.json`. Like the config, only
 root or SYSTEM and Administrators can write it. A missing, unreadable or
@@ -60,10 +60,12 @@ requests pending until they expire (72 h, server side).
 ## Enforcement
 
 An OS enforces local consent, and advertises `command_consent_v1`, only once
-its dialog works there: Windows first, then macOS, then Linux
-(`consent.PromptSupported`). Until then the OS stays on the old-agent path:
-the owner approves in the portal, and the agent runs request tasks as the
-server sends them. Custodian mode never needs a local click.
+its dialog works there (`consent.PromptSupported`, from
+`consent/dialog.Supported`; a test keeps the capability in step). That's
+**Windows** now; macOS and Linux follow, and until then they stay on the
+old-agent path: the owner approves in the portal, and the agent runs request
+tasks as the server sends them. Custodian mode never needs a local click. The
+read-only build neither asks nor enforces, and doesn't advertise it.
 
 Where it's enforced, a task with `provenance = request` runs only if all of these hold:
 
@@ -109,16 +111,43 @@ Entries are reconciled against each `agent_get_consent_requests()` answer:
   the request leaves the list.
 - Anything older than 7 days is dropped.
 
-## The dialog (next)
+## The dialog (Windows)
 
-The request fetch, hash checks, owner matching and `agent_report_consent` are
-in `internal/consent` (`FetchRequests`, `Request.Verify`, `OwnerMatches`,
-`Report`). The per-OS dialog in the owner's session comes next, starting with
-Windows. That change also wires the fetch into the task poll, sets
-`PromptSupported` and advertises `command_consent_v1` on that OS.
+On each task poll (default every 5 minutes), in owner mode, the service runs
+`consent.Runner`:
 
-- **Show:** `phase = approve` is shown as a request. `phase = confirm` is shown
-  as "You requested 'X', approved by Y. Run now?".
-- **Who sees it:** only a console session whose user matches `owner.os_users`.
-  The match ignores case and a `DOMAIN\` prefix.
-- **What it shows:** the full script and variable values, behind "View script".
+1. **Fetch.** It calls `agent_get_consent_requests()` (§3), reconciles the
+   store, and resends any decision the server hasn't accepted yet.
+2. **Check the bytes.** For each request without a local decision, it reads
+   the script: the inline body, or the `path` downloaded from
+   `command-scripts`. It then checks the script and `payload_json` against the
+   request's hashes. On a mismatch nothing is shown, and the request is only
+   logged.
+3. **Find the owner.** It looks up the session at the console
+   (`WTSGetActiveConsoleSessionId`) and the user the OS reports for that
+   session's helper connection. It asks only if that user is in
+   `owner.os_users` (case-insensitive, with or without `DOMAIN\`). Otherwise
+   the request waits, and the portal shows "waiting for the owner to sign in".
+4. **Ask.** The helper shows a WinForms dialog: *IT request: "Clear Teams
+   cache"*, who asked and when, the reason, and **View script**, **Allow** and
+   **Deny**.
+   - **View script** opens a read-only window with the full script and its
+     variables. The script reaches PowerShell through stdin, the other text
+     through environment variables.
+   - A `confirm` request reads *You requested "X", approved by Y. Run it now?*
+5. **Record and report.** On Allow or Deny, the service records the entry
+   (local clock, the OS user, the server's `grace_minutes`) and reports it
+   with `agent_report_consent` (§4).
+   - On success, the entry is marked reported.
+   - A final refusal (`hash_mismatch`, `not_pending`, `expired`, `not_owner`,
+     `P0002`, `42501`) discards it, so nothing can run on it.
+   - Network errors are retried on the next poll.
+6. **Ask again.** A dialog closed or left unanswered (it closes after
+   15 minutes) is asked again after 2 hours, or straight away in a new
+   console session, i.e. at the next sign-in.
+
+The helper only returns a choice. The service took the hashes from its own
+check, so a helper can't change what's allowed.
+
+Not done yet: a tray badge while anything is pending, asking again at unlock,
+the macOS and Linux dialogs, and an installer `CONSENT_MODE=custodian` option.

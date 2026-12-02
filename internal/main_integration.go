@@ -967,6 +967,9 @@ func (mi *MainIntegration) startTaskManager(ctx context.Context) {
 		tm.SetTokenRefresher(&authTokenRefresher{authSvc: mi.authSvc, cfg: mi.cfg})
 	}
 
+	// Command consent on the device (#581).
+	mi.startConsent(tm)
+
 	// Run on a context Stop can cancel (derived from ctx, so cancelling the
 	// caller's ctx still stops it), and record when Run returns so Stop can
 	// wait for it before closing the task store.

@@ -319,6 +319,20 @@ func (h *Hub) OfferEnroll(ctx context.Context, sessionID string, o ipc.OfferEnro
 	return err == nil && ans.Choice == ipc.ChoiceEnroll, err
 }
 
+// AskConsent asks the user of one session whether a command may run (#581)
+// and waits for their choice until ctx ends: ipc.ConsentAllow,
+// ipc.ConsentDeny or ipc.ConsentDismiss.
+func (h *Hub) AskConsent(ctx context.Context, sessionID string, a ipc.AskConsent) (string, error) {
+	if a.ID == "" {
+		a.ID = newNotifyID()
+	}
+	ans, err := h.ask(ctx, sessionID, a.ID, ipc.Message{Type: ipc.TypeAskConsent, AskConsent: &a})
+	if err != nil {
+		return "", err
+	}
+	return ans.Choice, nil
+}
+
 // ask sends m, a dialog, to the helper of one session and waits for the
 // user's answer with the given id.
 func (h *Hub) ask(ctx context.Context, sessionID, id string, m ipc.Message) (ipc.OverrideAnswer, error) {
@@ -726,6 +740,9 @@ func (h *Hub) handle(hp *helper, m ipc.Message) {
 		h.proxyAnswer(hp, *m.SetProxyResult)
 	case m.Type == ipc.TypeOverrideAnswer && m.OverrideAnswer != nil:
 		h.overrideAnswer(hp, *m.OverrideAnswer)
+	case m.Type == ipc.TypeConsentAnswer && m.ConsentAnswer != nil:
+		a := m.ConsentAnswer
+		h.overrideAnswer(hp, ipc.OverrideAnswer{ID: a.ID, Choice: a.Choice, Error: a.Error})
 	case m.Type == ipc.TypeOfferEnrollAnswer && m.OfferEnrollAnswer != nil:
 		a := m.OfferEnrollAnswer
 		h.overrideAnswer(hp, ipc.OverrideAnswer{ID: a.ID, Choice: a.Choice, Error: a.Error})

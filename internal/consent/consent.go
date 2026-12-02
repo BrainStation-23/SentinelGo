@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"sentinelgo/internal/atomicfile"
+	"sentinelgo/internal/buildflavor"
+	"sentinelgo/internal/consent/dialog"
 	"sentinelgo/internal/winsec"
 )
 
@@ -158,12 +160,14 @@ func writeSecure(path string, data []byte) error {
 	return nil
 }
 
-// PromptSupported reports whether this OS build can show the consent dialog
-// in the owner's session. Decided on #581: an OS advertises
-// command_consent_v1, and the agent enforces local consent there, only once
-// its dialog works (Windows first, then macOS, then Linux). Until then the
-// OS stays on the old-agent path: the owner approves in the portal.
-const PromptSupported = false
+// PromptSupported reports whether this build can show the consent dialog in
+// the owner's session. Decided on #581: an OS advertises command_consent_v1
+// (constants.Capabilities, from the same dialog.Supported), and the agent
+// enforces local consent there, only once its dialog works: Windows first,
+// then macOS, then Linux. Until then the OS stays on the old-agent path and
+// the owner approves in the portal. The read-only build runs no commands a
+// person starts, so it neither asks nor enforces.
+const PromptSupported = dialog.Supported && buildflavor.Scripts
 
 // Enforced reports whether request tasks need a local allow entry: owner
 // mode on an OS whose dialog works. In custodian mode the custodian approves

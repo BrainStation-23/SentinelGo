@@ -64,6 +64,9 @@ const (
 
 	TypeSetProxy       = "set_proxy"        // service → helper: point the user's desktop proxy at the PAC URL, or clear it (Linux, #426)
 	TypeSetProxyResult = "set_proxy_result" // helper → service: whether it was applied
+
+	TypeAskConsent    = "ask_consent"    // service → helper: ask the device's owner to allow a command (#581)
+	TypeConsentAnswer = "consent_answer" // helper → service: the owner's choice
 )
 
 // Notification levels.
@@ -105,6 +108,37 @@ type Message struct {
 	SetProxy    *SetProxy    `json:"set_proxy,omitempty"`
 	// SetProxyResult answers a SetProxy with the same ID.
 	SetProxyResult *SetProxyResult `json:"set_proxy_result,omitempty"`
+	AskConsent     *AskConsent     `json:"ask_consent,omitempty"`
+	// ConsentAnswer answers an AskConsent with the same ID.
+	ConsentAnswer *ConsentAnswer `json:"consent_answer,omitempty"`
+}
+
+// AskConsent asks the device's owner whether a command an admin requested
+// (or that they requested and an admin approved) may run on this device
+// (#581). Script and Variables are shown read-only behind "View script".
+// The service has already checked them against the request's hashes, and it
+// records the hashes itself: the helper only returns a choice.
+type AskConsent struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Message   string `json:"message"`
+	Script    string `json:"script,omitempty"`
+	Variables string `json:"variables,omitempty"`
+}
+
+// Choices in a ConsentAnswer.
+const (
+	ConsentAllow   = "allow"
+	ConsentDeny    = "deny"
+	ConsentDismiss = "dismiss" // closed or timed out without a choice: ask again later
+)
+
+// ConsentAnswer is the owner's choice: ConsentAllow, ConsentDeny or
+// ConsentDismiss.
+type ConsentAnswer struct {
+	ID     string `json:"id"`
+	Choice string `json:"choice"`
+	Error  string `json:"error,omitempty"`
 }
 
 // SetProxy asks a Linux helper to point its user's desktop proxy setting

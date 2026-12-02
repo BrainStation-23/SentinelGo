@@ -114,6 +114,21 @@ func (s *Store) Get(requestID string) (Entry, bool, error) {
 	return e, ok, nil
 }
 
+// Entries returns every entry.
+func (s *Store) Entries() ([]Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Entry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e)
+	}
+	return out, nil
+}
+
 // Put records e, replacing any entry for the same request.
 func (s *Store) Put(e Entry) error {
 	if e.RequestID == "" {

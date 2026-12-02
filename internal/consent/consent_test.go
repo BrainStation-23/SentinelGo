@@ -6,9 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"sentinelgo/internal/constants"
 	"sentinelgo/internal/supabase"
 )
 
@@ -349,5 +351,18 @@ func TestReport_Errors(t *testing.T) {
 	f := &fakeRPC{err: errors.New("network down")}
 	if _, err := Report(context.Background(), f, nil, Entry{RequestID: "r1"}); err == nil || Final(err) {
 		t.Errorf("network error = %v, want a retryable error", err)
+	}
+}
+
+// The capability and enforcement go together (§1): an agent that advertises
+// command_consent_v1 must enforce local consent in owner mode, and one that
+// enforces must advertise it, or requests stall or skip the device.
+func TestPromptSupportedMatchesCapability(t *testing.T) {
+	advertised := slices.Contains(constants.Capabilities(), constants.CapabilityCommandConsent)
+	if advertised != PromptSupported {
+		t.Errorf("command_consent_v1 advertised = %v, PromptSupported = %v", advertised, PromptSupported)
+	}
+	if PromptSupported != Enforced(ModeOwner) {
+		t.Errorf("owner mode enforced = %v, want %v", Enforced(ModeOwner), PromptSupported)
 	}
 }
