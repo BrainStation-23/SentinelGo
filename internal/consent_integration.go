@@ -96,5 +96,5 @@ func (a consentAsker) Ask(ctx context.Context, sessionID string, p consent.Promp
 	if sup == nil {
 		return "", session.ErrNoHelper
 	}
-	return sup.AskConsent(ctx, sessionID, ipc.AskConsent{ID: p.ID, Title: p.Title, Message: p.Message, Script: p.Script, Variables: p.Variables})
+	return sup.AskConsent(ctx, sessionID, ipc.AskConsent{ID: p.ID, Title: p.Title, Message: p.Message, Script: p.Script, Variables: p.Variables, Details: p.Details})
 }

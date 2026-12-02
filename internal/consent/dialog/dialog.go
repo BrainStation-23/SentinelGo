@@ -3,9 +3,10 @@
 // decides what to ask and records the answer; this package only shows the
 // request and returns the owner's choice.
 //
-// Windows: a WinForms dialog through Windows PowerShell, like the DLP
-// override prompt. Text reaches it through environment variables and the
-// script through stdin, never inside the PowerShell script itself.
+// Windows: the native Task Dialog, in-process (#595); View the script opens
+// a read-only viewer in Windows PowerShell, which gets the text through
+// environment variables and the script through stdin, never inside the
+// PowerShell script itself. macOS and Linux show Title and Message.
 package dialog
 
 import (
@@ -21,6 +22,32 @@ type Ask struct {
 	// Script and Variables are shown read-only behind "View script".
 	Script    string
 	Variables string
+	// Details are the request's parts, for a dialog that lays them out
+	// itself (Windows). nil, from a service that predates them, shows
+	// Title and Message.
+	Details *Details
+}
+
+// Details is a request as the Windows dialog lays it out. All text is the
+// server's, so the dialog treats it as plain text.
+type Details struct {
+	Command     string `json:"command"`
+	Description string `json:"description,omitempty"`
+	// Phase is "approve" (IT asks) or "confirm" (the owner asked, an admin
+	// approved).
+	Phase            string `json:"phase,omitempty"`
+	RequestedBy      string `json:"requested_by,omitempty"`
+	RequestedByEmail string `json:"requested_by_email,omitempty"`
+	ApprovedBy       string `json:"approved_by,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	// RequestedAt and ExpiresAt are display text in the device's time zone.
+	RequestedAt  string `json:"requested_at,omitempty"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
+	GraceMinutes int    `json:"grace_minutes,omitempty"`
+	// ScriptName and ScriptSHA256 describe Ask.Script; empty for a native
+	// command, which has no script.
+	ScriptName   string `json:"script_name,omitempty"`
+	ScriptSHA256 string `json:"script_sha256,omitempty"`
 }
 
 // Choices, the same words as ipc.ConsentAllow / ConsentDeny / ConsentDismiss.
