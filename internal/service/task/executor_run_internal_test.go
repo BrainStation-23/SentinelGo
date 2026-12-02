@@ -17,7 +17,6 @@ import (
 
 	"sentinelgo/internal/buildflavor"
 	"sentinelgo/internal/buildflavor/flavortest"
-	"sentinelgo/internal/config"
 	"sentinelgo/internal/taskstore"
 )
 
@@ -74,7 +73,7 @@ func TestExecuteTask_NativeHandlerNotes(t *testing.T) {
 			s.nativeHandlers["test-native"] = func(context.Context, taskstore.Task) (string, error) {
 				return tt.note, tt.err
 			}
-			tk := taskstore.Task{ID: "t1", Slug: "test-native"}
+			tk := taskstore.Task{Provenance: "policy", ID: "t1", Slug: "test-native"}
 			seedTasks(t, s.pollingSvc, tk)
 
 			s.executeTask(context.Background(), tk)
@@ -99,7 +98,7 @@ func TestExecuteTask_NoteCapped(t *testing.T) {
 	s.nativeHandlers["test-native"] = func(context.Context, taskstore.Task) (string, error) {
 		return huge, errors.New("installer failed")
 	}
-	tk := taskstore.Task{ID: "t1", Slug: "test-native"}
+	tk := taskstore.Task{Provenance: "policy", ID: "t1", Slug: "test-native"}
 	seedTasks(t, s.pollingSvc, tk)
 
 	s.executeTask(context.Background(), tk)
@@ -132,7 +131,7 @@ func TestExecuteTask_MarkExecutingFails_SkipsTask(t *testing.T) {
 	}
 	_ = s.pollingSvc.store.Close()
 
-	s.executeTask(context.Background(), taskstore.Task{ID: "t1", Slug: "test-native"})
+	s.executeTask(context.Background(), taskstore.Task{Provenance: "policy", ID: "t1", Slug: "test-native"})
 
 	if ran {
 		t.Error("task ran although it could not be marked executing")
@@ -152,7 +151,7 @@ func TestExecuteTask_ReportStatusStoreFails(t *testing.T) {
 			_ = s.pollingSvc.store.Close() // the store dies mid-task
 			return "", handlerErr
 		}
-		tk := taskstore.Task{ID: "t1", Slug: "test-native"}
+		tk := taskstore.Task{Provenance: "policy", ID: "t1", Slug: "test-native"}
 		seedTasks(t, s.pollingSvc, tk)
 
 		s.executeTask(context.Background(), tk)
@@ -175,7 +174,7 @@ func TestRunTask_NoScriptForPlatform(t *testing.T) {
 	flavortest.Require(t, buildflavor.Scripts, "script execution")
 	isolateTempDir(t)
 	s, _ := newExecutorFixture(t, &fakeTaskClient{}, "")
-	_, err := s.runTask(context.Background(), taskstore.Task{ID: "t1", Slug: "scripted"})
+	_, err := s.runTask(context.Background(), taskstore.Task{Provenance: "policy", ID: "t1", Slug: "scripted"})
 	if err == nil || !strings.Contains(err.Error(), "no script found") {
 		t.Fatalf("err = %v, want 'no script found'", err)
 	}
@@ -200,7 +199,9 @@ func TestRunTask_TempDirUnavailable(t *testing.T) {
 	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(k, missing)
 	}
-	s, _ := newExecutorFixture(t, &fakeTaskClient{}, "")
+	// The script is downloaded and checked before the temp dir is made.
+	srv := scriptServer(t, http.StatusOK, "echo hi\n")
+	s, _ := newExecutorFixture(t, &fakeTaskClient{}, srv.URL)
 
 	_, err := s.runTask(context.Background(), scriptTask("x.sh"))
 	if err == nil || !strings.Contains(err.Error(), "create temp dir") {
@@ -268,8 +269,9 @@ func TestRunTask_InlineBody_Runs(t *testing.T) {
 	s, _ := newExecutorFixture(t, &fakeTaskClient{}, "http://127.0.0.1:0")
 
 	task := taskstore.Task{
-		ID:   "t1",
-		Slug: "install-package",
+		Provenance: "policy",
+		ID:         "t1",
+		Slug:       "install-package",
 		Scripts: map[string]interface{}{
 			runtime.GOOS: map[string]interface{}{"filename": name, "content_type": "text/plain", "body": body},
 		},
@@ -287,7 +289,7 @@ func TestRunTask_InlineBody_Runs(t *testing.T) {
 func TestRunTask_InlineBadFilename_NotRun(t *testing.T) {
 	tmp := isolateTempDir(t)
 	s, _ := newExecutorFixture(t, &fakeTaskClient{}, "")
-	task := taskstore.Task{ID: "t1", Slug: "x", Scripts: map[string]interface{}{
+	task := taskstore.Task{Provenance: "policy", ID: "t1", Slug: "x", Scripts: map[string]interface{}{
 		runtime.GOOS: map[string]interface{}{"filename": "../evil.sh", "body": "echo pwned"},
 	}}
 	if _, err := s.runTask(context.Background(), task); err == nil {
@@ -300,10 +302,10 @@ func TestRunTask_InlineBadFilename_NotRun(t *testing.T) {
 	assertNoTaskTempDirs(t, tmp)
 }
 
-func TestWriteInlineScript_Mode(t *testing.T) {
+func TestWriteScript_Mode(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "install.sh")
-	if err := writeInlineScript(p, "echo hi\n"); err != nil {
-		t.Fatalf("writeInlineScript: %v", err)
+	if err := writeScript(p, []byte("echo hi\n")); err != nil {
+		t.Fatalf("writeScript: %v", err)
 	}
 	got, err := os.ReadFile(p)
 	if err != nil || string(got) != "echo hi\n" {
@@ -320,9 +322,10 @@ func TestWriteInlineScript_Mode(t *testing.T) {
 // scriptTask is a scripted task whose script for this OS is at commands/<name>.
 func scriptTask(name string) taskstore.Task {
 	return taskstore.Task{
-		ID:      "t1",
-		Slug:    "scripted",
-		Payload: map[string]interface{}{"k": "v"},
+		Provenance: "policy",
+		ID:         "t1",
+		Slug:       "scripted",
+		Payload:    map[string]interface{}{"k": "v"},
 		Scripts: map[string]interface{}{
 			runtime.GOOS: map[string]interface{}{"path": "commands/" + name},
 		},
@@ -334,15 +337,5 @@ func assertNoTaskTempDirs(t *testing.T, dir string) {
 	left, _ := filepath.Glob(filepath.Join(dir, "sentinel-task-*"))
 	if len(left) != 0 {
 		t.Errorf("runTask left temp dirs behind: %v", left)
-	}
-}
-
-// ── downloadScript ───────────────────────────────────────────────────────────
-
-func TestDownloadScript_LocalPathUnwritable(t *testing.T) {
-	s := &TaskExecutorService{cfg: &config.Config{SupabaseURL: "http://127.0.0.1:0"}, client: &http.Client{}}
-	err := s.downloadScript(context.Background(), "x.sh", filepath.Join(t.TempDir(), "missing", "x.sh"))
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("err = %v, want a not-exist error from creating the local file", err)
 	}
 }

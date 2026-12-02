@@ -99,7 +99,7 @@ func TestTaskExecutorServiceWithMockTasks(t *testing.T) {
 	defer func() { _ = ts.Close() }()
 
 	if err := ts.StoreTasks([]taskstore.Task{
-		{ID: "mock-task-1", CommandID: "cmd-1", Slug: "mock-slug-1", Name: "Mock Task 1", Status: "assigned", Payload: map[string]interface{}{"test": "data"}, Scripts: map[string]interface{}{"linux": map[string]string{"path": "/bin/echo"}}},
+		{Provenance: "policy", ID: "mock-task-1", CommandID: "cmd-1", Slug: "mock-slug-1", Name: "Mock Task 1", Status: "assigned", Payload: map[string]interface{}{"test": "data"}, Scripts: map[string]interface{}{"linux": map[string]string{"path": "/bin/echo"}}},
 	}); err != nil {
 		t.Fatalf("Failed to store mock tasks: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestTaskExecutorServiceErrorHandling(t *testing.T) {
 	defer func() { _ = ts.Close() }()
 
 	if err := ts.StoreTasks([]taskstore.Task{
-		{ID: "error-task-1", CommandID: "cmd-error", Slug: "error-slug-1", Name: "Error Task 1", Status: "assigned", Payload: map[string]interface{}{"test": "data"}, Scripts: map[string]interface{}{"linux": map[string]string{"path": "/nonexistent/path/to/script"}}},
+		{Provenance: "policy", ID: "error-task-1", CommandID: "cmd-error", Slug: "error-slug-1", Name: "Error Task 1", Status: "assigned", Payload: map[string]interface{}{"test": "data"}, Scripts: map[string]interface{}{"linux": map[string]string{"path": "/nonexistent/path/to/script"}}},
 	}); err != nil {
 		t.Fatalf("Failed to store problematic tasks: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestTaskExecutorServiceAgentUpdate(t *testing.T) {
 	defer func() { _ = ts.Close() }()
 
 	if err := ts.StoreTasks([]taskstore.Task{
-		{ID: "agent-update-1", CommandID: "cmd-update", Slug: "agent-update", Name: "Agent Update", Status: "assigned", Payload: map[string]interface{}{}, Scripts: map[string]interface{}{}},
+		{Provenance: "policy", ID: "agent-update-1", CommandID: "cmd-update", Slug: "agent-update", Name: "Agent Update", Status: "assigned", Payload: map[string]interface{}{}, Scripts: map[string]interface{}{}},
 	}); err != nil {
 		t.Fatalf("Failed to store agent-update task: %v", err)
 	}

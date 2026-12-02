@@ -119,6 +119,8 @@ func main() {
 // Returns true if a subcommand was dispatched (caller should return after).
 func dispatchConfigFlags(f *cliFlags, cfg *config.Config) bool {
 	switch {
+	case *f.consentMode != "":
+		os.Exit(cli.HandleConsentMode(cfg.Path, *f.consentMode, os.Stdout, os.Stderr))
 	case *f.agentTaskPolling:
 		cli.HandleAgentTaskPolling(cfg)
 	case *f.agentTaskExecution:

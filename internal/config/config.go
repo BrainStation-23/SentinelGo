@@ -243,7 +243,7 @@ func Load(path string) (*Config, error) {
 		AutoUpdateInterval:      Duration(1 * time.Hour),
 		AgentInfoUpdateInterval: Duration(5 * time.Minute),
 		TaskPollingInterval:     Duration(5 * time.Minute),
-		EnableTaskPolling:       true, // Enabled by default; remote task execution is gated by backend RLS (and, as a follow-up, task-script signing)
+		EnableTaskPolling:       true, // Enabled by default; a task needs a valid provenance, and a command a person started needs the device side's consent (#581, docs/command-consent.md)
 		// Supabase configuration — SupabaseURL has no default; it must be set in config.json.
 		AgentSecret: "",
 		// Log collection configuration

@@ -35,7 +35,7 @@ func TestExecuteTask_AfterReportRunsOnlyAfterSuccessIsReported(t *testing.T) {
 		client := &fakeTaskClient{}
 		testAfterReport.err, testAfterReport.client, testAfterReport.seen = handlerErr, client, nil
 		s, _ := newExecutorFixture(t, client, "")
-		tk := taskstore.Task{ID: "t1", Slug: "test-after-report"}
+		tk := taskstore.Task{Provenance: "policy", ID: "t1", Slug: "test-after-report"}
 		seedTasks(t, s.pollingSvc, tk)
 
 		s.executeTask(context.Background(), tk)

@@ -64,6 +64,17 @@ var tasksMigrations = []Migration{
 	// The command's kind (#231), so a task stored before a restart still
 	// triggers the inventory sync after a system script. NULL means unknown.
 	{Version: 6, SQL: "ALTER TABLE tasks ADD COLUMN command_kind TEXT"},
+	// The consent fields of contract v1 §5 (#581), so a task held for its
+	// grace period keeps them across a restart. NULL on older rows: such a
+	// task has no provenance and is refused.
+	{Version: 7, SQL: `
+ALTER TABLE tasks ADD COLUMN request_id TEXT;
+ALTER TABLE tasks ADD COLUMN provenance TEXT;
+ALTER TABLE tasks ADD COLUMN not_before TEXT;
+ALTER TABLE tasks ADD COLUMN script_sha256 TEXT;
+ALTER TABLE tasks ADD COLUMN payload_json TEXT;
+ALTER TABLE tasks ADD COLUMN payload_sha256 TEXT;
+`},
 }
 
 // TaskStore is a SQLite-backed queue for agent tasks.
@@ -105,8 +116,9 @@ func (s *TaskStore) StoreTasks(tasks []taskstore.Task) error {
 	stmt, err := tx.Prepare(`
 		INSERT OR IGNORE INTO tasks
 		(id, command_id, slug, name, description, category, tags, payload, scripts,
-		 status, note, assigned_at, completed_at, created_at, updated_at, created_by, artifacts, command_kind)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 status, note, assigned_at, completed_at, created_at, updated_at, created_by, artifacts, command_kind,
+		 request_id, provenance, not_before, script_sha256, payload_json, payload_sha256)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return err
@@ -137,6 +149,7 @@ func (s *TaskStore) StoreTasks(tasks []taskstore.Task) error {
 			t.Status, t.Note, formatTime(t.AssignedAt), formatTime(t.CompletedAt),
 			formatTime(t.CreatedAt), formatTime(t.UpdatedAt), t.CreatedBy, artifactsJSON,
 			t.CommandKind,
+			t.RequestID, t.Provenance, formatTime(t.NotBefore), t.ScriptSHA256, payloadJSONColumn(t.PayloadJSON), t.PayloadSHA256,
 		)
 		if err != nil {
 			return err
@@ -252,7 +265,8 @@ func (s *TaskStore) GetAssignedTasks() ([]taskstore.Task, error) {
 
 	rows, err := s.db.Query(`
 		SELECT id, command_id, slug, name, description, category, tags, payload, scripts,
-		       status, note, assigned_at, completed_at, created_at, updated_at, created_by, artifacts, result, command_kind
+		       status, note, assigned_at, completed_at, created_at, updated_at, created_by, artifacts, result, command_kind,
+		       request_id, provenance, not_before, script_sha256, payload_json, payload_sha256
 		FROM tasks
 		WHERE status = 'assigned'
 		ORDER BY assigned_at ASC
@@ -352,7 +366,8 @@ func (s *TaskStore) ClearCompletedTasks(olderThan time.Time) error {
 func (s *TaskStore) GetUnsyncedTasks() ([]taskstore.Task, error) {
 	rows, err := s.db.Query(`
 		SELECT id, command_id, slug, name, description, category, tags, payload, scripts,
-		       status, note, assigned_at, completed_at, created_at, updated_at, created_by, artifacts, result, command_kind
+		       status, note, assigned_at, completed_at, created_at, updated_at, created_by, artifacts, result, command_kind,
+		       request_id, provenance, not_before, script_sha256, payload_json, payload_sha256
 		FROM tasks
 		WHERE is_synced = 0 AND status IN ('success', 'failed', 'retrying')
 	`)
@@ -430,13 +445,15 @@ func (s *TaskStore) scanTasks(rows *sql.Rows) ([]taskstore.Task, error) {
 		var t taskstore.Task
 		var tagsJSON, payloadJSON, scriptsJSON, artifactsJSON, resultJSON []byte
 		var assignedAt, completedAt, createdAt, updatedAt []byte
-		var commandKind sql.NullString
+		var commandKind, requestID, provenance, scriptSHA, payloadSHA, payloadJSONExact sql.NullString
+		var notBefore []byte
 
 		err := rows.Scan(
 			&t.ID, &t.CommandID, &t.Slug, &t.Name, &t.Description, &t.Category,
 			&tagsJSON, &payloadJSON, &scriptsJSON,
 			&t.Status, &t.Note, &assignedAt, &completedAt, &createdAt, &updatedAt, &t.CreatedBy,
 			&artifactsJSON, &resultJSON, &commandKind,
+			&requestID, &provenance, &notBefore, &scriptSHA, &payloadJSONExact, &payloadSHA,
 		)
 		if err != nil {
 			return nil, err
@@ -465,6 +482,15 @@ func (s *TaskStore) scanTasks(rows *sql.Rows) ([]taskstore.Task, error) {
 			}
 		}
 		t.CommandKind = commandKind.String
+		t.RequestID = requestID.String
+		t.Provenance = provenance.String
+		t.NotBefore = parseTime(notBefore)
+		t.ScriptSHA256 = scriptSHA.String
+		t.PayloadSHA256 = payloadSHA.String
+		if payloadJSONExact.Valid {
+			s := payloadJSONExact.String
+			t.PayloadJSON = &s
+		}
 		t.AssignedAt = parseTime(assignedAt)
 		t.CompletedAt = parseTime(completedAt)
 		t.CreatedAt = parseTime(createdAt)
@@ -477,6 +503,14 @@ func (s *TaskStore) scanTasks(rows *sql.Rows) ([]taskstore.Task, error) {
 		return []taskstore.Task{}, nil
 	}
 	return tasks, rows.Err()
+}
+
+// payloadJSONColumn stores payload_json exactly as received, NULL for null.
+func payloadJSONColumn(p *string) interface{} {
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 func truncateString(s string, maxLen int) string {
