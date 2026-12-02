@@ -13,6 +13,23 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 ## [Unreleased]
 
+## [v5.1.0] - 2026-12-02
+
+### Added
+
+- **Uninstall the agent from the console** (#578): a new native task, `agent-uninstall` (capability `agent_uninstall_v1`), on Windows (MSI or install.bat), macOS (pkg or install.sh) and Linux, in both builds. The agent gets the uninstall token at run time with `agent_get_uninstall_grant`, keeps it in memory only and checks it against the synced hash. Then it starts a detached uninstaller, reports the task as succeeded and calls `agent_report_uninstall`. The uninstaller removes the service, the files and the folders. A refused grant or a wrong token removes nothing. Contract: Compliance-OS#1247.
+- Windows asks the device's owner before a command a person started runs (#581). The service checks each request's script and variables against their hashes. It then shows a dialog in the console session, only to the user the console lists as the device's owner, with **View script**, **Allow** and **Deny**. It records the click locally and reports it to the console. The task runs only with that local "allow", 30 minutes or more later. The agent advertises `command_consent_v1` on Windows (full build only), so the console routes these approvals to the device. A dismissed request is asked again after 2 hours or at the next sign-in. macOS and Linux still approve in the portal.
+- Installers can pin custodian consent mode for devices without an interactive owner (#581): the MSI takes `CONSENT_MODE=custodian` (applied before the service first starts), and `install.sh` / `install.bat` take `--custodian`. Without it, a reinstall or upgrade keeps the device's mode. `sentinelgo -consent-mode` now also works as SYSTEM and creates the config folder if the agent hasn't run yet.
+- macOS asks the device's owner before a command a person started runs, as Windows does (#586, #581). The owner sees an AppleScript dialog with **View script** (read-only, in Quick Look), **Deny** (the default button) and **Allow**. The agent now advertises `command_consent_v1` on macOS and enforces the owner's local consent there. Linux still approves in the portal (#587).
+- Linux desktops ask the device's owner before a command a person started runs (#587, #581). This needs zenity or kdialog installed. The dialog offers **Allow**, **Deny**, **Not now** and **View script**; closing it or pressing Return never allows a command. With a dialog tool installed, the agent advertises `command_consent_v1` and enforces the owner's local consent; it checks for the tool each time, so one installed later takes effect without a restart. Without one, for example on a server with no desktop, the device stays on portal approval, or uses `--custodian`.
+
+### Security
+
+- `sentinelgo -stop` and `-status` no longer run or kill a program another local user started with `sentinelgo` in its name or arguments (#580, VAPT 1.1 finding #2). They now act only on processes whose executable is the installed agent binary (`/opt/sentinelgo/sentinelgo`, `Program Files\SentinelGo\sentinelgo.exe` or `C:\SentinelGo\sentinelgo.exe`) and, on Linux and macOS, that run as root. The version comes from the installed binary, never from a path in the process list. Run them as root or Administrator to see the service.
+- The agent refuses any task without a valid `provenance` (`request`, `policy`, `remediation` or `housekeeping`), including tasks from a console that doesn't send it yet (#581, VAPT 1.1 finding #6). **Release order:** ship this agent only after the console release with two-party command requests (Compliance-OS#1283) is installed on the servers; against an older console every task is refused.
+- Before a task's script is written to disk, the agent checks it and the payload against the task's `script_sha256` / `payload_sha256`, and writes `payload_json` as `payload.json` byte for byte (#581).
+- Local consent for commands a person starts (#581): in `owner` mode the agent runs such a task only with a matching record of the owner's click on the device and after a 30-minute grace period, refusing it otherwise with `consent_missing` or `consent_mismatch`. It's enforced only on operating systems whose consent dialog is available; none are yet, so they stay on portal approval for now. The mode is reported as `consent_mode`. `sudo sentinelgo -consent-mode custodian` (or an elevated prompt on Windows) pins custodian mode for devices without an interactive owner; the server can't change it.
+
 ## [v5.0.1] - 2026-11-30
 
 ### Added
@@ -773,7 +790,8 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 - First release recorded in this repository: the cross-platform agent that reports system metrics to Supabase as a heartbeat and runs as a Windows Service, systemd unit or launchd daemon.
 
-[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v5.0.1...HEAD
+[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.0...HEAD
+[v5.1.0]: https://github.com/BrainStation-23/SentinelGo/compare/v5.0.1...v5.1.0
 [v5.0.1]: https://github.com/BrainStation-23/SentinelGo/compare/v5.0.0...v5.0.1
 [v5.0.0]: https://github.com/BrainStation-23/SentinelGo/compare/v4.0.13...v5.0.0
 [v4.0.13]: https://github.com/BrainStation-23/SentinelGo/compare/v4.0.12...v4.0.13

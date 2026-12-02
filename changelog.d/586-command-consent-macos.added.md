@@ -1,1 +1,0 @@
-- macOS asks the device's owner before a command a person started runs, as Windows does (#586, #581). The owner sees an AppleScript dialog with **View script** (read-only, in Quick Look), **Deny** (the default button) and **Allow**. The agent now advertises `command_consent_v1` on macOS and enforces the owner's local consent there. Linux still approves in the portal (#587).
