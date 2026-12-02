@@ -82,6 +82,10 @@ func (f *fakeSessions) OfferEnroll(context.Context, string, ipc.OfferEnroll) (bo
 	return false, session.ErrNoHelper
 }
 
+func (f *fakeSessions) AskConsent(context.Context, string, ipc.AskConsent) (string, error) {
+	return "", session.ErrNoHelper
+}
+
 // The service installs the mdm-enroll hook with the helpers and removes it
 // at Stop (#350). Here the device has no MDM collector, so the hook answers
 // unsupported_os rather than "unavailable".

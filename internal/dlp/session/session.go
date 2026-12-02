@@ -84,6 +84,9 @@ type Service interface {
 	// OfferEnroll offers the user of one session to enroll the Mac in device
 	// management now and waits for their choice; true means Enroll now.
 	OfferEnroll(ctx context.Context, sessionID string, o ipc.OfferEnroll) (bool, error)
+	// AskConsent asks the user of one session whether a command may run
+	// (#581) and waits for their choice.
+	AskConsent(ctx context.Context, sessionID string, a ipc.AskConsent) (string, error)
 }
 
 // PolicyOnly lets DLP's Manager set the policy on s without owning the

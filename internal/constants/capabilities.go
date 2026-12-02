@@ -50,6 +50,14 @@ var RetiredCapabilities = []string{
 	"apple_mdm_state_v1",   // #349
 }
 
+// CapabilityCommandConsent means the agent asks the device's owner before a
+// command a person started runs, and enforces it locally (#581, Agent
+// contract v1 §1 in Compliance-OS#1277). Advertised per OS once its dialog
+// works: Windows first. It must match consent/dialog.Supported per OS
+// (TestPromptSupportedMatchesCapability). Server: routes the device-side
+// approval to the device instead of the portal.
+const CapabilityCommandConsent = "command_consent_v1"
+
 // CapabilityScriptPwsh means .ps1 scripts run under PowerShell 7 (pwsh) on
 // macOS and Linux (#222). It depends on the device, so Capabilities adds it
 // only when pwsh is installed. Windows runs .ps1 with Windows PowerShell and
@@ -122,8 +130,9 @@ var ReadOnlyLacks = []string{
 	CapabilityAdminPasswordRotation, CapabilityMDMSync, CapabilityMDMUnenroll, // DeviceActions
 	"dlp_warn_v1", CapabilityDLPNetworkControl, // DLPEnforcement
 	"yara_scan_v1", "yara_on_write_v1", "yara_scan_report_v1", // YARA
-	"desktop_notify_v1", // NotifyUser
-	CapabilityMDMEnroll, // MDMEnroll
+	"desktop_notify_v1",      // NotifyUser
+	CapabilityMDMEnroll,      // MDMEnroll
+	CapabilityCommandConsent, // Scripts: no commands a person starts, so nothing to ask
 }
 
 // deviceCapabilities is every capability of the full build on this device.
@@ -132,12 +141,13 @@ func deviceCapabilities() []string {
 	if pwshInstalled() {
 		caps = append(caps, CapabilityScriptPwsh)
 	}
+
 	switch goos {
 	case "darwin":
 		caps = append(caps, CapabilityMDMEnroll)
 	case "windows":
 		caps = append(caps, CapabilityMDMSync, CapabilityMDMEnroll, CapabilityMDMUnenroll, CapabilityAdminPasswordRotation,
-			CapabilityDLPNetworkControl)
+			CapabilityDLPNetworkControl, CapabilityCommandConsent)
 	}
 	return caps
 }
