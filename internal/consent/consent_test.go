@@ -378,3 +378,14 @@ func TestSaveMode_CreatesFolder(t *testing.T) {
 		t.Errorf("mode = %s, want custodian", got)
 	}
 }
+
+func TestSaveMode_FolderCantBeCreated(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The config folder would have to be inside a regular file.
+	if err := SaveMode(ModePath(filepath.Join(blocker, ".sentinelgo", "config.json")), ModeCustodian); err == nil {
+		t.Error("SaveMode succeeded where the folder can't exist")
+	}
+}
