@@ -13,6 +13,16 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 ## [Unreleased]
 
+## [v5.1.1] - 2026-12-02
+
+### Changed
+
+- Windows: the command consent prompt is now the native Windows dialog for security prompts, with a security banner, Allow and Deny buttons that say what each does, and a Details section with the script name, SHA-256, variables and expiry. View the script opens a read-only viewer with PowerShell syntax highlighting, line numbers and a variables table (#595).
+
+### Fixed
+
+- Windows: the command consent dialog and the DLP override prompt now appear on screen. They opened hidden, so a request waiting for the device owner timed out unseen and was asked again, unseen, every 2 hours (#593).
+
 ## [v5.1.0] - 2026-12-02
 
 ### Added
@@ -790,7 +800,8 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 - First release recorded in this repository: the cross-platform agent that reports system metrics to Supabase as a heartbeat and runs as a Windows Service, systemd unit or launchd daemon.
 
-[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.0...HEAD
+[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.1...HEAD
+[v5.1.1]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.0...v5.1.1
 [v5.1.0]: https://github.com/BrainStation-23/SentinelGo/compare/v5.0.1...v5.1.0
 [v5.0.1]: https://github.com/BrainStation-23/SentinelGo/compare/v5.0.0...v5.0.1
 [v5.0.0]: https://github.com/BrainStation-23/SentinelGo/compare/v4.0.13...v5.0.0

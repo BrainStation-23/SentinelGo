@@ -1,1 +1,0 @@
-- Windows: the command consent dialog and the DLP override prompt now appear on screen. They opened hidden, so a request waiting for the device owner timed out unseen and was asked again, unseen, every 2 hours (#593).
