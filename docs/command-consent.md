@@ -62,8 +62,8 @@ requests pending until they expire (72 h, server side).
 An OS enforces local consent, and advertises `command_consent_v1`, only once
 its dialog works there (`consent.PromptSupported`, from
 `consent/dialog.Supported`; a test keeps the capability in step). That's
-**Windows** now; macOS and Linux follow, and until then they stay on the
-old-agent path: the owner approves in the portal, and the agent runs request
+**Windows** (#584) and **macOS** (#586) now; Linux follows (#587), and until
+then it stays on the old-agent path: the owner approves in the portal, and the agent runs request
 tasks as the server sends them. Custodian mode never needs a local click. The
 read-only build neither asks nor enforces, and doesn't advertise it.
 
@@ -111,7 +111,7 @@ Entries are reconciled against each `agent_get_consent_requests()` answer:
   the request leaves the list.
 - Anything older than 7 days is dropped.
 
-## The dialog (Windows)
+## The dialog (Windows, macOS)
 
 On each task poll (default every 5 minutes), in owner mode, the service runs
 `consent.Runner`:
@@ -124,8 +124,9 @@ On each task poll (default every 5 minutes), in owner mode, the service runs
    request's hashes. On a mismatch nothing is shown, and the request is only
    logged.
 3. **Find the owner.** It looks up the session at the console
-   (`WTSGetActiveConsoleSessionId`) and the user the OS reports for that
-   session's helper connection. It asks only if that user is in
+   (`WTSGetActiveConsoleSessionId` on Windows; on macOS, the owner of
+   `/dev/console`, whose uid is the helper's session) and the user the OS
+   reports for that session's helper connection. It asks only if that user is in
    `owner.os_users` (case-insensitive, with or without `DOMAIN\`). Otherwise
    the request waits, and the portal shows "waiting for the owner to sign in".
 4. **Ask.** The helper shows a WinForms dialog: *IT request: "Clear Teams
@@ -135,6 +136,13 @@ On each task poll (default every 5 minutes), in owner mode, the service runs
      variables. The script reaches PowerShell through stdin, the other text
      through environment variables.
    - A `confirm` request reads *You requested "X", approved by Y. Run it now?*
+   - **macOS:** an AppleScript `display dialog` (`osascript`) with **View
+     script**, **Deny** and **Allow**. Deny is the default button, so Return
+     never allows a command. The title and message come through environment
+     variables. **View script** writes the script and its variables to a 0600
+     file in the user's own temp folder and opens it in Quick Look
+     (`qlmanage -p`). The file is deleted when the preview closes, and the
+     question is asked again.
 5. **Record and report.** On Allow or Deny, the service records the entry
    (local clock, the OS user, the server's `grace_minutes`) and reports it
    with `agent_report_consent` (§4).
@@ -150,5 +158,5 @@ The helper only returns a choice. The service took the hashes from its own
 check, so a helper can't change what's allowed.
 
 Not done yet: a tray badge while anything is pending, asking again at unlock,
-and the macOS and Linux dialogs. The macOS pkg takes no options: run
+and the Linux dialog (#587). The macOS pkg takes no options: run
 `sudo /opt/sentinelgo/sentinelgo -consent-mode custodian` after installing it.
