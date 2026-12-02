@@ -241,3 +241,61 @@ func TestRunner_ConfirmPhase(t *testing.T) {
 		t.Errorf("message = %q", got)
 	}
 }
+
+// A path script is downloaded and checked like an inline one: shown when the
+// bytes match, never when the download fails or nothing can download it.
+func TestRunner_PathScript(t *testing.T) {
+	body := `Write-Output "hi"`
+	withPath := func(f *runnerFixture) {
+		f.server.requests = strings.Replace(f.server.requests, `"body": "Write-Output \"hi\""`, `"path": "commands/c1/requests/r1-clear-teams.ps1"`, 1)
+	}
+
+	f := newRunnerFixture(t, "allow")
+	withPath(f)
+	var asked string
+	f.r.Download = func(_ context.Context, p string) ([]byte, error) { asked = p; return []byte(body), nil }
+	f.poll(t)
+	if f.asker.count() != 1 || asked != "commands/c1/requests/r1-clear-teams.ps1" || f.asker.asks[0].Script != body {
+		t.Fatalf("asked %d times, download %q", f.asker.count(), asked)
+	}
+
+	for name, dl := range map[string]func(context.Context, string) ([]byte, error){
+		"download fails": func(context.Context, string) ([]byte, error) { return nil, errors.New("404") },
+		"no downloader":  nil,
+		"other bytes":    func(context.Context, string) ([]byte, error) { return []byte(body + "\n"), nil },
+	} {
+		g := newRunnerFixture(t, "allow")
+		withPath(g)
+		g.r.Download = dl
+		g.poll(t)
+		if g.asker.count() != 0 {
+			t.Errorf("%s: the request was shown", name)
+		}
+	}
+}
+
+func TestPromptTextFallbacks(t *testing.T) {
+	for _, tc := range []struct {
+		p    Person
+		want string
+	}{
+		{Person{Name: "Rahim", Email: "r@x"}, "Rahim (r@x)"}, {Person{Name: "Rahim"}, "Rahim"}, {Person{Email: "r@x"}, "r@x"}, {Person{}, "IT"},
+	} {
+		if got := person(tc.p); got != tc.want {
+			t.Errorf("person(%+v) = %q, want %q", tc.p, got, tc.want)
+		}
+	}
+	if got := commandName(&Request{Command: Command{Slug: "clear-teams-cache"}}); got != "clear-teams-cache" {
+		t.Errorf("commandName without a name = %q", got)
+	}
+	if got := prettyJSON("not json"); got != "not json" {
+		t.Errorf("prettyJSON(invalid) = %q", got)
+	}
+	if got := prettyJSON(`{"a":1}`); !strings.Contains(got, "\n  \"a\": 1") {
+		t.Errorf("prettyJSON = %q", got)
+	}
+	q := Request{Command: Command{Name: "X"}}
+	if got := promptMessage(&q, 0); !strings.Contains(got, "IT asks to run") || !strings.Contains(got, "30 minutes") {
+		t.Errorf("message = %q", got)
+	}
+}

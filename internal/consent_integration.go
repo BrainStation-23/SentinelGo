@@ -62,6 +62,9 @@ func downloadCommandScript(ctx context.Context, cfg *config.Config, retry func(c
 	return buf.Bytes(), err
 }
 
+// consoleSession is the session at the console; a var so tests can set it.
+var consoleSession = mdmenroll.ConsoleSession
+
 // consentAsker reaches the owner through the session helpers.
 type consentAsker struct{ mi *MainIntegration }
 
@@ -78,7 +81,7 @@ func (a consentAsker) ConsoleUser() (string, string, bool) {
 	if sup == nil {
 		return "", "", false
 	}
-	console, ok := mdmenroll.ConsoleSession()
+	console, ok := consoleSession()
 	if !ok {
 		return "", "", false
 	}

@@ -226,18 +226,8 @@ func (r *helperRuntime) dispatch(ctx context.Context, m ipc.Message) {
 		if m.OpenURL != nil {
 			go r.openURL(*m.OpenURL)
 		}
-	case ipc.TypeOfferEnroll:
-		if m.OfferEnroll != nil {
-			go r.offerEnroll(ctx, *m.OfferEnroll)
-		}
-	case ipc.TypeAskConsent:
-		if m.AskConsent != nil {
-			go r.askConsent(ctx, *m.AskConsent)
-		}
-	case ipc.TypeAskOverride:
-		if m.AskOverride != nil {
-			go r.askOverride(ctx, *m.AskOverride)
-		}
+	case ipc.TypeOfferEnroll, ipc.TypeAskConsent, ipc.TypeAskOverride:
+		r.dispatchDialog(ctx, m)
 	case ipc.TypeSetProxy:
 		if m.SetProxy != nil {
 			// In order, on the read loop: a set and the clear after it
@@ -248,6 +238,19 @@ func (r *helperRuntime) dispatch(ctx context.Context, m ipc.Message) {
 		if m.UserFileAck != nil {
 			r.released(m.UserFileAck.ID)
 		}
+	}
+}
+
+// dispatchDialog starts the dialog m asks for; each waits for the user in
+// its own goroutine.
+func (r *helperRuntime) dispatchDialog(ctx context.Context, m ipc.Message) {
+	switch {
+	case m.Type == ipc.TypeOfferEnroll && m.OfferEnroll != nil:
+		go r.offerEnroll(ctx, *m.OfferEnroll)
+	case m.Type == ipc.TypeAskConsent && m.AskConsent != nil:
+		go r.askConsent(ctx, *m.AskConsent)
+	case m.Type == ipc.TypeAskOverride && m.AskOverride != nil:
+		go r.askOverride(ctx, *m.AskOverride)
 	}
 }
 
