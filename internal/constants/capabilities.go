@@ -53,7 +53,7 @@ var RetiredCapabilities = []string{
 // CapabilityCommandConsent means the agent asks the device's owner before a
 // command a person started runs, and enforces it locally (#581, Agent
 // contract v1 §1 in Compliance-OS#1277). Advertised per OS once its dialog
-// works: Windows first. It must match consent/dialog.Supported per OS
+// works: Windows (#584), then macOS (#586). It must match consent/dialog.Supported per OS
 // (TestPromptSupportedMatchesCapability). Server: routes the device-side
 // approval to the device instead of the portal.
 const CapabilityCommandConsent = "command_consent_v1"
@@ -144,7 +144,7 @@ func deviceCapabilities() []string {
 
 	switch goos {
 	case "darwin":
-		caps = append(caps, CapabilityMDMEnroll)
+		caps = append(caps, CapabilityMDMEnroll, CapabilityCommandConsent)
 	case "windows":
 		caps = append(caps, CapabilityMDMSync, CapabilityMDMEnroll, CapabilityMDMUnenroll, CapabilityAdminPasswordRotation,
 			CapabilityDLPNetworkControl, CapabilityCommandConsent)
