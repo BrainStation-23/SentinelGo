@@ -32,6 +32,23 @@ func TestUploadInspection_Decode(t *testing.T) {
 	}
 }
 
+// uninspectable_events is off unless the server sets it (#527).
+func TestUploadInspection_UninspectableEvents(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`{"enabled": true}`: false,
+		`{"enabled": true, "uninspectable_events": false}`: false,
+		`{"enabled": true, "uninspectable_events": true}`:  true,
+	} {
+		var in UploadInspection
+		if err := json.Unmarshal([]byte(raw), &in); err != nil {
+			t.Fatal(err)
+		}
+		if in.UninspectableEvents != want {
+			t.Errorf("%s: %v", raw, in.UninspectableEvents)
+		}
+	}
+}
+
 func TestUploadInspection_DirectBlock(t *testing.T) {
 	for raw, want := range map[string]string{
 		``:                          DirectBlockQUIC,

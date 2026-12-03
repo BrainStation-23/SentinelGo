@@ -396,6 +396,11 @@ type UploadInspection struct {
 	// default, also for a missing or unknown value), DirectBlockStrict or
 	// DirectBlockOff. Read it through Mode.
 	DirectBlock string `json:"direct_block,omitempty"`
+	// UninspectableEvents is set by a server that accepts events for uploads
+	// the proxy couldn't inspect (scan.status "uninspectable:<reason>", no
+	// file; Compliance-OS#1041). Without it the agent only counts them in
+	// its status (#527).
+	UninspectableEvents bool `json:"uninspectable_events,omitempty"`
 
 	// DecodeError is why the block couldn't be read; inspection is then off.
 	DecodeError string `json:"-"`
