@@ -362,7 +362,7 @@ func (s *Service) startLocked() {
 		}
 	}()
 	s.startTransparentLocked()
-	go s.watchdog(ctx, ln.Addr().String(), proxy)
+	go s.watchdog(ctx, ln.Addr().String(), s.pacURL, proxy)
 	log.Printf("DLP: upload inspection started on %s", ln.Addr())
 }
 
@@ -428,8 +428,10 @@ func (s *Service) untrustLocked() {
 }
 
 // watchdog keeps the redirect in place while the proxy answers and the
-// emergency switch is off, and removes it otherwise.
-func (s *Service) watchdog(ctx context.Context, addr string, proxy *Proxy) {
+// emergency switch is off, and removes it otherwise. It takes no lock on s:
+// Stop holds s.mu while it waits for the watchdog to end, so a tick that
+// waited for the lock would hang Stop.
+func (s *Service) watchdog(ctx context.Context, addr, pacURL string, proxy *Proxy) {
 	defer s.wg.Done()
 	t := time.NewTicker(watchdogEvery)
 	defer t.Stop()
@@ -440,7 +442,7 @@ func (s *Service) watchdog(ctx context.Context, addr string, proxy *Proxy) {
 		s.healthy.Store(healthy)
 		redirecting := healthy && !off && len(*s.pac.Load()) > 0
 		if redirecting {
-			s.applyRedirect()
+			s.applyRedirect(pacURL)
 		} else {
 			s.removeRedirect()
 		}
@@ -490,10 +492,7 @@ func probe(ctx context.Context, addr string) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-func (s *Service) applyRedirect() {
-	s.mu.Lock()
-	url := s.pacURL
-	s.mu.Unlock()
+func (s *Service) applyRedirect(url string) {
 	// Active only when this check found (or put back) the setting in place.
 	state := RedirectActive
 	repaired, err := s.redir.Apply(url)
