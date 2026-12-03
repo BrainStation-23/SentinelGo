@@ -20,6 +20,7 @@ type serverFake struct {
 	mu        sync.Mutex
 	requests  string
 	reportErr error
+	fetchErr  error
 	reports   []map[string]any
 	fetches   int
 }
@@ -30,6 +31,9 @@ func (s *serverFake) RPC(_ context.Context, fn string, params, out any, _ ...sup
 	switch fn {
 	case GetRequestsRPC:
 		s.fetches++
+		if s.fetchErr != nil {
+			return s.fetchErr
+		}
 		return json.Unmarshal([]byte(s.requests), out)
 	case ReportRPC:
 		s.reports = append(s.reports, params.(map[string]any))
@@ -327,5 +331,370 @@ func TestRunner_PromptDetails(t *testing.T) {
 	}
 	if got := displayTime("not a time"); got != "" {
 		t.Errorf("displayTime(invalid) = %q", got)
+	}
+}
+
+// lockFake is the console's lock screen, as Runner.Locked sees it.
+type lockFake struct {
+	mu     sync.Mutex
+	locked bool
+	known  bool
+	looks  int
+}
+
+func (l *lockFake) Locked(string) (bool, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.looks++
+	return l.locked, l.known
+}
+
+func (l *lockFake) set(locked bool) {
+	l.mu.Lock()
+	l.locked, l.known = locked, true
+	l.mu.Unlock()
+}
+
+// Nobody is asked behind a lock screen, and the owner is asked again as
+// soon as they unlock, without waiting the 2 h (#581 item 3).
+func TestRunner_LockedNotAsked_UnlockReasks(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	lock := &lockFake{}
+	f.r.Locked = lock.Locked
+
+	lock.set(true)
+	f.poll(t)
+	if f.asker.count() != 0 {
+		t.Fatalf("asked %d times behind the lock screen", f.asker.count())
+	}
+	lock.set(false)
+	f.poll(t)
+	if f.asker.count() != 1 {
+		t.Fatalf("asked %d times after unlocking, want 1", f.asker.count())
+	}
+
+	// Locked and unlocked again within the 2 h: asked again.
+	f.now = f.now.Add(10 * time.Minute)
+	lock.set(true)
+	f.poll(t)
+	f.now = f.now.Add(10 * time.Minute)
+	lock.set(false)
+	f.poll(t)
+	if f.asker.count() != 2 {
+		t.Fatalf("asked %d times after the second unlock, want 2", f.asker.count())
+	}
+	// Still unlocked: no further asks within the 2 h.
+	f.now = f.now.Add(10 * time.Minute)
+	f.poll(t)
+	if f.asker.count() != 2 {
+		t.Fatalf("asked %d times without a lock in between, want 2", f.asker.count())
+	}
+}
+
+// What the OS can't tell counts as unlocked.
+func TestRunner_LockUnknownAsks(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	f.r.Locked = func(string) (bool, bool) { return true, false }
+	f.poll(t)
+	if f.asker.count() != 1 {
+		t.Fatalf("asked %d times when the lock state is unknown, want 1", f.asker.count())
+	}
+}
+
+// On macOS and Linux the session ID is the uid, the same at every sign-in:
+// signing out and in again still asks at once.
+func TestRunner_SignInAgainSameSessionIDReasks(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	f.poll(t)
+	f.now = f.now.Add(10 * time.Minute)
+	f.asker.session = "" // signed out
+	f.poll(t)
+	f.now = f.now.Add(10 * time.Minute)
+	f.asker.session = "1" // signed in again
+	f.poll(t)
+	if f.asker.count() != 2 {
+		t.Fatalf("asked %d times, want 2", f.asker.count())
+	}
+}
+
+// Watch looks at the console only while requests wait, and an unlock it sees
+// fetches and asks at once.
+func TestRunner_WatchAsksOnUnlock(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	lock := &lockFake{}
+	f.r.Locked = lock.Locked
+	ctx := context.Background()
+
+	f.r.watchOnce(ctx)
+	if lock.looks != 0 || f.server.fetches != 0 {
+		t.Fatalf("watched before any poll: %d looks, %d fetches", lock.looks, f.server.fetches)
+	}
+
+	lock.set(true)
+	f.poll(t) // a request waits; the owner is locked out
+	if f.asker.count() != 0 {
+		t.Fatal("asked behind the lock screen")
+	}
+	f.r.watchOnce(ctx) // still locked: nothing
+	f.r.Wait()
+	if f.server.fetches != 1 || f.asker.count() != 0 {
+		t.Fatalf("still locked: %d fetches, %d asks", f.server.fetches, f.asker.count())
+	}
+
+	lock.set(false)
+	f.r.watchOnce(ctx)
+	f.r.Wait()
+	if f.server.fetches != 2 || f.asker.count() != 1 {
+		t.Fatalf("after unlock: %d fetches, %d asks; want 2, 1", f.server.fetches, f.asker.count())
+	}
+	f.r.watchOnce(ctx) // still there: no new poll
+	f.r.Wait()
+	if f.server.fetches != 2 {
+		t.Fatalf("polled again without a return to the console: %d fetches", f.server.fetches)
+	}
+
+	// Nothing waits any more: Watch stops looking.
+	f.server.requests = `{"requests":[],"grace_minutes":30}`
+	f.poll(t)
+	looks := lock.looks
+	f.r.watchOnce(ctx)
+	if lock.looks != looks {
+		t.Error("looked at the console with no request waiting")
+	}
+}
+
+func TestRunner_WatchStopsWithContext(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.r.Watch(ctx, time.Millisecond); close(done) }()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Watch didn't return after cancel")
+	}
+}
+
+// badgeAsker is an askerFake that also shows the badge.
+type badgeAsker struct {
+	*askerFake
+	bmu    sync.Mutex
+	badges []badgeCall
+	err    error
+}
+
+type badgeCall struct {
+	session string
+	count   int
+	tip     string
+}
+
+func (b *badgeAsker) Badge(sessionID string, count int, tooltip string) error {
+	b.bmu.Lock()
+	defer b.bmu.Unlock()
+	b.badges = append(b.badges, badgeCall{sessionID, count, tooltip})
+	return b.err
+}
+
+func (b *badgeAsker) last() badgeCall {
+	b.bmu.Lock()
+	defer b.bmu.Unlock()
+	if len(b.badges) == 0 {
+		return badgeCall{}
+	}
+	return b.badges[len(b.badges)-1]
+}
+
+func withBadge(f *runnerFixture) *badgeAsker {
+	b := &badgeAsker{askerFake: f.asker}
+	f.r.Asker = b
+	return b
+}
+
+// The badge counts the owner's undecided requests in the console session,
+// names the command, and drops to 0 once the owner decides.
+func TestRunner_Badge(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	b := withBadge(f)
+	f.poll(t)
+	if got := b.last(); got.session != "1" || got.count != 1 || !strings.Contains(got.tip, "Clear Teams cache") {
+		t.Fatalf("badge = %+v", got)
+	}
+
+	f.asker.choice = "allow"
+	f.now = f.now.Add(ReaskAfter)
+	f.poll(t)
+	if got := b.last(); got.count != 0 || got.tip != "" {
+		t.Errorf("badge after the decision = %+v", got)
+	}
+}
+
+// Someone else at the console sees no badge; the previous session's badge
+// is removed when the console changes.
+func TestRunner_BadgeFollowsTheConsole(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	b := withBadge(f)
+	f.poll(t)
+	f.asker.session, f.asker.user = "2", `CORP\rahim`
+	f.poll(t)
+	b.bmu.Lock()
+	calls := append([]badgeCall(nil), b.badges...)
+	b.bmu.Unlock()
+	if len(calls) < 3 || calls[len(calls)-2] != (badgeCall{"1", 0, ""}) || calls[len(calls)-1].session != "2" || calls[len(calls)-1].count != 0 {
+		t.Errorf("badges = %+v", calls)
+	}
+}
+
+// Behind the lock screen the badge stays as it was; turning consent off
+// removes it.
+func TestRunner_BadgeLockedAndDisabled(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	b := withBadge(f)
+	lock := &lockFake{}
+	f.r.Locked = lock.Locked
+	f.poll(t)
+	n := len(b.badges)
+	lock.set(true)
+	f.poll(t)
+	if len(b.badges) != n {
+		t.Errorf("the badge changed behind the lock screen: %+v", b.last())
+	}
+	f.r.Enabled = func() bool { return false }
+	f.poll(t)
+	if got := b.last(); got != (badgeCall{"1", 0, ""}) {
+		t.Errorf("badge after disabling = %+v", got)
+	}
+}
+
+func TestBadgeTooltip(t *testing.T) {
+	for _, tc := range []struct {
+		count int
+		title string
+		want  string
+	}{
+		{0, "x", ""},
+		{1, "Clear Teams cache", `SentinelGo: IT request waiting for you: "Clear Teams cache"`},
+		{1, "", "SentinelGo: an IT request is waiting for you"},
+		{3, "x", "SentinelGo: 3 IT requests are waiting for you"},
+	} {
+		if got := badgeTooltip(tc.count, tc.title); got != tc.want {
+			t.Errorf("badgeTooltip(%d, %q) = %q", tc.count, tc.title, got)
+		}
+	}
+}
+
+// A click on the badge in the console session asks again at once, once per
+// openGap; a click from another session, or behind the lock screen, doesn't.
+func TestRunner_Open(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	withBadge(f)
+	ctx := context.Background()
+	f.poll(t)
+	f.now = f.now.Add(time.Minute)
+
+	f.r.Open(ctx, "2") // not the console
+	f.r.Wait()
+	if f.asker.count() != 1 {
+		t.Fatalf("a click from another session asked: %d", f.asker.count())
+	}
+	f.r.Open(ctx, "1")
+	f.r.Wait()
+	if f.asker.count() != 2 {
+		t.Fatalf("a click didn't ask again: %d", f.asker.count())
+	}
+	f.now = f.now.Add(time.Second)
+	f.r.Open(ctx, "1") // within openGap
+	f.r.Wait()
+	if f.asker.count() != 2 || f.server.fetches != 2 {
+		t.Fatalf("a second click within %v: %d asks, %d fetches", openGap, f.asker.count(), f.server.fetches)
+	}
+
+	lock := &lockFake{}
+	f.r.Locked = lock.Locked
+	lock.set(true)
+	f.poll(t)
+	f.now = f.now.Add(time.Minute)
+	f.r.Open(ctx, "1")
+	f.r.Wait()
+	if f.asker.count() != 2 {
+		t.Errorf("a click behind the lock screen asked: %d", f.asker.count())
+	}
+}
+
+func (f *runnerFixture) setFetchErr(err error) {
+	f.server.mu.Lock()
+	f.server.fetchErr = err
+	f.server.mu.Unlock()
+}
+
+func (f *runnerFixture) fetches() int {
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	return f.server.fetches
+}
+
+// A fetch that fails leaves everything as it was: no ask, the badge kept,
+// and a click or an unlock just logs it.
+func TestRunner_FetchFails(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	b := withBadge(f)
+	lock := &lockFake{}
+	f.r.Locked = lock.Locked
+	f.poll(t)
+	badges := len(b.badges)
+
+	f.setFetchErr(errors.New("network down"))
+	if err := f.r.Poll(context.Background()); err == nil {
+		t.Fatal("Poll hid a failed fetch")
+	}
+	f.now = f.now.Add(time.Minute)
+	f.r.Open(context.Background(), "1")
+	lock.set(true)
+	_, _, _, _ = f.r.observe()
+	lock.set(false)
+	f.r.watchOnce(context.Background())
+	f.r.Wait()
+	if f.asker.count() != 1 || len(b.badges) != badges {
+		t.Errorf("after failed fetches: %d asks, %d badges (was %d)", f.asker.count(), len(b.badges), badges)
+	}
+}
+
+// A badge the session can't show is logged, and asking goes on.
+func TestRunner_BadgeFails(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	b := withBadge(f)
+	b.err = errors.New("no session helper")
+	f.poll(t)
+	if f.asker.count() != 1 {
+		t.Errorf("asked %d times with a failing badge", f.asker.count())
+	}
+}
+
+// Watch's ticker drives watchOnce: a return to the console polls.
+func TestRunner_WatchTicks(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	lock := &lockFake{}
+	f.r.Locked = lock.Locked
+	lock.set(true)
+	f.poll(t) // a request waits behind the lock screen
+	lock.set(false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.r.Watch(ctx, time.Millisecond); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for f.fetches() < 2 {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("Watch didn't poll after the unlock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	f.r.Wait()
+	if f.asker.count() != 1 {
+		t.Errorf("asked %d times after the unlock, want 1", f.asker.count())
 	}
 }

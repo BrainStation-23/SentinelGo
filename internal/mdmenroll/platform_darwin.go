@@ -62,6 +62,17 @@ func firstLine(s string) string {
 	return s
 }
 
+// ConsoleLocked runs in the service, as root: whether the screen of the
+// user with uid sessionID is locked, from ioreg (consoleLocked). known is
+// false when ioreg can't be read or doesn't list that user.
+func ConsoleLocked(sessionID string) (locked, known bool) {
+	root, err := shared.RunCommand("ioreg", "-n", "Root", "-d1", "-a")
+	if err != nil {
+		return false, false
+	}
+	return consoleLocked(root, sessionID)
+}
+
 // UserActive runs in the service, as root: whether the user of s is at the
 // Mac (macUserActive), from ioreg.
 func UserActive(s Session) bool {

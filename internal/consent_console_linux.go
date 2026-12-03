@@ -56,6 +56,41 @@ func linuxConsoleSession() (mdmenroll.Session, bool) {
 	return mdmenroll.Session{ID: p["User"], User: name}, true
 }
 
+// consoleLocked is whether the console session's screen is locked; a var so
+// tests can set it.
+var consoleLocked = linuxConsoleLocked
+
+// linuxConsoleLocked reads LockedHint of the active session on seat0, which
+// the desktop sets while its lock screen shows (GNOME, KDE and others
+// through logind). uid is the session ID linuxConsoleSession returned;
+// known is false when the active session isn't that user's or logind
+// doesn't say.
+func linuxConsoleLocked(uid string) (locked, known bool) {
+	out, err := loginctl("show-seat", "seat0", "-p", "ActiveSession")
+	if err != nil {
+		return false, false
+	}
+	id := props(out)["ActiveSession"]
+	if id == "" || strings.ContainsAny(id, " /\\") {
+		return false, false
+	}
+	out, err = loginctl("show-session", id, "-p", "User", "-p", "LockedHint")
+	if err != nil {
+		return false, false
+	}
+	p := props(out)
+	if p["User"] != uid {
+		return false, false
+	}
+	switch p["LockedHint"] {
+	case "yes":
+		return true, true
+	case "no":
+		return false, true
+	}
+	return false, false
+}
+
 // props reads loginctl's Key=Value lines.
 func props(out string) map[string]string {
 	kv := map[string]string{}

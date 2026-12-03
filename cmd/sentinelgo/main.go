@@ -7,6 +7,7 @@ import (
 
 	"sentinelgo/cmd/sentinelgo/cli"
 	svcsub "sentinelgo/cmd/sentinelgo/service"
+	"sentinelgo/internal/buildflavor"
 	"sentinelgo/internal/config"
 )
 
@@ -16,6 +17,11 @@ func main() {
 	// It is a positional subcommand so it stays out of -help.
 	if len(os.Args) > 1 && os.Args[1] == cli.DLPSessionCommand {
 		os.Exit(cli.RunDLPSession())
+	}
+	// The consent badge (#581): started by the session helper while command
+	// requests wait for the owner. Only where they can be asked.
+	if buildflavor.Scripts && len(os.Args) > 1 && os.Args[1] == cli.ConsentTrayCommand {
+		os.Exit(cli.RunConsentTray())
 	}
 	// The update watchdog (#503): started detached by a self-update from a copy
 	// of the old binary; restores it if the new one isn't healthy in time.

@@ -67,6 +67,9 @@ type Service interface {
 	// Notify shows n in every session with a connected helper and returns
 	// each one's answer.
 	Notify(ctx context.Context, n ipc.Notify) []NotifyResult
+	// ShowMessage shows m as a modal dialog in every session with a
+	// connected helper and returns each user's answer (#600).
+	ShowMessage(ctx context.Context, m ipc.ShowMessage) []MessageResult
 	// OpenProfile presents p to the user of one session (its SessionID) and
 	// waits for the helper's answer.
 	OpenProfile(ctx context.Context, sessionID string, p ipc.OpenProfile) error
@@ -87,6 +90,12 @@ type Service interface {
 	// AskConsent asks the user of one session whether a command may run
 	// (#581) and waits for their choice.
 	AskConsent(ctx context.Context, sessionID string, a ipc.AskConsent) (string, error)
+	// SetTray shows the consent badge in one session, or removes it with a
+	// count of 0 (#581). ErrNoHelper when no helper is connected there.
+	SetTray(sessionID string, t ipc.Tray) error
+	// OnTrayOpen sets what runs when a user clicks the badge, with their
+	// session; it must return quickly.
+	OnTrayOpen(fn func(sessionID string))
 }
 
 // PolicyOnly lets DLP's Manager set the policy on s without owning the

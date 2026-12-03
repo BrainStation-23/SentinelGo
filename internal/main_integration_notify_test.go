@@ -31,6 +31,8 @@ type fakeSessions struct {
 	applied  []*policy.Compiled // nil entries: "no policy"
 	stops    int
 	notified []ipc.Notify
+	messages []ipc.ShowMessage
+	answers  []session.MessageResult
 	results  []session.NotifyResult
 	infos    []session.Info
 }
@@ -85,6 +87,10 @@ func (f *fakeSessions) OfferEnroll(context.Context, string, ipc.OfferEnroll) (bo
 func (f *fakeSessions) AskConsent(context.Context, string, ipc.AskConsent) (string, error) {
 	return "", session.ErrNoHelper
 }
+
+func (f *fakeSessions) SetTray(string, ipc.Tray) error { return session.ErrNoHelper }
+
+func (f *fakeSessions) OnTrayOpen(func(string)) {}
 
 // The service installs the mdm-enroll hook with the helpers and removes it
 // at Stop (#350). Here the device has no MDM collector, so the hook answers
@@ -194,5 +200,57 @@ func TestNotifyUser_NoUser(t *testing.T) {
 	_, err := native.Find("notify-user").Run(context.Background(), cfg, task)
 	if err == nil || err.Error() != "no user is signed in; nothing was shown" {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func (f *fakeSessions) ShowMessage(_ context.Context, m ipc.ShowMessage) []session.MessageResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.messages = append(f.messages, m)
+	return f.answers
+}
+
+// notify-user's modal mode reaches every helper with the message, buttons
+// and timeout, and the note has each user's answer (#600); Stop removes the
+// hook.
+func TestNotifyUser_Modal(t *testing.T) {
+	flavortest.Require(t, buildflavor.NotifyUser, "notify-user")
+	cfg := miTestConfig(t)
+	mi := NewMainIntegrationWith(cfg, scheduler.NewScheduler())
+	mi.startDLP(context.Background())
+	t.Cleanup(func() { _ = mi.Stop() })
+	at := time.Date(2026, 12, 2, 14, 32, 0, 0, time.Local)
+	fs := mi.sessions.(*fakeSessions)
+	fs.answers = []session.MessageResult{
+		{User: "alice", SessionID: "501", Answer: ipc.MessageAnswer{Outcome: ipc.MessageAnswered, Choice: "Save now", AnsweredAt: at}},
+		{User: "bob", SessionID: "502", Answer: ipc.MessageAnswer{Outcome: ipc.MessageTimeout}},
+		{User: "carol", SessionID: "503", Answer: ipc.MessageAnswer{Outcome: ipc.MessageClosed}},
+		{User: "dave", SessionID: "504", Err: "the session helper disconnected"},
+	}
+	fs.infos = []session.Info{
+		{User: "alice", SessionID: "501"}, {User: "bob", SessionID: "502"}, {User: "carol", SessionID: "503"}, {User: "dave", SessionID: "504"},
+		{User: "erin", State: "starting", SessionID: "505"},
+	}
+
+	task := taskstore.Task{Payload: map[string]interface{}{"title": "Restart", "message": "Tonight at 22:00", "level": "warning",
+		"mode": "modal", "buttons": []interface{}{"Save now", "Later"}, "timeout_minutes": float64(5)}}
+	note, err := native.Find("notify-user").Run(context.Background(), cfg, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "alice: acknowledged (Save now) at 14:32; bob: no answer in 5 min; carol: closed; dave: not shown: the session helper disconnected; no session helper connected for erin (starting)"
+	if note != want {
+		t.Errorf("note = %q\nwant   %q", note, want)
+	}
+	fs.mu.Lock()
+	got := fs.messages
+	fs.mu.Unlock()
+	if len(got) != 1 || got[0].Title != "Restart" || got[0].Level != ipc.LevelWarning || strings.Join(got[0].Buttons, "|") != "Save now|Later" || got[0].TimeoutSeconds != 300 {
+		t.Errorf("messages = %+v", got)
+	}
+
+	_ = mi.Stop()
+	if _, err := native.Find("notify-user").Run(context.Background(), cfg, task); err == nil || !strings.Contains(err.Error(), "unavailable") {
+		t.Errorf("modal after Stop: err = %v", err)
 	}
 }

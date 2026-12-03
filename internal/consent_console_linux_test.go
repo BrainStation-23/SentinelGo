@@ -26,6 +26,33 @@ func fakeLoginctl(t *testing.T, seat, session string, fail bool) *[]string {
 	return &calls
 }
 
+func TestLinuxConsoleLocked(t *testing.T) {
+	for _, tc := range []struct {
+		name, seat, session string
+		fail                bool
+		locked, known       bool
+	}{
+		{"locked", "ActiveSession=3\n", "User=12345\nLockedHint=yes\n", false, true, true},
+		{"unlocked", "ActiveSession=3\n", "User=12345\nLockedHint=no\n", false, false, true},
+		{"no hint", "ActiveSession=3\n", "User=12345\n", false, false, false},
+		{"another user", "ActiveSession=3\n", "User=999\nLockedHint=yes\n", false, false, false},
+		{"no active session", "ActiveSession=\n", "", false, false, false},
+		{"odd session id", "ActiveSession=../3\n", "", false, false, false},
+		{"no loginctl", "", "", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := fakeLoginctl(t, tc.seat, tc.session, tc.fail)
+			locked, known := linuxConsoleLocked("12345")
+			if locked != tc.locked || known != tc.known {
+				t.Fatalf("locked, known = %v, %v; want %v, %v", locked, known, tc.locked, tc.known)
+			}
+			if len(*calls) > 1 && (*calls)[1] != "show-session 3 -p User -p LockedHint" {
+				t.Errorf("second call = %q", (*calls)[1])
+			}
+		})
+	}
+}
+
 func TestLinuxConsoleSession(t *testing.T) {
 	for _, tc := range []struct {
 		name, seat, session string

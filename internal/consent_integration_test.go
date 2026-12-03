@@ -98,3 +98,34 @@ func TestDownloadCommandScript(t *testing.T) {
 		t.Errorf("path = %q, want %q", path, want)
 	}
 }
+
+// trayingSessions is fakeSessions that records the consent badge.
+type trayingSessions struct {
+	*fakeSessions
+	sessID string
+	tray   ipc.Tray
+	open   func(string)
+}
+
+func (s *trayingSessions) SetTray(sessionID string, t ipc.Tray) error {
+	s.sessID, s.tray = sessionID, t
+	return nil
+}
+
+func (s *trayingSessions) OnTrayOpen(fn func(string)) { s.open = fn }
+
+// The asker shows the badge through the session service; without one it
+// says no helper. A click with no consent runner yet does nothing.
+func TestConsentAsker_Badge(t *testing.T) {
+	mi := &MainIntegration{}
+	a := consentAsker{mi: mi}
+	if err := a.Badge("1", 2, "tip"); err != session.ErrNoHelper {
+		t.Errorf("Badge without sessions = %v", err)
+	}
+	s := &trayingSessions{fakeSessions: &fakeSessions{}}
+	mi.sessions = s
+	if err := a.Badge("1", 2, "tip"); err != nil || s.sessID != "1" || s.tray != (ipc.Tray{Count: 2, Tooltip: "tip"}) {
+		t.Errorf("Badge = %v, %q %+v", err, s.sessID, s.tray)
+	}
+	mi.consentTrayOpened("1") // no runner: nothing to do, no panic
+}

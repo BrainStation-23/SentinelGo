@@ -23,6 +23,7 @@ import (
 	"sentinelgo/internal/dlp/prompt"
 	"sentinelgo/internal/dlp/session"
 	"sentinelgo/internal/mdmenroll"
+	"sentinelgo/internal/tray"
 )
 
 // DLPSessionCommand is the hidden subcommand the service launches in each
@@ -104,6 +105,13 @@ func helperOptions(setProxy func(string) error) session.HelperOptions {
 		o.AskConsent = func(ctx context.Context, a ipc.AskConsent) (string, error) {
 			return dialog.Show(ctx, dialog.Ask{Title: a.Title, Message: a.Message, Script: a.Script, Variables: a.Variables, Details: a.Details})
 		}
+		// The badge while requests wait (#581), in its own process.
+		o.NewTray = func(open func()) session.TrayBadge { return tray.NewManager(open) }
+	}
+	if buildflavor.NotifyUser {
+		// notify-user's modal mode (#600): an admin's message in a native
+		// dialog that waits for the user.
+		o.ShowMessage = showModalMessage
 	}
 	if buildflavor.MDMEnroll {
 		// mdm-enroll presents the enrollment profile in the user's session
@@ -160,4 +168,20 @@ func openHelperLog() io.WriteCloser {
 		return nil
 	}
 	return f
+}
+
+// showModalMessage shows a notify-user modal (#600) with the native dialog;
+// the notification level critical is the dialog's error icon.
+func showModalMessage(ctx context.Context, m ipc.ShowMessage) (string, error) {
+	level := dialog.LevelInfo
+	switch m.Level {
+	case ipc.LevelWarning:
+		level = dialog.LevelWarning
+	case ipc.LevelCritical:
+		level = dialog.LevelError
+	}
+	return dialog.ShowMessage(ctx, dialog.Msg{
+		Title: m.Title, Body: m.Message, Level: level, Buttons: m.Buttons,
+		Timeout: time.Duration(m.TimeoutSeconds) * time.Second,
+	})
 }

@@ -7,6 +7,7 @@ toolchain go1.27.4
 require (
 	github.com/cawalch/go-yara v0.11.1
 	github.com/ebitengine/purego v0.11.3
+	github.com/godbus/dbus/v5 v5.2.4
 	github.com/hoophq/alcatraz v0.23.0
 	github.com/rrethy/ahocorasick v1.0.0
 	github.com/shirou/gopsutil/v4 v4.26.10

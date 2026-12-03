@@ -1,0 +1,1 @@
+- Command consent: while IT requests wait for the device's owner, a badge shows how many: an icon with a red count in the Windows notification area, a shield and count in the macOS menu bar, and a tray icon on Linux desktops that support StatusNotifierItem (KDE, Xfce, Cinnamon, MATE, Budgie, Ubuntu's GNOME). Clicking it shows the request again straight away.

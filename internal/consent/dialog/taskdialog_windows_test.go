@@ -157,7 +157,7 @@ func TestViewerFacts(t *testing.T) {
 
 // TASKDIALOGCONFIG is pack(1): 160 bytes with 8-byte pointers, 96 with 4.
 func TestBuildConfig_Layout(t *testing.T) {
-	c := buildConfig(taskDialogText(bitlocker()), iconSecurityWarning, 7)
+	c := buildConfig(consentSpec(taskDialogText(bitlocker())), iconSecurityWarning, 7)
 	want := 96
 	if unsafe.Sizeof(uintptr(0)) == 8 {
 		want = 160
@@ -182,6 +182,41 @@ func TestBuildConfig_Layout(t *testing.T) {
 	}
 	if len(c.buttons) != 24 || binary.LittleEndian.Uint32(c.buttons) != idAllow || binary.LittleEndian.Uint32(c.buttons[12:]) != idDeny {
 		t.Errorf("buttons = %v", c.buttons)
+	}
+}
+
+// A message (#600) has the level's icon, its buttons in order with the
+// first the default, and no links: its text is shown as written.
+func TestMessageSpec(t *testing.T) {
+	s := messageSpec(Msg{Title: "Restart", Body: `<a href="x">Save</a>`, Level: LevelWarning, Buttons: []string{"Save now", "Later"}})
+	if s.Instruction != "Restart" || s.Content != `<a href="x">Save</a>` || len(s.Icons) != 1 || s.Icons[0] != iconWarning {
+		t.Errorf("spec = %+v", s)
+	}
+	if len(s.Buttons) != 2 || s.Buttons[0] != (tdButton{idFirstMessageButton, "Save now"}) ||
+		s.Buttons[1] != (tdButton{idFirstMessageButton + 1, "Later"}) || s.Default != idFirstMessageButton {
+		t.Errorf("buttons = %+v, default %d", s.Buttons, s.Default)
+	}
+	if s.Flags&tdfEnableHyperlinks != 0 || s.Flags&tdfAllowDialogCancellation == 0 {
+		t.Errorf("flags = %#x", s.Flags)
+	}
+	for level, icon := range map[string]uintptr{LevelInfo: iconInformation, LevelError: iconError, "other": iconInformation} {
+		if got := messageSpec(Msg{Level: level, Buttons: []string{"OK"}}).Icons[0]; got != icon {
+			t.Errorf("%s icon = %#x, want %#x", level, got, icon)
+		}
+	}
+
+	c := buildConfig(s, s.Icons[0], 3)
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		return
+	}
+	if got := binary.LittleEndian.Uint32(c.b[60:]); got != 2 {
+		t.Errorf("cButtons = %d", got)
+	}
+	if got := binary.LittleEndian.Uint32(c.b[72:]); got != idFirstMessageButton {
+		t.Errorf("nDefaultButton = %d", got)
+	}
+	if got := binary.LittleEndian.Uint64(c.b[124:]); got != 0 {
+		t.Errorf("pszFooterIcon = %#x, want none without a footer", got)
 	}
 }
 

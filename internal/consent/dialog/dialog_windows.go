@@ -44,6 +44,8 @@ const (
 	idCancel = 2
 	idAllow  = 100
 	idDeny   = 101
+	// A message's buttons are idFirstMessageButton + their index.
+	idFirstMessageButton = 200
 
 	// Main icons are MAKEINTRESOURCE values. The banner shield (yellow band,
 	// as Windows uses for security prompts) has been in comctl32 since
@@ -51,21 +53,116 @@ const (
 	iconSecurityWarning = 0xFFFA // MAKEINTRESOURCE(-6)
 	iconShield          = 0xFFFC // TD_SHIELD_ICON
 	iconInformation     = 0xFFFD // TD_INFORMATION_ICON
+	iconError           = 0xFFFE // TD_ERROR_ICON
+	iconWarning         = 0xFFFF // TD_WARNING_ICON
 )
+
+// tdButton is one TASKDIALOG_BUTTON.
+type tdButton struct {
+	id   uint32
+	text string
+}
+
+// tdSpec is one Task Dialog: its text, buttons and icons.
+type tdSpec struct {
+	Instruction string
+	Content     string
+	Expanded    string // "" hides Details
+	Footer      string
+	FooterIcon  uintptr
+	Buttons     []tdButton
+	Default     uint32
+	Flags       uint32
+	// Icons are tried in order: a main icon an older comctl32 lacks fails
+	// the dialog, and the next one is used.
+	Icons []uintptr
+}
+
+// consentSpec is the consent dialog: Allow and Deny as command links, Deny
+// the default so Enter never allows, and the security banner icon.
+func consentSpec(t tdText) tdSpec {
+	return tdSpec{
+		Instruction: t.Instruction, Content: t.Content, Expanded: t.Expanded,
+		Footer: t.Footer, FooterIcon: iconInformation,
+		Buttons: []tdButton{{idAllow, t.Allow}, {idDeny, t.Deny}},
+		Default: idDeny,
+		Flags:   tdfEnableHyperlinks | tdfAllowDialogCancellation | tdfUseCommandLinks | tdfSizeToContent,
+		Icons:   []uintptr{iconSecurityWarning, iconShield},
+	}
+}
+
+// messageSpec is an admin's message (#600): the title as the main
+// instruction, the body as content, the level's icon and m's buttons as
+// plain push buttons, the first the default. Links are off, so the text is
+// shown exactly as written.
+func messageSpec(m Msg) tdSpec {
+	icon := map[string]uintptr{LevelInfo: iconInformation, LevelWarning: iconWarning, LevelError: iconError}[m.Level]
+	if icon == 0 {
+		icon = iconInformation
+	}
+	s := tdSpec{
+		Instruction: clipTo(m.Title, maxField), Content: m.Body,
+		Default: idFirstMessageButton,
+		Flags:   tdfAllowDialogCancellation | tdfSizeToContent,
+		Icons:   []uintptr{icon},
+	}
+	for i, b := range m.Buttons {
+		s.Buttons = append(s.Buttons, tdButton{uint32(idFirstMessageButton + i), b}) // #nosec G115 -- at most 2 buttons
+	}
+	return s
+}
 
 // Show asks the owner with the native Task Dialog in the helper's (the
 // user's) session and returns ChoiceAllow, ChoiceDeny or ChoiceDismiss.
 // View the script opens the read-only viewer; it closes with the dialog.
 func Show(ctx context.Context, a Ask) (string, error) {
-	proc, actx, err := taskDialog()
-	if err != nil {
-		return "", err
-	}
 	vctx, stopViewer := context.WithCancel(ctx)
 	v := &viewer{ctx: vctx, a: a}
 	defer func() { stopViewer(); v.wait() }()
 
-	st := &tdState{onLink: v.open}
+	pressed, err := showTaskDialog(ctx, consentSpec(taskDialogText(a)), v.open)
+	if err != nil {
+		return "", err
+	}
+	switch pressed {
+	case idAllow:
+		return ChoiceAllow, nil
+	case idDeny:
+		return ChoiceDeny, nil
+	}
+	return ChoiceDismiss, nil // closed, or timed out: asked again later
+}
+
+// showMessage shows m in a Task Dialog with the level's icon and m's
+// buttons, the first the default. It returns the clicked button's label, ""
+// when the dialog was closed, and ErrNoAnswer when ctx closed it.
+func showMessage(ctx context.Context, m Msg) (string, error) {
+	pressed, err := showTaskDialog(ctx, messageSpec(m), nil)
+	if err != nil {
+		return "", err
+	}
+	if i := int(pressed) - idFirstMessageButton; i >= 0 && i < len(m.Buttons) {
+		return m.Buttons[i], nil // a click wins, even one as the timeout ends
+	}
+	if ctx.Err() != nil {
+		return "", ErrNoAnswer
+	}
+	return "", nil
+}
+
+// showTaskDialog shows s on a thread of its own and returns the button
+// pressed (idCancel when it was closed). When ctx ends first it closes the
+// dialog as Cancel and waits for it; the caller checks ctx. onLink, if set,
+// runs when the dialog's link is clicked.
+func showTaskDialog(ctx context.Context, s tdSpec, onLink func()) (int32, error) {
+	proc, actx, err := taskDialog()
+	if err != nil {
+		return 0, err
+	}
+	if onLink == nil {
+		onLink = func() { /* no link: links are off in such a dialog */ }
+	}
+	st := &tdState{onLink: onLink}
 	id := dialogIDs.Add(1)
 	dialogs.Store(id, st)
 	defer dialogs.Delete(id)
@@ -75,48 +172,32 @@ func Show(ctx context.Context, a Ask) (string, error) {
 		err     error
 	}
 	done := make(chan result, 1)
-	text := taskDialogText(a)
 	go func() {
 		// The dialog's window lives on this thread. The goroutine exits
 		// locked, so Go retires the thread with it.
 		runtime.LockOSThread()
-		pressed, err := runTaskDialog(proc, actx, text, id)
+		pressed, err := runTaskDialog(proc, actx, s, id)
 		done <- result{pressed, err}
 	}()
 
-	var r result
 	select {
-	case r = <-done:
+	case r := <-done:
+		return r.pressed, r.err
 	case <-ctx.Done():
-		// Timed out: close the dialog (as Cancel) and wait for it.
-		tick := time.NewTicker(100 * time.Millisecond)
-		defer tick.Stop()
-	closing:
-		for {
-			if h := st.hwnd.Load(); h != 0 {
-				_, _, _ = procPostMessageW.Call(h, tdmClickButton, idCancel, 0)
-			}
-			select {
-			case r = <-done:
-				break closing
-			case <-tick.C:
-			}
+	}
+	// Timed out: close the dialog (as Cancel) and wait for it.
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if h := st.hwnd.Load(); h != 0 {
+			_, _, _ = procPostMessageW.Call(h, tdmClickButton, idCancel, 0)
 		}
-		if r.err != nil {
-			return "", r.err
+		select {
+		case r := <-done:
+			return r.pressed, r.err
+		case <-tick.C:
 		}
-		return ChoiceDismiss, nil
 	}
-	if r.err != nil {
-		return "", r.err
-	}
-	switch r.pressed {
-	case idAllow:
-		return ChoiceAllow, nil
-	case idDeny:
-		return ChoiceDeny, nil
-	}
-	return ChoiceDismiss, nil
 }
 
 // tdState is one open dialog, found from its callback by id.
@@ -243,7 +324,7 @@ func taskDialog() (proc, actx uintptr, err error) {
 
 // runTaskDialog shows the dialog on the calling (locked) thread and returns
 // the button pressed.
-func runTaskDialog(proc, actx uintptr, t tdText, id uintptr) (int32, error) {
+func runTaskDialog(proc, actx uintptr, s tdSpec, id uintptr) (int32, error) {
 	if procSetThreadDpiAwarenessCtx.Find() == nil {
 		// Per-monitor v2, so text is sharp on scaled displays even in a
 		// process without the agent's manifest.
@@ -256,8 +337,8 @@ func runTaskDialog(proc, actx uintptr, t tdText, id uintptr) (int32, error) {
 	defer func() { _, _, _ = procDeactivateActCtx.Call(0, cookie) }()
 
 	var err error
-	for _, icon := range []uintptr{iconSecurityWarning, iconShield} {
-		cfg := buildConfig(t, icon, id)
+	for _, icon := range s.Icons {
+		cfg := buildConfig(s, icon, id)
 		var pressed int32
 		hr, _, _ := syscall.SyscallN(proc, uintptr(unsafe.Pointer(&cfg.b[0])), uintptr(unsafe.Pointer(&pressed)), 0, 0)
 		runtime.KeepAlive(cfg)
@@ -313,45 +394,50 @@ func stripNUL(s string) string {
 }
 
 // buildConfig lays out TASKDIALOGCONFIG field by field, in commctrl.h order.
-func buildConfig(t tdText, icon, id uintptr) *taskDialogConfig {
+func buildConfig(s tdSpec, icon, id uintptr) *taskDialogConfig {
 	c := &taskDialogConfig{}
 	// TASKDIALOG_BUTTON {int nButtonID; PCWSTR pszButtonText;}
-	for _, btn := range []struct {
-		id   uint32
-		text string
-	}{{idAllow, t.Allow}, {idDeny, t.Deny}} {
+	for _, btn := range s.Buttons {
 		c.u32(&c.buttons, btn.id)
 		c.ptr(&c.buttons, c.str(btn.text))
 	}
+	var pButtons uintptr
+	if len(c.buttons) > 0 {
+		pButtons = uintptr(unsafe.Pointer(&c.buttons[0]))
+	}
 	var expandedText, expandLabel, collapseLabel uintptr
-	if t.Expanded != "" {
-		expandedText, expandLabel, collapseLabel = c.str(t.Expanded), c.str("Hide details"), c.str("Details")
+	if s.Expanded != "" {
+		expandedText, expandLabel, collapseLabel = c.str(s.Expanded), c.str("Hide details"), c.str("Details")
+	}
+	var footerIcon uintptr
+	if s.Footer != "" {
+		footerIcon = s.FooterIcon
 	}
 	b := &c.b
 	c.u32(b, 0) // cbSize, set below
 	c.ptr(b, 0) // hwndParent
 	c.ptr(b, 0) // hInstance
-	c.u32(b, tdfEnableHyperlinks|tdfAllowDialogCancellation|tdfUseCommandLinks|tdfSizeToContent)
-	c.u32(b, 0)                                      // dwCommonButtons
-	c.ptr(b, c.str(windowTitle))                     // pszWindowTitle
-	c.ptr(b, icon)                                   // pszMainIcon
-	c.ptr(b, c.str(t.Instruction))                   // pszMainInstruction
-	c.ptr(b, c.str(t.Content))                       // pszContent
-	c.u32(b, 2)                                      // cButtons
-	c.ptr(b, uintptr(unsafe.Pointer(&c.buttons[0]))) // pButtons
-	c.u32(b, idDeny)                                 // nDefaultButton: Enter never allows
-	c.u32(b, 0)                                      // cRadioButtons
-	c.ptr(b, 0)                                      // pRadioButtons
-	c.u32(b, 0)                                      // nDefaultRadioButton
-	c.ptr(b, 0)                                      // pszVerificationText
-	c.ptr(b, expandedText)                           // pszExpandedInformation
-	c.ptr(b, expandLabel)                            // pszExpandedControlText
-	c.ptr(b, collapseLabel)                          // pszCollapsedControlText
-	c.ptr(b, iconInformation)                        // pszFooterIcon
-	c.ptr(b, c.str(t.Footer))                        // pszFooter
-	c.ptr(b, tdCallback)                             // pfCallback
-	c.ptr(b, id)                                     // lpCallbackData
-	c.u32(b, 0)                                      // cxWidth: Windows picks
+	c.u32(b, s.Flags)
+	c.u32(b, 0)                      // dwCommonButtons
+	c.ptr(b, c.str(windowTitle))     // pszWindowTitle
+	c.ptr(b, icon)                   // pszMainIcon
+	c.ptr(b, c.str(s.Instruction))   // pszMainInstruction
+	c.ptr(b, c.str(s.Content))       // pszContent
+	c.u32(b, uint32(len(s.Buttons))) // #nosec G115 -- cButtons: a handful
+	c.ptr(b, pButtons)               // pButtons
+	c.u32(b, s.Default)              // nDefaultButton
+	c.u32(b, 0)                      // cRadioButtons
+	c.ptr(b, 0)                      // pRadioButtons
+	c.u32(b, 0)                      // nDefaultRadioButton
+	c.ptr(b, 0)                      // pszVerificationText
+	c.ptr(b, expandedText)           // pszExpandedInformation
+	c.ptr(b, expandLabel)            // pszExpandedControlText
+	c.ptr(b, collapseLabel)          // pszCollapsedControlText
+	c.ptr(b, footerIcon)             // pszFooterIcon
+	c.ptr(b, c.str(s.Footer))        // pszFooter
+	c.ptr(b, tdCallback)             // pfCallback
+	c.ptr(b, id)                     // lpCallbackData
+	c.u32(b, 0)                      // cxWidth: Windows picks
 	binary.LittleEndian.PutUint32(c.b, uint32(len(c.b)))
 	return c
 }

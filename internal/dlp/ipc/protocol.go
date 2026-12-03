@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"sentinelgo/internal/consent/dialog"
 	"sentinelgo/internal/dlp/events"
@@ -68,6 +70,12 @@ const (
 
 	TypeAskConsent    = "ask_consent"    // service → helper: ask the device's owner to allow a command (#581)
 	TypeConsentAnswer = "consent_answer" // helper → service: the owner's choice
+
+	TypeShowMessage   = "show_message"   // service → helper: an admin's message as a modal dialog that waits for the user (#600)
+	TypeMessageAnswer = "message_answer" // helper → service: what the user did with it
+
+	TypeTray     = "tray"      // service → helper: the consent badge in the tray; a count of 0 removes it (#581)
+	TypeTrayOpen = "tray_open" // helper → service: the user clicked the badge
 )
 
 // Notification levels.
@@ -112,6 +120,34 @@ type Message struct {
 	AskConsent     *AskConsent     `json:"ask_consent,omitempty"`
 	// ConsentAnswer answers an AskConsent with the same ID.
 	ConsentAnswer *ConsentAnswer `json:"consent_answer,omitempty"`
+	ShowMessage   *ShowMessage   `json:"show_message,omitempty"`
+	// MessageAnswer answers a ShowMessage with the same ID.
+	MessageAnswer *MessageAnswer `json:"message_answer,omitempty"`
+	Tray          *Tray          `json:"tray,omitempty"`
+}
+
+// MaxTrayTooltip bounds Tray.Tooltip, in bytes.
+const MaxTrayTooltip = 120
+
+// ClipTooltip cuts s to MaxTrayTooltip bytes without splitting a character.
+func ClipTooltip(s string) string {
+	if len(s) <= MaxTrayTooltip {
+		return s
+	}
+	s = s[:MaxTrayTooltip]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// Tray is the badge in the user's notification area (menu bar on macOS)
+// while command requests wait for them (#581). Count 0 removes it. It has
+// no answer; a click comes back as TypeTrayOpen, with no fields, and the
+// service decides what that click may do.
+type Tray struct {
+	Count   int    `json:"count"`
+	Tooltip string `json:"tooltip,omitempty"`
 }
 
 // AskConsent asks the device's owner whether a command an admin requested
@@ -144,6 +180,40 @@ type ConsentAnswer struct {
 	ID     string `json:"id"`
 	Choice string `json:"choice"`
 	Error  string `json:"error,omitempty"`
+}
+
+// ShowMessage asks a helper to show an admin's message as a modal dialog in
+// front of its user's session and wait for a button (#600, the notify-user
+// task's modal mode). Level is LevelInfo, LevelWarning or LevelCritical.
+// Buttons are 1 or 2 labels, the first the default; none means OK. The
+// helper closes the dialog unanswered after TimeoutSeconds. The text is
+// never logged.
+type ShowMessage struct {
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	Message        string   `json:"message"`
+	Level          string   `json:"level"`
+	Buttons        []string `json:"buttons,omitempty"`
+	TimeoutSeconds int      `json:"timeout_seconds"`
+}
+
+// Outcomes in a MessageAnswer.
+const (
+	MessageAnswered = "answered" // the user clicked Choice
+	MessageClosed   = "closed"   // the user closed the dialog without a button
+	MessageTimeout  = "timeout"  // nobody answered before the timeout
+)
+
+// MessageAnswer is what came of a ShowMessage: Outcome, the clicked button's
+// label in Choice and when (AnsweredAt) for MessageAnswered. Error is set
+// when the dialog couldn't be shown. The service takes the user from the
+// connection, never from the helper.
+type MessageAnswer struct {
+	ID         string    `json:"id"`
+	Outcome    string    `json:"outcome,omitempty"`
+	Choice     string    `json:"choice,omitempty"`
+	AnsweredAt time.Time `json:"answered_at,omitempty"`
+	Error      string    `json:"error,omitempty"`
 }
 
 // SetProxy asks a Linux helper to point its user's desktop proxy setting

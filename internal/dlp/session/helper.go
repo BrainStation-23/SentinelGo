@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"sentinelgo/internal/consent/dialog"
 	"sentinelgo/internal/dlp/channel"
 	"sentinelgo/internal/dlp/desktopproxy"
 	"sentinelgo/internal/dlp/events"
@@ -75,15 +76,32 @@ type HelperOptions struct {
 	// AskConsent shows the command consent dialog (#581); nil means this
 	// helper can't, and answers dismiss with an error.
 	AskConsent func(ctx context.Context, a ipc.AskConsent) (choice string, err error)
+	// ShowMessage shows an admin's message as a modal dialog and waits for a
+	// button (#600, dialog.ShowMessage): the clicked label, "" when the user
+	// closed it, dialog.ErrNoAnswer when ctx ended first. nil means this
+	// helper can't, and answers with an error.
+	ShowMessage func(ctx context.Context, m ipc.ShowMessage) (choice string, err error)
 	// SetProxy points the user's desktop proxy at a PAC URL, and with ""
 	// puts their own setting back (#426, Linux: desktopproxy.Manager.Set);
 	// nil means this platform doesn't. Errors are desktopproxy's. The
 	// helper clears it whenever it loses the service (fail open).
 	SetProxy func(pacURL string) error
+	// NewTray starts the consent badge (#581, tray.Manager); open runs when
+	// the user clicks it. nil means this helper can't show one, and the
+	// service's TypeTray is ignored.
+	NewTray func(open func()) TrayBadge
 
 	// Backoff is the wait before reconnect attempt n (n >= 1). Defaults to
 	// 1 s doubling to 30 s.
 	Backoff func(n int) time.Duration
+}
+
+// TrayBadge is the consent badge as the helper drives it.
+type TrayBadge interface {
+	// Set shows the badge with count, or removes it when count is 0.
+	Set(count int, tooltip string)
+	// Close removes the badge for good.
+	Close()
 }
 
 func defaultBackoff(n int) time.Duration {
@@ -104,6 +122,7 @@ func RunHelper(ctx context.Context, o HelperOptions) error {
 	}
 	r := &helperRuntime{o: o}
 	defer r.stopChannels()
+	defer r.closeTray()
 	if o.Readiness != nil {
 		r.refreshReadiness()
 		// The watcher ends with the helper, whether ctx ends or the service
@@ -156,6 +175,9 @@ type helperRuntime struct {
 	proxyReason string
 	// handoffs are files handed to the service, waiting for its ack.
 	handoffs map[string]*pendingHandoff
+	// tray is the consent badge, started at the first TypeTray that shows
+	// one; nil before.
+	tray TrayBadge
 
 	chCancel context.CancelFunc
 	chWG     sync.WaitGroup
@@ -226,13 +248,17 @@ func (r *helperRuntime) dispatch(ctx context.Context, m ipc.Message) {
 		if m.OpenURL != nil {
 			go r.openURL(*m.OpenURL)
 		}
-	case ipc.TypeOfferEnroll, ipc.TypeAskConsent, ipc.TypeAskOverride:
+	case ipc.TypeOfferEnroll, ipc.TypeAskConsent, ipc.TypeAskOverride, ipc.TypeShowMessage:
 		r.dispatchDialog(ctx, m)
 	case ipc.TypeSetProxy:
 		if m.SetProxy != nil {
 			// In order, on the read loop: a set and the clear after it
 			// must not swap. The tools take milliseconds.
 			r.setProxy(*m.SetProxy)
+		}
+	case ipc.TypeTray:
+		if m.Tray != nil {
+			r.setTray(*m.Tray)
 		}
 	case ipc.TypeUserFileAck:
 		if m.UserFileAck != nil {
@@ -251,6 +277,8 @@ func (r *helperRuntime) dispatchDialog(ctx context.Context, m ipc.Message) {
 		go r.askConsent(ctx, *m.AskConsent)
 	case m.Type == ipc.TypeAskOverride && m.AskOverride != nil:
 		go r.askOverride(ctx, *m.AskOverride)
+	case m.Type == ipc.TypeShowMessage && m.ShowMessage != nil:
+		go r.showMessage(ctx, *m.ShowMessage)
 	}
 }
 
@@ -527,6 +555,46 @@ func (r *helperRuntime) askConsent(ctx context.Context, a ipc.AskConsent) {
 	r.send(ipc.Message{Type: ipc.TypeConsentAnswer, ConsentAnswer: ans})
 }
 
+// maxMessageWait caps how long a modal message stays open, whatever the
+// service asks; the notify-user task allows at most 240 minutes.
+const maxMessageWait = 4 * time.Hour
+
+// messageWait is how long a ShowMessage stays open: its timeout, capped,
+// and the cap when it has none.
+func messageWait(m ipc.ShowMessage) time.Duration {
+	d := time.Duration(m.TimeoutSeconds) * time.Second
+	if d <= 0 || d > maxMessageWait {
+		return maxMessageWait
+	}
+	return d
+}
+
+// showMessage shows an admin's modal message and answers with what the user
+// did: the button and when, closed, or no answer by the timeout. The text
+// is never logged.
+func (r *helperRuntime) showMessage(ctx context.Context, m ipc.ShowMessage) {
+	ans := &ipc.MessageAnswer{ID: m.ID}
+	if r.o.ShowMessage == nil {
+		ans.Error = "this helper can't show a modal dialog on this platform"
+	} else {
+		ctx, cancel := context.WithTimeout(ctx, messageWait(m))
+		choice, err := r.o.ShowMessage(ctx, m)
+		cancel()
+		switch {
+		case errors.Is(err, dialog.ErrNoAnswer):
+			ans.Outcome = ipc.MessageTimeout
+		case err != nil:
+			log.Printf("Session helper: modal message %s failed: %v", m.ID, err)
+			ans.Error = err.Error()
+		case choice == "":
+			ans.Outcome = ipc.MessageClosed
+		default:
+			ans.Outcome, ans.Choice, ans.AnsweredAt = ipc.MessageAnswered, choice, time.Now().UTC()
+		}
+	}
+	r.send(ipc.Message{Type: ipc.TypeMessageAnswer, MessageAnswer: ans})
+}
+
 // openProfile presents a configuration profile to this helper's user, with
 // what to do with it. The profile's bytes are never logged.
 func (r *helperRuntime) openProfile(p ipc.OpenProfile) {
@@ -642,6 +710,44 @@ func (r *helperRuntime) detach() {
 	r.mu.Unlock()
 	r.releaseAll()
 	r.clearProxy()
+	// Without the service a click on the badge can't do anything; the
+	// service sends it again after the reconnect.
+	r.setTray(ipc.Tray{})
+}
+
+// setTray shows or removes the consent badge (#581).
+func (r *helperRuntime) setTray(t ipc.Tray) {
+	if r.o.NewTray == nil {
+		return
+	}
+	count := max(t.Count, 0)
+	tip := ipc.ClipTooltip(t.Tooltip)
+	r.mu.Lock()
+	if r.tray == nil {
+		if count == 0 {
+			r.mu.Unlock()
+			return
+		}
+		r.tray = r.o.NewTray(r.trayOpened)
+	}
+	tray := r.tray
+	r.mu.Unlock()
+	tray.Set(count, tip)
+}
+
+// trayOpened tells the service the user clicked the badge.
+func (r *helperRuntime) trayOpened() {
+	r.send(ipc.Message{Type: ipc.TypeTrayOpen})
+}
+
+func (r *helperRuntime) closeTray() {
+	r.mu.Lock()
+	tray := r.tray
+	r.tray = nil
+	r.mu.Unlock()
+	if tray != nil {
+		tray.Close()
+	}
 }
 
 // lingerRefused ends a refused connection without sending anything: it
