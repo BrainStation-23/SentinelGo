@@ -167,12 +167,54 @@ On each task poll (default every 5 minutes), in owner mode, the service runs
      `P0002`, `42501`) discards it, so nothing can run on it.
    - Network errors are retried on the next poll.
 6. **Ask again.** A dialog closed or left unanswered (it closes after
-   15 minutes) is asked again after 2 hours, or straight away in a new
-   console session, i.e. at the next sign-in.
+   15 minutes) is asked again after 2 hours, or straight away when the owner
+   comes back to the console: the next sign-in, unlocking the screen, or
+   switching back to their session.
+   - **Locked screen:** nobody is asked while the console's screen is locked.
+     Windows reads the session's lock state (`WTSSessionInfoEx`), macOS reads
+     `CGSSessionScreenIsLocked` from `ioreg`, and Linux reads logind's
+     `LockedHint`. Where the OS can't tell, the screen counts as unlocked.
+   - **Unlock:** while a request waits, the service looks at the console
+     every 30 seconds. A return to it fetches the requests and asks at once,
+     without waiting for the next task poll.
 
 The helper only returns a choice. The service took the hashes from its own
 check, so a helper can't change what's allowed.
 
-Not done yet: a tray badge while anything is pending, and asking again at
-unlock. The macOS pkg takes no options: run
+## The badge (Windows, macOS, Linux)
+
+While requests wait for the owner, a badge shows them how many: an icon with
+a red count in the notification area (Windows), a shield and the count in the
+menu bar (macOS), or a StatusNotifierItem in the tray (Linux desktops). Its
+tooltip names the command when one waits. Clicking it asks again at once,
+without waiting for the 2 hours; the service decides, so a click in another
+session or behind the lock screen does nothing, and clicks within 5 seconds
+fetch once.
+
+- **Where it comes from.** After each poll the service counts the requests
+  for the console user that have no local decision, and sends the count to
+  that session's helper (`tray` over the IPC). A decision lowers it at once.
+  When the console changes, the old session's badge is removed. Behind the
+  lock screen the badge stays as it was. Turning consent off removes it.
+- **Its own process.** The helper runs the badge as `sentinelgo
+  consent-tray`, only while the count is above 0. The helper writes the state
+  to its stdin, and it writes `open` to its stdout for a click. It exits
+  when the helper closes its stdin, so it never outlives the helper. A crash
+  or hang there costs only the badge; one that exits on its own is started
+  again 5 minutes later at the earliest. The helper removes the badge while
+  it has lost the service.
+- **Windows:** `Shell_NotifyIcon` from a message-only window, drawn at the
+  tray's size (per-monitor DPI aware), added again when Explorer restarts.
+  New icons start in the overflow area until the user pins them.
+- **macOS:** an `NSStatusItem` through purego, with the
+  `exclamationmark.shield.fill` symbol (macOS 11+) and no Dock icon. AppKit
+  runs on the main thread, which `main`'s init locks for this subcommand.
+- **Linux:** a StatusNotifierItem on the session bus (`godbus`), with the
+  icon as pixmaps. KDE Plasma, Xfce, Cinnamon, MATE, Budgie, LXQt, and Ubuntu's
+  GNOME (its AppIndicator extension) show it; plain GNOME doesn't. Without a
+  `StatusNotifierWatcher` the badge process exits and the owner is asked by
+  the dialog alone. It registers again when the desktop shell restarts.
+- The read-only build has no badge: it doesn't ask for consent.
+
+The macOS pkg takes no options: run
 `sudo /opt/sentinelgo/sentinelgo -consent-mode custodian` after installing it.

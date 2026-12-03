@@ -40,6 +40,7 @@ func (mi *MainIntegration) startConsent(tm *tasksvc.TaskManager) {
 		Retry:   retry,
 		Store:   consent.NewStore(consent.StorePath(cfg.Path)),
 		Asker:   consentAsker{mi: mi},
+		Locked:  consoleLocked,
 		Enabled: func() bool { return consent.Enforced(consent.LoadMode(modePath)) },
 		Download: func(ctx context.Context, path string) ([]byte, error) {
 			return downloadCommandScript(ctx, cfg, retry, path)
@@ -50,6 +51,26 @@ func (mi *MainIntegration) startConsent(tm *tasksvc.TaskManager) {
 			log.Printf("Consent: %v", sanitize.ForLog(err.Error()))
 		}
 	})
+	mi.mu.Lock()
+	mi.consentRunner = r
+	mi.mu.Unlock()
+	// Ask again right after the owner signs in or unlocks (#581).
+	if mi.runCtx != nil {
+		go r.Watch(mi.runCtx, consent.WatchInterval)
+	}
+}
+
+// consentTrayOpened is a click on the consent badge in a session, as the
+// session service identified it. It runs on the helper's read loop, so the
+// work goes to its own goroutine.
+func (mi *MainIntegration) consentTrayOpened(sessionID string) {
+	mi.mu.Lock()
+	r, ctx := mi.consentRunner, mi.runCtx
+	mi.mu.Unlock()
+	if r == nil || ctx == nil {
+		return
+	}
+	go r.Open(ctx, sessionID)
 }
 
 // downloadCommandScript reads a script from the command-scripts bucket.
@@ -89,6 +110,15 @@ func (a consentAsker) ConsoleUser() (string, string, bool) {
 		}
 	}
 	return "", "", false
+}
+
+// Badge shows the consent badge in a session (#581).
+func (a consentAsker) Badge(sessionID string, count int, tooltip string) error {
+	sup := a.sessions()
+	if sup == nil {
+		return session.ErrNoHelper
+	}
+	return sup.SetTray(sessionID, ipc.Tray{Count: count, Tooltip: tooltip})
 }
 
 func (a consentAsker) Ask(ctx context.Context, sessionID string, p consent.Prompt) (string, error) {

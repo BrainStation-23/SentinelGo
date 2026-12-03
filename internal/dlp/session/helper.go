@@ -86,10 +86,22 @@ type HelperOptions struct {
 	// nil means this platform doesn't. Errors are desktopproxy's. The
 	// helper clears it whenever it loses the service (fail open).
 	SetProxy func(pacURL string) error
+	// NewTray starts the consent badge (#581, tray.Manager); open runs when
+	// the user clicks it. nil means this helper can't show one, and the
+	// service's TypeTray is ignored.
+	NewTray func(open func()) TrayBadge
 
 	// Backoff is the wait before reconnect attempt n (n >= 1). Defaults to
 	// 1 s doubling to 30 s.
 	Backoff func(n int) time.Duration
+}
+
+// TrayBadge is the consent badge as the helper drives it.
+type TrayBadge interface {
+	// Set shows the badge with count, or removes it when count is 0.
+	Set(count int, tooltip string)
+	// Close removes the badge for good.
+	Close()
 }
 
 func defaultBackoff(n int) time.Duration {
@@ -110,6 +122,7 @@ func RunHelper(ctx context.Context, o HelperOptions) error {
 	}
 	r := &helperRuntime{o: o}
 	defer r.stopChannels()
+	defer r.closeTray()
 	if o.Readiness != nil {
 		r.refreshReadiness()
 		// The watcher ends with the helper, whether ctx ends or the service
@@ -162,6 +175,9 @@ type helperRuntime struct {
 	proxyReason string
 	// handoffs are files handed to the service, waiting for its ack.
 	handoffs map[string]*pendingHandoff
+	// tray is the consent badge, started at the first TypeTray that shows
+	// one; nil before.
+	tray TrayBadge
 
 	chCancel context.CancelFunc
 	chWG     sync.WaitGroup
@@ -239,6 +255,10 @@ func (r *helperRuntime) dispatch(ctx context.Context, m ipc.Message) {
 			// In order, on the read loop: a set and the clear after it
 			// must not swap. The tools take milliseconds.
 			r.setProxy(*m.SetProxy)
+		}
+	case ipc.TypeTray:
+		if m.Tray != nil {
+			r.setTray(*m.Tray)
 		}
 	case ipc.TypeUserFileAck:
 		if m.UserFileAck != nil {
@@ -690,6 +710,44 @@ func (r *helperRuntime) detach() {
 	r.mu.Unlock()
 	r.releaseAll()
 	r.clearProxy()
+	// Without the service a click on the badge can't do anything; the
+	// service sends it again after the reconnect.
+	r.setTray(ipc.Tray{})
+}
+
+// setTray shows or removes the consent badge (#581).
+func (r *helperRuntime) setTray(t ipc.Tray) {
+	if r.o.NewTray == nil {
+		return
+	}
+	count := max(t.Count, 0)
+	tip := ipc.ClipTooltip(t.Tooltip)
+	r.mu.Lock()
+	if r.tray == nil {
+		if count == 0 {
+			r.mu.Unlock()
+			return
+		}
+		r.tray = r.o.NewTray(r.trayOpened)
+	}
+	tray := r.tray
+	r.mu.Unlock()
+	tray.Set(count, tip)
+}
+
+// trayOpened tells the service the user clicked the badge.
+func (r *helperRuntime) trayOpened() {
+	r.send(ipc.Message{Type: ipc.TypeTrayOpen})
+}
+
+func (r *helperRuntime) closeTray() {
+	r.mu.Lock()
+	tray := r.tray
+	r.tray = nil
+	r.mu.Unlock()
+	if tray != nil {
+		tray.Close()
+	}
 }
 
 // lingerRefused ends a refused connection without sending anything: it

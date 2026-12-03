@@ -7,6 +7,9 @@ import "context"
 // ConsoleSession: the agent enrolls Macs and Windows PCs only.
 func ConsoleSession() (Session, bool) { return Session{}, false }
 
+// ConsoleLocked: this platform's console isn't read here; known is false.
+func ConsoleLocked(string) (locked, known bool) { return false, false }
+
 // RenewADE: Automated Device Enrollment is Apple's.
 var RenewADE func(ctx context.Context) error
 

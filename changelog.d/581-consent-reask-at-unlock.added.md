@@ -1,0 +1,1 @@
+- Command consent: the owner is no longer asked while the screen is locked, and is asked again as soon as they unlock, sign in again or switch back to their session, instead of waiting up to 2 hours.
