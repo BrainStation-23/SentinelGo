@@ -13,6 +13,14 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 ## [Unreleased]
 
+## [v5.1.2] - 2026-12-03
+
+### Added
+
+- Command consent: the owner is no longer asked while the screen is locked, and is asked again as soon as they unlock, sign in again or switch back to their session, instead of waiting up to 2 hours.
+- Command consent: while IT requests wait for the device's owner, a badge shows how many: an icon with a red count in the Windows notification area, a shield and count in the macOS menu bar, and a tray icon on Linux desktops that support StatusNotifierItem (KDE, Xfce, Cinnamon, MATE, Budgie, Ubuntu's GNOME). Clicking it shows the request again straight away.
+- notify-user: a modal mode (`"mode": "modal"`) shows the message in a native dialog in front of the user's session (Task Dialog on Windows, `display dialog` on macOS, zenity or kdialog on Linux) and waits for one of 1–2 buttons (`buttons`, default `["OK"]`) for up to `timeout_minutes` (default 30, at most 240). The task note lists each user's answer, e.g. `alice: acknowledged (OK) at 14:32`, `bob: no answer in 30 min`; the task succeeds once someone clicks a button. A payload without `mode` is shown as a notification, as before. Agents that can show the dialog advertise `desktop_modal_v1` (#600).
+
 ## [v5.1.1] - 2026-12-02
 
 ### Changed
@@ -800,7 +808,8 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 - First release recorded in this repository: the cross-platform agent that reports system metrics to Supabase as a heartbeat and runs as a Windows Service, systemd unit or launchd daemon.
 
-[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.1...HEAD
+[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.2...HEAD
+[v5.1.2]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.1...v5.1.2
 [v5.1.1]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.0...v5.1.1
 [v5.1.0]: https://github.com/BrainStation-23/SentinelGo/compare/v5.0.1...v5.1.0
 [v5.0.1]: https://github.com/BrainStation-23/SentinelGo/compare/v5.0.0...v5.0.1
