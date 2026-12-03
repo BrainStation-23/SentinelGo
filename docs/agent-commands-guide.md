@@ -30,13 +30,21 @@ Required headers on **every** request:
 ## 0. The lifecycle of a task
 
 ```text
-                     admin clicks "Send command"
+              admin asks for a command ("Send command",
+              a device page button, an install, ...)
                                 │
                                 ▼
                 ┌───────────────────────────────┐
-                │  rpc: assign_command (admin)  │   row inserted in
-                │  - snapshots payload + scripts│   agent_command_tasks
-                │  - status = 'queued'          │   with frozen snapshot
+                │  rpc: request_command (admin) │   a request: payload and
+                │  - renders the script in SQL  │   script frozen with their
+                │  - owner/custodian approves   │   sha256 (contract v1 §3-4)
+                └───────────────┬───────────────┘
+                                │ both sides approved
+                                ▼
+                ┌───────────────────────────────┐
+                │  task queued by the server    │   row in agent_command_tasks
+                │  - status = 'queued'          │   provenance = 'request',
+                │  - not_before = grace end     │   not_before >= 30 min later
                 └───────────────┬───────────────┘
                                 │
             agent polls ────────▼────────────────────────────────
@@ -66,11 +74,26 @@ Required headers on **every** request:
                 └───────────────────────────────┘
 ```
 
+Nobody queues a task directly (Compliance-OS #1270): `assign_command` and
+the other direct RPCs are gone, and the server refuses any task without a
+provenance. A task exists because:
+
+- **a request was approved** (`provenance = "request"`): an admin asked, the
+  device's owner or custodian approved (on the device or in the portal), and
+  the grace period passed;
+- **a policy ran** (`"policy"`);
+- **it's housekeeping** (`"housekeeping"`): the data refreshes
+  (`sync-inventory`, `sync-services`, `sync-software`), `dlp-sync-policy`,
+  `agent-update`, `rustdesk-get-id` and `notify-user`, which the console
+  queues at once through `queue_housekeeping_command`. The server's own
+  automations (policy pushes, key and password rotations, initial sync) are
+  sent as `"housekeeping"` too.
+
 ### Status meanings
 
 | Status | Set by | Meaning |
 |---|---|---|
-| `queued` | `assign_command` | Waiting for the agent's next poll. |
+| `queued` | the server | Waiting for the agent's next poll (and, for a request, its `not_before`). |
 | `assigned` | `agent_get_tasks` | Agent has fetched it; execution in progress. |
 | `success` | `agent_update_task` | Terminal. `completed_at` is set. |
 | `failed` | `agent_update_task` | Terminal. `completed_at` is set. `note` should explain why. |
