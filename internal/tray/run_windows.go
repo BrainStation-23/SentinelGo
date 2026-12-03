@@ -231,7 +231,9 @@ func (t *winTray) data() notifyIconData {
 	return d
 }
 
-func shellNotifyIcon(op uintptr, d *notifyIconData) bool {
+// shellNotifyIcon is Shell_NotifyIconW; a var so tests can stand in for
+// the taskbar.
+var shellNotifyIcon = func(op uintptr, d *notifyIconData) bool {
 	r, _, _ := procShellNotifyIconW.Call(op, uintptr(unsafe.Pointer(d))) // #nosec G103 -- a struct for the API
 	return r != 0
 }

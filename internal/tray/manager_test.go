@@ -191,3 +191,26 @@ func TestManager_HungChildDoesntBlock(t *testing.T) {
 		t.Fatal("Close didn't end a hung child")
 	}
 }
+
+// A badge that can't start is retried only after restartAfter.
+func TestManager_StartFails(t *testing.T) {
+	old := restartAfter
+	t.Cleanup(func() { restartAfter = old })
+	restartAfter = time.Hour
+	for name, command := range map[string]func() *exec.Cmd{
+		"no executable": func() *exec.Cmd { return nil },
+		"won't start":   func() *exec.Cmd { return exec.Command(t.TempDir() + "/missing") }, // #nosec G204 -- a path that doesn't exist
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			m := NewManager(nil)
+			m.command = func() *exec.Cmd { calls++; return command() }
+			m.Set(1, "x")
+			m.Set(1, "x")
+			if calls != 1 || m.child != nil || m.failedAt.IsZero() {
+				t.Errorf("calls %d, child %v, failedAt %v", calls, m.child, m.failedAt)
+			}
+			m.Close()
+		})
+	}
+}

@@ -227,9 +227,21 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # The consent badge's Linux test (#581) runs a private session bus
+      # with dbus-daemon, and skips itself without one.
+      - name: Install dbus-daemon
+        if: runner.os == 'Linux'
+        run: command -v dbus-daemon >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq dbus; }
+
       - name: Run tests
         shell: bash
         run: go test -timeout=5m -coverprofile=coverage.out -coverpkg=./... -short ./...
+
+      - name: Check the consent badge's bus test ran
+        if: runner.os == 'Linux'
+        run: |
+          go test -count=1 -v -run '^TestRunLinux$' ./internal/tray/ | grep -q -- '--- PASS: TestRunLinux ' \
+            || { echo "::error::TestRunLinux did not run (no dbus-daemon?)"; exit 1; }
 
       # File DLP's end-to-end tests need root: they mount a tmpfs that plays a
       # USB stick and watch it with fanotify, and run the sandboxed scan

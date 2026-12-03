@@ -20,6 +20,7 @@ type serverFake struct {
 	mu        sync.Mutex
 	requests  string
 	reportErr error
+	fetchErr  error
 	reports   []map[string]any
 	fetches   int
 }
@@ -30,6 +31,9 @@ func (s *serverFake) RPC(_ context.Context, fn string, params, out any, _ ...sup
 	switch fn {
 	case GetRequestsRPC:
 		s.fetches++
+		if s.fetchErr != nil {
+			return s.fetchErr
+		}
 		return json.Unmarshal([]byte(s.requests), out)
 	case ReportRPC:
 		s.reports = append(s.reports, params.(map[string]any))
@@ -477,6 +481,7 @@ type badgeAsker struct {
 	*askerFake
 	bmu    sync.Mutex
 	badges []badgeCall
+	err    error
 }
 
 type badgeCall struct {
@@ -489,7 +494,7 @@ func (b *badgeAsker) Badge(sessionID string, count int, tooltip string) error {
 	b.bmu.Lock()
 	defer b.bmu.Unlock()
 	b.badges = append(b.badges, badgeCall{sessionID, count, tooltip})
-	return nil
+	return b.err
 }
 
 func (b *badgeAsker) last() badgeCall {
@@ -614,5 +619,82 @@ func TestRunner_Open(t *testing.T) {
 	f.r.Wait()
 	if f.asker.count() != 2 {
 		t.Errorf("a click behind the lock screen asked: %d", f.asker.count())
+	}
+}
+
+func (f *runnerFixture) setFetchErr(err error) {
+	f.server.mu.Lock()
+	f.server.fetchErr = err
+	f.server.mu.Unlock()
+}
+
+func (f *runnerFixture) fetches() int {
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	return f.server.fetches
+}
+
+// A fetch that fails leaves everything as it was: no ask, the badge kept,
+// and a click or an unlock just logs it.
+func TestRunner_FetchFails(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	b := withBadge(f)
+	lock := &lockFake{}
+	f.r.Locked = lock.Locked
+	f.poll(t)
+	badges := len(b.badges)
+
+	f.setFetchErr(errors.New("network down"))
+	if err := f.r.Poll(context.Background()); err == nil {
+		t.Fatal("Poll hid a failed fetch")
+	}
+	f.now = f.now.Add(time.Minute)
+	f.r.Open(context.Background(), "1")
+	lock.set(true)
+	_, _, _, _ = f.r.observe()
+	lock.set(false)
+	f.r.watchOnce(context.Background())
+	f.r.Wait()
+	if f.asker.count() != 1 || len(b.badges) != badges {
+		t.Errorf("after failed fetches: %d asks, %d badges (was %d)", f.asker.count(), len(b.badges), badges)
+	}
+}
+
+// A badge the session can't show is logged, and asking goes on.
+func TestRunner_BadgeFails(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	b := withBadge(f)
+	b.err = errors.New("no session helper")
+	f.poll(t)
+	if f.asker.count() != 1 {
+		t.Errorf("asked %d times with a failing badge", f.asker.count())
+	}
+}
+
+// Watch's ticker drives watchOnce: a return to the console polls.
+func TestRunner_WatchTicks(t *testing.T) {
+	f := newRunnerFixture(t, "dismiss")
+	lock := &lockFake{}
+	f.r.Locked = lock.Locked
+	lock.set(true)
+	f.poll(t) // a request waits behind the lock screen
+	lock.set(false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.r.Watch(ctx, time.Millisecond); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for f.fetches() < 2 {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("Watch didn't poll after the unlock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	f.r.Wait()
+	if f.asker.count() != 1 {
+		t.Errorf("asked %d times after the unlock, want 1", f.asker.count())
 	}
 }

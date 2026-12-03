@@ -157,3 +157,10 @@ func TestShowInstructionsFallsBack(t *testing.T) {
 func TestUserActiveRuns(t *testing.T) {
 	_ = UserActive(Session{ID: "501", User: "test"})
 }
+
+// A uid with no console session isn't known to be locked or unlocked.
+func TestConsoleLocked_UnknownUser(t *testing.T) {
+	if _, known := ConsoleLocked("4000000"); known {
+		t.Error("a uid nobody uses was read as known")
+	}
+}
