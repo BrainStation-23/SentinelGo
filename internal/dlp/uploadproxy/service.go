@@ -41,6 +41,7 @@ import (
 
 	"sentinelgo/internal/dlp/addrbook"
 	"sentinelgo/internal/dlp/channel"
+	"sentinelgo/internal/dlp/events"
 	"sentinelgo/internal/dlp/filedlp"
 	"sentinelgo/internal/dlp/policy"
 	"sentinelgo/internal/dlp/scanworker"
@@ -157,6 +158,9 @@ type Service struct {
 
 	direct    *directBlock // nil where the OS has no direct block
 	auditOnly atomic.Bool
+	// eventsFor is the policy version uninspectable uploads are reported
+	// under as events, nil while the bundle doesn't ask for them (#527).
+	eventsFor atomic.Pointer[string]
 
 	// The transparent listeners the Linux backstop redirects TCP to, and
 	// their ports (zero when there are none). Set in startLocked before the
@@ -241,7 +245,49 @@ func (s *Service) Apply(_ context.Context, c *policy.Compiled) {
 	mode := in.Mode()
 	s.mode.Store(&mode)
 	s.auditOnly.Store(c.Modules.Files.IsAuditOnly())
+	if in.UninspectableEvents {
+		v := c.Version
+		s.eventsFor.Store(&v)
+	} else {
+		s.eventsFor.Store(nil)
+	}
 }
+
+// reportUninspectable records uploads the proxy couldn't inspect as an
+// event, when the bundle asks for them. too_large isn't: the files module's
+// on_unscannable already records that upload as unscannable:too_large, with
+// its file.
+func (s *Service) reportUninspectable(host, reason string, n uint64, at time.Time) {
+	v := s.eventsFor.Load()
+	if v == nil || s.opts.Sink == nil || reason == ReasonTooLarge {
+		return
+	}
+	s.opts.Sink.Emit(UninspectableEvent(*v, host, reason, n, at))
+}
+
+// UninspectableEvent is the event for n uploads to host that couldn't be
+// inspected for reason, the last at at (contract: Compliance-OS#1041). It
+// has no file, policy or findings, only the host: nothing the client sent.
+// The app isn't known: the proxy can't tell which process a connection
+// comes from.
+func UninspectableEvent(version, host, reason string, n uint64, at time.Time) events.Event {
+	return events.Event{
+		EventID:       events.NewID(),
+		OccurredAt:    at.UTC(),
+		Channel:       policy.ChannelFileUpload,
+		PolicyVersion: version,
+		Action:        events.ActionMonitored,
+		Severity:      "low",
+		Findings:      []events.Finding{},
+		RepeatCount:   int(min(n, uint64(1<<31-1))), // #nosec G115 -- bounded above
+		Destination:   &events.Destination{Type: filedlp.TypeUpload, Host: host},
+		Scan:          &events.Scan{Status: ScanStatusUninspectable + reason},
+	}
+}
+
+// ScanStatusUninspectable prefixes the reason in an uninspectable upload's
+// scan.status.
+const ScanStatusUninspectable = "uninspectable:"
 
 // Stop stops the proxy and removes the redirect. The CA stays trusted: Stop
 // is also the agent shutting down, and inspection comes back with it.
@@ -286,6 +332,8 @@ func (s *Service) startLocked() {
 		InScope:   func(host, port string) bool { return (*s.scope.Load())(host, port) },
 		Inspector: NewInspector(s.decider, spill),
 		PAC:       func() []byte { return *s.pac.Load() },
+
+		Uninspectable: s.reportUninspectable,
 	}
 	if t := s.opts.ProxyTestOptions; t != nil {
 		o.UpstreamRoots, o.AllowLocalTargets = t.UpstreamRoots, t.AllowLocalTargets
@@ -314,7 +362,7 @@ func (s *Service) startLocked() {
 		}
 	}()
 	s.startTransparentLocked()
-	go s.watchdog(ctx, ln.Addr().String())
+	go s.watchdog(ctx, ln.Addr().String(), s.pacURL, proxy)
 	log.Printf("DLP: upload inspection started on %s", ln.Addr())
 }
 
@@ -380,8 +428,10 @@ func (s *Service) untrustLocked() {
 }
 
 // watchdog keeps the redirect in place while the proxy answers and the
-// emergency switch is off, and removes it otherwise.
-func (s *Service) watchdog(ctx context.Context, addr string) {
+// emergency switch is off, and removes it otherwise. It takes no lock on s:
+// Stop holds s.mu while it waits for the watchdog to end, so a tick that
+// waited for the lock would hang Stop.
+func (s *Service) watchdog(ctx context.Context, addr, pacURL string, proxy *Proxy) {
 	defer s.wg.Done()
 	t := time.NewTicker(watchdogEvery)
 	defer t.Stop()
@@ -392,11 +442,12 @@ func (s *Service) watchdog(ctx context.Context, addr string) {
 		s.healthy.Store(healthy)
 		redirecting := healthy && !off && len(*s.pac.Load()) > 0
 		if redirecting {
-			s.applyRedirect()
+			s.applyRedirect(pacURL)
 		} else {
 			s.removeRedirect()
 		}
 		s.syncDirectBlock(ctx, redirecting)
+		proxy.FlushUninspectable()
 		select {
 		case <-ctx.Done():
 			return
@@ -441,10 +492,7 @@ func probe(ctx context.Context, addr string) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-func (s *Service) applyRedirect() {
-	s.mu.Lock()
-	url := s.pacURL
-	s.mu.Unlock()
+func (s *Service) applyRedirect(url string) {
 	// Active only when this check found (or put back) the setting in place.
 	state := RedirectActive
 	repaired, err := s.redir.Apply(url)

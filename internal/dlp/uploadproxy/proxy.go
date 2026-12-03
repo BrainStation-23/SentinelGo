@@ -45,6 +45,9 @@ type Options struct {
 	// Mark, when not 0, is set on every connection the proxy makes (Linux
 	// SO_MARK), so the nftables backstop doesn't redirect them back to it.
 	Mark uint32
+	// Uninspectable, when set, is told about uploads to intercepted hosts
+	// that couldn't be inspected, folded per host and reason (#527).
+	Uninspectable Report
 }
 
 // Stats are the proxy's counters.
@@ -99,7 +102,7 @@ func New(o Options) *Proxy {
 		opts:     o,
 		dialer:   d,
 		resolver: net.DefaultResolver,
-		uninsp:   newUninspectable(nil),
+		uninsp:   newUninspectable(nil, o.Uninspectable),
 		transport: &http.Transport{
 			Proxy:               nil, // never chain to an environment proxy: no loops
 			DialContext:         d.DialContext,
@@ -132,6 +135,10 @@ func (p *Proxy) Stats() Stats {
 func (p *Proxy) Uninspectable() (map[string]uint64, []UninspectableHost) {
 	return p.uninsp.snapshot()
 }
+
+// FlushUninspectable reports the uninspectable uploads whose folding period
+// is over (see Options.Uninspectable).
+func (p *Proxy) FlushUninspectable() { p.uninsp.flush() }
 
 // Serve accepts proxy connections on l until it is closed.
 func (p *Proxy) Serve(l net.Listener) error {

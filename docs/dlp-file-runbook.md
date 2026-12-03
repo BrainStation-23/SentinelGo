@@ -136,7 +136,9 @@ In the console, the device's DLP tab shows the status the agent last reported:
   - `websocket`: a WebSocket connection to a listed site. It is relayed, but what is sent through it isn't read.
   - `too_large`: a body over `max_file_bytes`, decided by `on_unscannable` (and recorded as `unscannable:too_large` when a policy applies).
 
-  Client-side encrypted uploads (MEGA, Proton) look like any other file and aren't counted. These reasons aren't sent as events yet: the server doesn't accept them.
+  Client-side encrypted uploads (MEGA, Proton) look like any other file and aren't counted.
+
+  When the bundle sets `uploads.inspection.uninspectable_events` (a server that accepts them, Compliance-OS#1041), `tls_untrusted` and `websocket` are also sent as `file.upload` events: `scan.status` `uninspectable:<reason>`, `destination.host`, `action` `monitored`, `severity` `low`, and no file, policy, findings or app (the proxy can't tell which process a connection comes from). The first one for a host and reason is sent at once; the ones after it are folded into one event per 5 minutes with a `repeat_count`, so an app retrying all day is one row per 5 minutes rather than one per connection. `too_large` isn't sent this way, because the file policies already record it as `unscannable:too_large`. The counts in the status cover all three either way.
 
 ## During the pilot
 
