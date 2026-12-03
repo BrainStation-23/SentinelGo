@@ -41,6 +41,8 @@ internal/
                        events, channel (clipboard), session (per-user helpers), ipc, notify,
                        filedlp (file hooks: fanotify / ReadDirectoryChangesW + ETW / FSEvents),
                        scanworker (sandboxed file parsing), uploadproxy
+  consent/             command consent (#581): pinned mode, local store, owner dialog, runner
+  tray/                the consent badge, run as `sentinelgo consent-tray` by the session helper
   logging/             logging utilities
   models/              shared data models
   constants/           shared constants

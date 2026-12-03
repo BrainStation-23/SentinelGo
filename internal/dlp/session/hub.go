@@ -31,6 +31,10 @@ type Hub struct {
 	// files takes the files helpers hand over (TypeUserFile); nil drops
 	// them. Set with SetFileReceiver.
 	files FileReceiver
+	// trayOpen runs when a user clicks the consent badge (TypeTrayOpen),
+	// with the helper's session from its OS identity; nil ignores clicks.
+	// Set with OnTrayOpen.
+	trayOpen func(sessionID string)
 
 	mu      sync.Mutex
 	running bool
@@ -96,6 +100,34 @@ func (h *Hub) SetFileReceiver(fn FileReceiver) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.files = fn
+}
+
+// OnTrayOpen sets what runs when a user clicks the consent badge (#581). It
+// runs on the helper's read loop, so it must return quickly.
+func (h *Hub) OnTrayOpen(fn func(sessionID string)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.trayOpen = fn
+}
+
+// SetTray shows t, the consent badge, in one session; a count of 0 removes
+// it (#581). It doesn't wait: the helper has nothing to answer.
+func (h *Hub) SetTray(sessionID string, t ipc.Tray) error {
+	t.Tooltip = ipc.ClipTooltip(t.Tooltip)
+	h.mu.Lock()
+	var target *helper
+	for hp := range h.helpers {
+		if hp.id.SessionID == sessionID {
+			target = hp
+			break
+		}
+	}
+	h.mu.Unlock()
+	if target == nil {
+		return ErrNoHelper
+	}
+	h.send(target, ipc.Message{Type: ipc.TypeTray, Tray: &t})
+	return nil
 }
 
 // NewHub returns a hub listening on addr once started.
@@ -810,6 +842,13 @@ func (h *Hub) handle(hp *helper, m ipc.Message) {
 	case m.Type == ipc.TypeOfferEnrollAnswer && m.OfferEnrollAnswer != nil:
 		a := m.OfferEnrollAnswer
 		h.overrideAnswer(hp, ipc.OverrideAnswer{ID: a.ID, Choice: a.Choice, Error: a.Error})
+	case m.Type == ipc.TypeTrayOpen:
+		h.mu.Lock()
+		fn := h.trayOpen
+		h.mu.Unlock()
+		if fn != nil {
+			fn(hp.id.SessionID) // never a session the helper named
+		}
 	case m.Type == ipc.TypeStatus && m.Status != nil:
 		h.mu.Lock()
 		hp.state = m.Status.State

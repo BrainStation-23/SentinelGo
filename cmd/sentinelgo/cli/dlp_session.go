@@ -23,6 +23,7 @@ import (
 	"sentinelgo/internal/dlp/prompt"
 	"sentinelgo/internal/dlp/session"
 	"sentinelgo/internal/mdmenroll"
+	"sentinelgo/internal/tray"
 )
 
 // DLPSessionCommand is the hidden subcommand the service launches in each
@@ -104,6 +105,8 @@ func helperOptions(setProxy func(string) error) session.HelperOptions {
 		o.AskConsent = func(ctx context.Context, a ipc.AskConsent) (string, error) {
 			return dialog.Show(ctx, dialog.Ask{Title: a.Title, Message: a.Message, Script: a.Script, Variables: a.Variables, Details: a.Details})
 		}
+		// The badge while requests wait (#581), in its own process.
+		o.NewTray = func(open func()) session.TrayBadge { return tray.NewManager(open) }
 	}
 	if buildflavor.NotifyUser {
 		// notify-user's modal mode (#600): an admin's message in a native

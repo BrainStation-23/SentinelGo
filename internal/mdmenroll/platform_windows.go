@@ -30,6 +30,66 @@ func ConsoleSession() (Session, bool) {
 	return Session{ID: s, User: "the user of session " + s}, true
 }
 
+var (
+	modWtsapi32                     = windows.NewLazySystemDLL("wtsapi32.dll")
+	procWTSQuerySessionInformationW = modWtsapi32.NewProc("WTSQuerySessionInformationW")
+)
+
+const (
+	wtsSessionInfoEx      = 25 // WTS_INFO_CLASS WTSSessionInfoEx
+	wtsSessionStateLock   = 0  // WTS_SESSIONSTATE_LOCK
+	wtsSessionStateUnlock = 1  // WTS_SESSIONSTATE_UNLOCK
+)
+
+// wtsInfoExHead is the start of WTSINFOEXW at level 1. The union holding
+// WTSINFOEX_LEVEL1_W has LARGE_INTEGER members, so it is 8-byte aligned and
+// starts at offset 8; SessionFlags is its third field.
+type wtsInfoExHead struct {
+	Level        uint32
+	_            uint32
+	SessionID    uint32
+	SessionState uint32
+	SessionFlags int32
+}
+
+// ConsoleLocked reports whether the screen of the session with id
+// sessionID is locked (WTSSessionInfoEx's SessionFlags). known is false
+// when Windows doesn't say. The flags are inverted only on Windows 7 and
+// Server 2008 R2, which Go no longer runs on.
+func ConsoleLocked(sessionID string) (locked, known bool) {
+	id, err := strconv.ParseUint(sessionID, 10, 32)
+	if err != nil {
+		return false, false
+	}
+	var buf *byte
+	var size uint32
+	r, _, _ := procWTSQuerySessionInformationW.Call(0, uintptr(id), wtsSessionInfoEx,
+		uintptr(unsafe.Pointer(&buf)), uintptr(unsafe.Pointer(&size))) // #nosec G103 -- out-parameters
+	if r == 0 || buf == nil {
+		return false, false
+	}
+	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(buf))) // #nosec G103 -- memory owned by wtsapi32
+	if uintptr(size) < unsafe.Sizeof(wtsInfoExHead{}) {
+		return false, false
+	}
+	h := *(*wtsInfoExHead)(unsafe.Pointer(buf)) // #nosec G103 -- WTSINFOEXW returned by the API
+	return sessionFlagsLocked(h.Level, h.SessionFlags)
+}
+
+// sessionFlagsLocked reads WTSINFOEX_LEVEL1_W's SessionFlags.
+func sessionFlagsLocked(level uint32, flags int32) (locked, known bool) {
+	if level != 1 {
+		return false, false
+	}
+	switch flags {
+	case wtsSessionStateLock:
+		return true, true
+	case wtsSessionStateUnlock:
+		return false, true
+	}
+	return false, false // WTS_SESSIONSTATE_UNKNOWN
+}
+
 // RenewADE: Automated Device Enrollment is Apple's.
 var RenewADE func(ctx context.Context) error
 

@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"sentinelgo/internal/consent/dialog"
 	"sentinelgo/internal/dlp/events"
@@ -72,6 +73,9 @@ const (
 
 	TypeShowMessage   = "show_message"   // service → helper: an admin's message as a modal dialog that waits for the user (#600)
 	TypeMessageAnswer = "message_answer" // helper → service: what the user did with it
+
+	TypeTray     = "tray"      // service → helper: the consent badge in the tray; a count of 0 removes it (#581)
+	TypeTrayOpen = "tray_open" // helper → service: the user clicked the badge
 )
 
 // Notification levels.
@@ -119,6 +123,31 @@ type Message struct {
 	ShowMessage   *ShowMessage   `json:"show_message,omitempty"`
 	// MessageAnswer answers a ShowMessage with the same ID.
 	MessageAnswer *MessageAnswer `json:"message_answer,omitempty"`
+	Tray          *Tray          `json:"tray,omitempty"`
+}
+
+// MaxTrayTooltip bounds Tray.Tooltip, in bytes.
+const MaxTrayTooltip = 120
+
+// ClipTooltip cuts s to MaxTrayTooltip bytes without splitting a character.
+func ClipTooltip(s string) string {
+	if len(s) <= MaxTrayTooltip {
+		return s
+	}
+	s = s[:MaxTrayTooltip]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// Tray is the badge in the user's notification area (menu bar on macOS)
+// while command requests wait for them (#581). Count 0 removes it. It has
+// no answer; a click comes back as TypeTrayOpen, with no fields, and the
+// service decides what that click may do.
+type Tray struct {
+	Count   int    `json:"count"`
+	Tooltip string `json:"tooltip,omitempty"`
 }
 
 // AskConsent asks the device's owner whether a command an admin requested

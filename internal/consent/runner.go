@@ -17,8 +17,16 @@ import (
 
 // ReaskAfter is how long a dismissed or unanswered request waits before the
 // owner is asked again in the same session (#581 item 3: every 2 h while the
-// owner is active). A new console session (the next sign-in) asks at once.
+// owner is active). Coming back to the console (the next sign-in or unlock)
+// asks at once.
 const ReaskAfter = 2 * time.Hour
+
+// WatchInterval is how often Watch looks at the console while requests wait.
+const WatchInterval = 30 * time.Second
+
+// openGap is the shortest time between two badge clicks that fetch the
+// requests again.
+const openGap = 5 * time.Second
 
 // askWait bounds one dialog; the helper closes it a little earlier.
 const askWait = 16 * time.Minute
@@ -43,6 +51,13 @@ type Asker interface {
 	Ask(ctx context.Context, sessionID string, p Prompt) (string, error)
 }
 
+// Badger is an Asker that also shows the owner how many requests wait for
+// them: a badge in the tray (#581). Optional.
+type Badger interface {
+	// Badge shows count with tooltip in a session; 0 removes the badge.
+	Badge(sessionID string, count int, tooltip string) error
+}
+
 // Runner fetches the requests waiting for the owner on each task poll, asks
 // the owner at the console, records the click in the Store and reports it
 // (§3, §4). It runs in the service; only the service writes the store.
@@ -56,14 +71,29 @@ type Runner struct {
 	// Enabled reports whether local consent is in force; default:
 	// Enforced(LoadMode(ModePath)) is wired by the caller.
 	Enabled func() bool
-	GOOS    string           // default runtime.GOOS
-	Now     func() time.Time // default time.Now
+	// Locked reports whether the screen of the console session is locked;
+	// known is false when the OS can't tell, which counts as unlocked. nil:
+	// never locked. Nobody is asked behind a lock screen.
+	Locked func(sessionID string) (locked, known bool)
+	GOOS   string           // default runtime.GOOS
+	Now    func() time.Time // default time.Now
 
+	pollMu   sync.Mutex // one Poll at a time: the task poll and Watch
 	mu       sync.Mutex
 	asked    map[string]asked // request ID → when and where it was last shown
 	inflight map[string]bool
-	wg       sync.WaitGroup
+	present  string    // the console session last seen signed in and unlocked; "" when away
+	arrived  time.Time // when someone last came back to the console
+	waiting  bool      // the last Poll left requests waiting
+	lastOpen time.Time // the last badge click that fetched again
+	// The badge: the session it was last sent to ("" none) and the owner's
+	// requests it counts, as the last Poll saw them.
+	badged    string
+	badgeReqs []badgeReq
+	wg        sync.WaitGroup
 }
+
+type badgeReq struct{ id, title string }
 
 type asked struct {
 	at      time.Time
@@ -91,19 +121,28 @@ func (r *Runner) Wait() { r.wg.Wait() }
 // the owner about each request not decided yet. Dialogs run in the
 // background, so Poll returns quickly.
 func (r *Runner) Poll(ctx context.Context) error {
+	r.pollMu.Lock()
+	defer r.pollMu.Unlock()
 	if r.Enabled != nil && !r.Enabled() {
+		r.setWaiting(false)
+		r.setBadge("", nil)
 		return nil
 	}
 	reqs, err := FetchRequests(ctx, r.RPC, r.Retry)
 	if err != nil {
 		return err
 	}
+	r.setWaiting(len(reqs.Requests) > 0)
 	if err := r.Store.Reconcile(reqs.IDs(), r.now()); err != nil {
 		log.Printf("Consent: %v", err)
 	}
 	r.resend(ctx)
 
-	sessionID, user, atConsole := r.Asker.ConsoleUser()
+	sessionID, user, atConsole, _ := r.observe()
+	if atConsole {
+		// Behind a lock screen the badge stays as it was.
+		r.setBadge(sessionID, ownerRequests(reqs.Requests, user))
+	}
 	for i := range reqs.Requests {
 		q := reqs.Requests[i]
 		if !atConsole || !OwnerMatches(q.Owner.OSUsers, user) {
@@ -128,9 +167,162 @@ func (r *Runner) Poll(ctx context.Context) error {
 	return nil
 }
 
+// Open is a click on the badge in sessionID (#581): the owner wants the
+// waiting requests now. Only a click in the console session, unlocked,
+// counts; it asks again at once instead of after ReaskAfter. Clicks closer
+// than openGap fetch once.
+func (r *Runner) Open(ctx context.Context, sessionID string) {
+	r.mu.Lock()
+	now := r.now()
+	if sessionID == "" || sessionID != r.present || (!r.lastOpen.IsZero() && now.Sub(r.lastOpen) < openGap) {
+		r.mu.Unlock()
+		return
+	}
+	r.lastOpen = now
+	r.arrived = now
+	r.mu.Unlock()
+	if err := r.Poll(ctx); err != nil {
+		log.Printf("Consent: %v", sanitize.ForLog(err.Error()))
+	}
+}
+
+// ownerRequests are the requests that wait for user, for the badge.
+func ownerRequests(reqs []Request, user string) []badgeReq {
+	var out []badgeReq
+	for i := range reqs {
+		if OwnerMatches(reqs[i].Owner.OSUsers, user) {
+			out = append(out, badgeReq{id: reqs[i].RequestID, title: commandName(&reqs[i])})
+		}
+	}
+	return out
+}
+
+// setBadge records which session's badge counts which requests, and sends
+// it; a session of "" removes the badge.
+func (r *Runner) setBadge(sessionID string, reqs []badgeReq) {
+	if _, ok := r.Asker.(Badger); !ok {
+		return
+	}
+	r.mu.Lock()
+	old := r.badged
+	r.badged, r.badgeReqs = sessionID, reqs
+	r.mu.Unlock()
+	if old != "" && old != sessionID {
+		_ = r.Asker.(Badger).Badge(old, 0, "") // that helper may be gone
+	}
+	r.sendBadge()
+}
+
+// sendBadge sends the badge: the counted requests without a local decision.
+func (r *Runner) sendBadge() {
+	b, ok := r.Asker.(Badger)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	sessionID, reqs := r.badged, r.badgeReqs
+	r.mu.Unlock()
+	if sessionID == "" {
+		return
+	}
+	count, title := 0, ""
+	for _, q := range reqs {
+		if _, decided, err := r.Store.Get(q.id); err == nil && decided {
+			continue
+		}
+		if count == 0 {
+			title = q.title
+		}
+		count++
+	}
+	if err := b.Badge(sessionID, count, badgeTooltip(count, title)); err != nil && count > 0 {
+		log.Printf("Consent: badge not shown: %v", err)
+	}
+}
+
+// badgeTooltip is the badge's tooltip.
+func badgeTooltip(count int, title string) string {
+	switch {
+	case count <= 0:
+		return ""
+	case count == 1 && title != "":
+		return fmt.Sprintf("SentinelGo: IT request waiting for you: %q", title)
+	case count == 1:
+		return "SentinelGo: an IT request is waiting for you"
+	}
+	return fmt.Sprintf("SentinelGo: %d IT requests are waiting for you", count)
+}
+
+// Watch asks again as soon as someone comes back to the console (signs in
+// or unlocks) while requests wait, instead of at the next task poll (#581
+// item 3). It looks every interval, and only while the last Poll left
+// requests waiting. It returns when ctx ends.
+func (r *Runner) Watch(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		r.watchOnce(ctx)
+	}
+}
+
+// watchOnce is one look at the console: a return to it runs a Poll.
+func (r *Runner) watchOnce(ctx context.Context) {
+	if !r.isWaiting() {
+		return
+	}
+	if _, _, _, back := r.observe(); !back {
+		return
+	}
+	if err := r.Poll(ctx); err != nil {
+		log.Printf("Consent: %v", sanitize.ForLog(err.Error()))
+	}
+}
+
+func (r *Runner) setWaiting(w bool) {
+	r.mu.Lock()
+	r.waiting = w
+	r.mu.Unlock()
+}
+
+func (r *Runner) isWaiting() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.waiting
+}
+
+// observe returns the console session and its user, with ok false when
+// nobody is there or the screen is locked. back is true when someone came
+// back to the console since the last look: signed in, unlocked, or switched
+// back to their session. It is also true at the first look after start.
+func (r *Runner) observe() (sessionID, user string, ok, back bool) {
+	sessionID, user, ok = r.Asker.ConsoleUser()
+	if ok && r.Locked != nil {
+		if locked, known := r.Locked(sessionID); known && locked {
+			ok = false
+		}
+	}
+	cur := ""
+	if ok {
+		cur = sessionID
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	back = cur != "" && cur != r.present
+	if back {
+		r.arrived = r.now()
+	}
+	r.present = cur
+	return sessionID, user, ok, back
+}
+
 // due reports whether the request should be shown now: it has no local
 // decision, no dialog is open, and it wasn't shown in this session within
-// ReaskAfter.
+// ReaskAfter or since someone came back to the console.
 func (r *Runner) due(requestID, sessionID string) bool {
 	if _, decided, err := r.Store.Get(requestID); err != nil || decided {
 		return false
@@ -141,7 +333,7 @@ func (r *Runner) due(requestID, sessionID string) bool {
 		return false
 	}
 	a, ok := r.asked[requestID]
-	return !ok || a.session != sessionID || r.now().Sub(a.at) >= ReaskAfter
+	return !ok || a.session != sessionID || r.now().Sub(a.at) >= ReaskAfter || a.at.Before(r.arrived)
 }
 
 func (r *Runner) start(requestID, sessionID string) {
@@ -178,7 +370,7 @@ func (r *Runner) ask(ctx context.Context, requestID, sessionID, user string, p P
 	case string(DecisionDeny):
 		d = DecisionDeny
 	default:
-		return // dismissed: asked again after ReaskAfter or at the next sign-in
+		return // dismissed: asked again after ReaskAfter, or at the next sign-in or unlock
 	}
 	e := Entry{RequestID: requestID, ScriptSHA256: h.Script, PayloadSHA256: h.Payload, Decision: d,
 		DecidedAt: r.now(), OSUser: user, GraceMinutes: grace}
@@ -187,6 +379,7 @@ func (r *Runner) ask(ctx context.Context, requestID, sessionID, user string, p P
 		return
 	}
 	log.Printf("Consent: the owner chose %s for request %s", d, sanitize.ForLog(requestID))
+	r.sendBadge()
 	r.report(ctx, e)
 }
 

@@ -13,6 +13,7 @@ import (
 
 	"sentinelgo/internal/buildflavor"
 	"sentinelgo/internal/config"
+	"sentinelgo/internal/consent"
 	"sentinelgo/internal/dlp"
 	"sentinelgo/internal/dlp/channel"
 	"sentinelgo/internal/dlp/events"
@@ -85,6 +86,9 @@ type MainIntegration struct {
 	// an applied server config; Stop waits for them.
 	serverCfgWG sync.WaitGroup
 	taskManager *tasksvc.TaskManager
+	// consentRunner asks the device's owner about command requests (#581);
+	// nil when consent isn't wired. Read under mu.
+	consentRunner *consent.Runner
 	// taskManagerCancel cancels the context the TaskManager Run goroutine runs
 	// on; taskManagerDone is closed when that goroutine returns. Stop uses them
 	// to stop and join Run before the task store is closed.
@@ -513,6 +517,8 @@ func (mi *MainIntegration) startDLP(ctx context.Context) {
 	// The helpers run whether or not DLP enforces, so notify-user can reach
 	// the signed-in user; DLP only sets their policy.
 	sup := newSessions(sink)
+	// A click on the consent badge asks the owner again (#581).
+	sup.OnTrayOpen(mi.consentTrayOpened)
 	sup.Apply(ctx, nil)
 	mi.mu.Lock()
 	mi.sessions = sup
