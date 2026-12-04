@@ -112,7 +112,9 @@ func getChassisType() string {
 func getOSInformation() shared.OSInformation {
 	osInfo := osInfoBase()
 	if content, err := shared.ReadFileContent("/etc/os-release"); err == nil {
-		osInfo.OSName, osInfo.OSServicePack = parseOSReleaseContent(content)
+		rel := parseOSReleaseContent(content)
+		osInfo.OSName, osInfo.OSServicePack = rel.PrettyName, rel.Version
+		osInfo.OSReleaseID, osInfo.OSReleaseIDLike, osInfo.OSReleaseVersionID = rel.ID, rel.IDLike, rel.VersionID
 	}
 	if out, err := shared.RunCommand("uname", "-r"); err == nil {
 		osInfo.OSVersion = strings.TrimSpace(out)
