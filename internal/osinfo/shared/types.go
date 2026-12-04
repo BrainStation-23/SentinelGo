@@ -177,6 +177,10 @@ type OSInformation struct {
 	OSTimeZone              string         `json:"os_time_zone"`
 	OSTimeZoneOffsetMinutes int            `json:"os_time_zone_offset_minutes"`
 	OSLastBootTime          OSLastBootTime `json:"os_last_boot_time"`
+	// Linux only, from /etc/os-release: ID, ID_LIKE and VERSION_ID (#608).
+	OSReleaseID        string `json:"os_release_id,omitempty"`
+	OSReleaseIDLike    string `json:"os_release_id_like,omitempty"`
+	OSReleaseVersionID string `json:"os_release_version_id,omitempty"`
 }
 
 type RAMStick struct {
