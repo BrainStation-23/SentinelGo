@@ -20,10 +20,15 @@ const rpcTimeout = 60 * time.Second
 
 // AgentUpdatePayload represents data structure for updating agent information
 type AgentUpdatePayload struct {
-	Hostname         string      `json:"hostname"`
-	ComputerName     string      `json:"computer_name"`
-	CPUInfo          interface{} `json:"cpu_info"`
-	SerialNumber     string      `json:"serial_number"`
+	Hostname     string      `json:"hostname"`
+	ComputerName string      `json:"computer_name"`
+	CPUInfo      interface{} `json:"cpu_info"`
+	SerialNumber string      `json:"serial_number"`
+	// SerialSource is where serial_number came from; "hostname" means the
+	// device reported no real serial (#610).
+	SerialSource string `json:"serial_source,omitempty"`
+	// AssetTag is the SMBIOS asset tag, "" when unset or a placeholder.
+	AssetTag         string      `json:"asset_tag"`
 	HardwareModel    string      `json:"hardware_model"`
 	LocalUsers       interface{} `json:"local_users,omitempty"`
 	BatteryCondition string      `json:"battery_condition,omitempty"`
@@ -153,6 +158,8 @@ func buildPayload(sysInfo *shared.SystemInfo) AgentUpdatePayload {
 		ComputerName:     sysInfo.Hostname,
 		CPUInfo:          sysInfo.CPUInfoDetailed,
 		SerialNumber:     sysInfo.SerialNumber,
+		SerialSource:     sysInfo.SerialSource,
+		AssetTag:         sysInfo.AssetTag,
 		HardwareModel:    sysInfo.HardwareModel,
 		BatteryCondition: sysInfo.BatteryCondition,
 		RAMS:             sysInfo.RAMs,

@@ -115,3 +115,19 @@ func TestGetDisplays_Integration(t *testing.T) {
 	}
 	t.Logf("total displays: %d", len(displays))
 }
+
+// A monitor without a serial gets the instance-name hash, flagged as
+// synthetic (#610); a real one is passed through unflagged.
+func TestMonitorSerial(t *testing.T) {
+	const inst = `DISPLAY\DELA0B1\5&1234&0&UID4353_0`
+	real := []int32{'C', 'N', '0', '1', '2', 0, 0}
+	if s, syn := monitorSerial(real, inst); s != "CN012" || syn {
+		t.Errorf("real serial: got (%q, %v), want (CN012, false)", s, syn)
+	}
+	for _, id := range [][]int32{nil, {0, 0}, {'0', 0}} {
+		s, syn := monitorSerial(id, inst)
+		if s != instanceSerial(inst) || !syn {
+			t.Errorf("serial %v: got (%q, %v), want (%q, true)", id, s, syn, instanceSerial(inst))
+		}
+	}
+}

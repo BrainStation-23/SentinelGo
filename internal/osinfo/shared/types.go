@@ -3,15 +3,22 @@ package shared
 import "time"
 
 type SystemInfo struct {
-	Timestamp        time.Time          `json:"timestamp"`
-	Hostname         string             `json:"hostname"`
-	Uptime           uint64             `json:"uptime"`
-	CPU              CPUInfo            `json:"cpu"`
-	Memory           MemoryInfo         `json:"memory"`
-	Disk             DiskInfo           `json:"disk"`
-	Network          []NetInfo          `json:"network"`
-	MACAddress       string             `json:"mac_address"`
-	SerialNumber     string             `json:"serial_number"`
+	Timestamp    time.Time  `json:"timestamp"`
+	Hostname     string     `json:"hostname"`
+	Uptime       uint64     `json:"uptime"`
+	CPU          CPUInfo    `json:"cpu"`
+	Memory       MemoryInfo `json:"memory"`
+	Disk         DiskInfo   `json:"disk"`
+	Network      []NetInfo  `json:"network"`
+	MACAddress   string     `json:"mac_address"`
+	SerialNumber string     `json:"serial_number"`
+	// SerialSource is where SerialNumber came from: bios, system_product,
+	// baseboard, dmi_product, dmi_chassis, dmi_board, dmidecode,
+	// machine_id, sp_hardware, ioreg or hostname (no serial found) (#610).
+	SerialSource string `json:"serial_source"`
+	// AssetTag is the SMBIOS asset tag, "" when unset, a placeholder or
+	// the platform has none (macOS) (#610).
+	AssetTag         string             `json:"asset_tag"`
 	HardwareModel    string             `json:"hardware_model"`
 	OSQueryVersion   string             `json:"osquery_version"`
 	BatteryCondition string             `json:"battery_condition"`
@@ -200,16 +207,21 @@ type RAMInfo struct {
 }
 
 type Display struct {
-	Description    string   `json:"description"`
-	Manufacturer   string   `json:"manufacturer"`
-	SerialNumber   string   `json:"serial"`
-	Model          string   `json:"model"`
-	Size           float64  `json:"display_size,omitempty"`
-	RefreshRate    float64  `json:"refresh_rate,omitempty"`
-	Year           int      `json:"year,omitempty"`
-	MonitorType    []string `json:"monitorType,omitempty"`
-	ConnectionType string   `json:"connectionType,omitempty"`
-	Resolution     string   `json:"resolution,omitempty"`
+	Description  string `json:"description"`
+	Manufacturer string `json:"manufacturer"`
+	SerialNumber string `json:"serial"`
+	// SerialSynthetic is true when the monitor reported no serial and
+	// SerialNumber is a stand-in derived from something else (a hash of
+	// the WMI instance name or EDID, or the laptop's serial for its
+	// internal panel), so the console mustn't match it as a serial (#610).
+	SerialSynthetic bool     `json:"serial_synthetic,omitempty"`
+	Model           string   `json:"model"`
+	Size            float64  `json:"display_size,omitempty"`
+	RefreshRate     float64  `json:"refresh_rate,omitempty"`
+	Year            int      `json:"year,omitempty"`
+	MonitorType     []string `json:"monitorType,omitempty"`
+	ConnectionType  string   `json:"connectionType,omitempty"`
+	Resolution      string   `json:"resolution,omitempty"`
 }
 
 type GPU struct {

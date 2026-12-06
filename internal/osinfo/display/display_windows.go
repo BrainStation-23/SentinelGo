@@ -95,22 +95,20 @@ func buildWindowsDisplay(
 ) shared.Display {
 	manufacturer := wmiByteArrayToString(m.ManufacturerName)
 	model := wmiByteArrayToString(m.UserFriendlyName)
-	serial := wmiByteArrayToString(m.SerialNumberID)
-	if serial == "" || serial == "0" {
-		serial = instanceSerial(m.InstanceName)
-	}
+	serial, synthetic := monitorSerial(m.SerialNumberID, m.InstanceName)
 
 	connType := videoOutputTechToString(connByInstance[m.InstanceName].VideoOutputTechnology)
 
 	d := shared.Display{
-		Description:    windowsDisplayDescription(model, connType, i),
-		Manufacturer:   manufacturer,
-		Model:          model,
-		SerialNumber:   serial,
-		Year:           int(m.YearOfManufacture),
-		RefreshRate:    refreshRate,
-		ConnectionType: connType,
-		Resolution:     activeResolution,
+		Description:     windowsDisplayDescription(model, connType, i),
+		Manufacturer:    manufacturer,
+		Model:           model,
+		SerialNumber:    serial,
+		SerialSynthetic: synthetic,
+		Year:            int(m.YearOfManufacture),
+		RefreshRate:     refreshRate,
+		ConnectionType:  connType,
+		Resolution:      activeResolution,
 	}
 	if model != "" {
 		if size := shared.ParseDisplaySizeFromName(model); size > 0 {
@@ -151,6 +149,17 @@ func wmiByteArrayToString(b []int32) string {
 		sb.WriteByte(byte(c))
 	}
 	return strings.TrimSpace(sb.String())
+}
+
+// monitorSerial returns the monitor's reported serial or, when it reports
+// none ("" or "0"), the instanceSerial stand-in with synthetic = true so the
+// console doesn't match it as a real serial (#610).
+func monitorSerial(serialID []int32, instanceName string) (serial string, synthetic bool) {
+	serial = wmiByteArrayToString(serialID)
+	if serial == "" || serial == "0" {
+		return instanceSerial(instanceName), true
+	}
+	return serial, false
 }
 
 // instanceSerial derives a stable 16-char serial from the WMI InstanceName

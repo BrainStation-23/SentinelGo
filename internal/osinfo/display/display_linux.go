@@ -296,7 +296,8 @@ func edidDecodeFieldValue(line string) (string, bool) {
 
 // applyLinuxSerialFallbacks tries, in order, xrandr connector properties, the
 // system DMI product serial (for internal panels only), and finally a hash of
-// the EDID bytes — each only if the serial number is still unset.
+// the EDID bytes — each only if the serial number is still unset. The last
+// two aren't the panel's own serial, so they set SerialSynthetic (#610).
 func applyLinuxSerialFallbacks(display *shared.Display, connectorName string, edidData []byte, hasEDID bool) {
 	if isUnknownOrEmpty(display.SerialNumber) {
 		if xrandrSerial := getSerialFromXrandrProps(connectorName); xrandrSerial != "" {
@@ -306,13 +307,16 @@ func applyLinuxSerialFallbacks(display *shared.Display, connectorName string, ed
 
 	if isUnknownOrEmpty(display.SerialNumber) && strings.Contains(connectorName, "eDP") {
 		if dmiSerial := getSerialFromDMI(); dmiSerial != "" {
+			// The laptop's serial, not the panel's.
 			display.SerialNumber = dmiSerial
+			display.SerialSynthetic = true
 		}
 	}
 
 	if isUnknownOrEmpty(display.SerialNumber) && hasEDID {
 		if edidHash := generateEDIDHash(edidData); edidHash != "" {
 			display.SerialNumber = edidHash
+			display.SerialSynthetic = true
 		}
 	}
 }
