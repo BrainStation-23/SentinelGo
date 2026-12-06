@@ -88,6 +88,21 @@ func TestSysInfoFingerprint_DifferentInputDifferentHash(t *testing.T) {
 	}
 }
 
+// A changed serial source or asset tag is a new inventory (#610).
+func TestSysInfoFingerprint_SerialSourceAndAssetTag(t *testing.T) {
+	base := shared.SystemInfo{Hostname: "h", SerialNumber: "SN", SerialSource: "bios"}
+	src := base
+	src.SerialSource = "baseboard"
+	tag := base
+	tag.AssetTag = "IT-0042"
+	if sysInfoFingerprint(&base) == sysInfoFingerprint(&src) {
+		t.Error("a serial_source change didn't change the fingerprint")
+	}
+	if sysInfoFingerprint(&base) == sysInfoFingerprint(&tag) {
+		t.Error("an asset_tag change didn't change the fingerprint")
+	}
+}
+
 // The MDM block counts, except its collection time (#349).
 func TestSysInfoFingerprint_MDM(t *testing.T) {
 	mk := func(enrolled bool, at int64) *shared.SystemInfo {

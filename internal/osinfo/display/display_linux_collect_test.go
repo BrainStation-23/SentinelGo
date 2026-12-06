@@ -312,8 +312,8 @@ func TestApplyLinuxSerialFallbacks(t *testing.T) {
 		})
 		d := shared.Display{SerialNumber: "Unknown"}
 		applyLinuxSerialFallbacks(&d, "DP-1", nil, false)
-		if d.SerialNumber != "XRSERIAL1" {
-			t.Errorf("serial = %q", d.SerialNumber)
+		if d.SerialNumber != "XRSERIAL1" || d.SerialSynthetic {
+			t.Errorf("serial = %q, synthetic = %v", d.SerialNumber, d.SerialSynthetic)
 		}
 	})
 	t.Run("internal panel uses DMI serial", func(t *testing.T) {
@@ -322,8 +322,8 @@ func TestApplyLinuxSerialFallbacks(t *testing.T) {
 		stubLinuxDisplayCommands(t, nil)
 		d := shared.Display{SerialNumber: ""}
 		applyLinuxSerialFallbacks(&d, "eDP-1", nil, false)
-		if d.SerialNumber != "LAPTOP-SN-42" {
-			t.Errorf("serial = %q", d.SerialNumber)
+		if d.SerialNumber != "LAPTOP-SN-42" || !d.SerialSynthetic {
+			t.Errorf("serial = %q, synthetic = %v, want the DMI serial flagged synthetic", d.SerialNumber, d.SerialSynthetic)
 		}
 	})
 	t.Run("external panel ignores DMI, hashes EDID", func(t *testing.T) {
@@ -334,8 +334,8 @@ func TestApplyLinuxSerialFallbacks(t *testing.T) {
 		edid[8], edid[9] = 0x10, 0xAC
 		d := shared.Display{SerialNumber: "Unknown"}
 		applyLinuxSerialFallbacks(&d, "DP-1", edid, true)
-		if d.SerialNumber != "10AC000000000000" {
-			t.Errorf("serial = %q, want EDID hash", d.SerialNumber)
+		if d.SerialNumber != "10AC000000000000" || !d.SerialSynthetic {
+			t.Errorf("serial = %q, synthetic = %v, want EDID hash flagged synthetic", d.SerialNumber, d.SerialSynthetic)
 		}
 	})
 	t.Run("nothing available", func(t *testing.T) {
@@ -343,8 +343,8 @@ func TestApplyLinuxSerialFallbacks(t *testing.T) {
 		stubLinuxDisplayCommands(t, nil)
 		d := shared.Display{SerialNumber: "Unknown"}
 		applyLinuxSerialFallbacks(&d, "eDP-1", make([]byte, 20), true)
-		if d.SerialNumber != "Unknown" {
-			t.Errorf("serial = %q, want Unknown", d.SerialNumber)
+		if d.SerialNumber != "Unknown" || d.SerialSynthetic {
+			t.Errorf("serial = %q, synthetic = %v, want Unknown", d.SerialNumber, d.SerialSynthetic)
 		}
 	})
 }

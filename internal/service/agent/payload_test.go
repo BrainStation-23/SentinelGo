@@ -61,3 +61,34 @@ func TestBuildPayload_EmptyListsAreSent(t *testing.T) {
 		}
 	}
 }
+
+// serial_source and asset_tag are sent (#610); asset_tag even when empty,
+// so the console can tell "no tag" from an older agent.
+func TestBuildPayload_SerialSourceAndAssetTag(t *testing.T) {
+	m := marshalPayload(t, &shared.SystemInfo{
+		Hostname: "h", SerialNumber: "h", SerialSource: "hostname",
+	})
+	if string(m["serial_source"]) != `"hostname"` {
+		t.Errorf("serial_source = %s, want \"hostname\"", m["serial_source"])
+	}
+	if v, ok := m["asset_tag"]; !ok || string(v) != `""` {
+		t.Errorf("asset_tag = %s (present %v), want \"\"", v, ok)
+	}
+	m = marshalPayload(t, &shared.SystemInfo{
+		Hostname: "h", SerialNumber: "5CG1", SerialSource: "bios", AssetTag: "IT-0042",
+		Displays: []shared.Display{{SerialNumber: "ABCD", SerialSynthetic: true}, {SerialNumber: "CN01"}},
+	})
+	if string(m["serial_source"]) != `"bios"` || string(m["asset_tag"]) != `"IT-0042"` {
+		t.Errorf("serial_source = %s, asset_tag = %s", m["serial_source"], m["asset_tag"])
+	}
+	var displays []map[string]any
+	if err := json.Unmarshal(m["display"], &displays); err != nil {
+		t.Fatal(err)
+	}
+	if displays[0]["serial_synthetic"] != true {
+		t.Errorf("display[0].serial_synthetic = %v, want true", displays[0]["serial_synthetic"])
+	}
+	if _, ok := displays[1]["serial_synthetic"]; ok {
+		t.Error("display[1] carries serial_synthetic, want it left out for a real serial")
+	}
+}

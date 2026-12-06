@@ -22,51 +22,37 @@ func getHardwareModel() string {
 	return hostname
 }
 
-// dmiPlaceholderNotSpecified and dmiPlaceholderDefaultString are values some
-// vendors ship in DMI serial-number fields instead of a real serial. Any
-// candidate matching one of these is treated as "not a real serial number".
-const (
-	dmiPlaceholderNotSpecified  = "Not Specified"
-	dmiPlaceholderDefaultString = "Default String"
-)
+// linuxSerialCandidates are the sources of the device serial, best first.
+// machine-id is not a hardware serial but is stable per install, so it
+// still beats the hostname; serial_source says which one it is.
+func linuxSerialCandidates() []serialCandidate {
+	file := func(path string) func() (string, error) {
+		return func() (string, error) { return shared.ReadFileContent(path) }
+	}
+	return []serialCandidate{
+		{SerialSourceDMIProduct, file("/sys/class/dmi/id/product_serial")},
+		{SerialSourceDMIChassis, file("/sys/class/dmi/id/chassis_serial")},
+		{SerialSourceDMIBoard, file("/sys/class/dmi/id/board_serial")},
+		{SerialSourceDmidecode, func() (string, error) {
+			return shared.RunCommand("dmidecode", "-s", "system-serial-number")
+		}},
+		{SerialSourceMachineID, file("/etc/machine-id")},
+		{SerialSourceMachineID, file("/var/lib/dbus/machine-id")},
+	}
+}
 
-func getSerialNumber() string {
-	type candidate struct {
-		path    string
-		invalid []string
+func getSerialInfo() (serial, source string) {
+	return pickSerial(linuxSerialCandidates())
+}
+
+// getAssetTag reads the SMBIOS chassis asset tag, "" when unset or a
+// placeholder.
+func getAssetTag() string {
+	v, err := shared.ReadFileContent("/sys/class/dmi/id/chassis_asset_tag")
+	if err != nil {
+		return ""
 	}
-	candidates := []candidate{
-		{"/sys/class/dmi/id/product_serial", []string{dmiPlaceholderNotSpecified, dmiPlaceholderDefaultString, "0123456789"}},
-		{"/sys/class/dmi/id/chassis_serial", []string{dmiPlaceholderNotSpecified, dmiPlaceholderDefaultString}},
-		{"/sys/class/dmi/id/board_serial", []string{dmiPlaceholderNotSpecified, dmiPlaceholderDefaultString}},
-		{"/etc/machine-id", nil},
-		{"/var/lib/dbus/machine-id", nil},
-	}
-	for _, c := range candidates {
-		serial, err := shared.ReadFileContent(c.path)
-		if err != nil || serial == "" {
-			continue
-		}
-		serial = strings.TrimSpace(serial)
-		invalid := false
-		for _, bad := range c.invalid {
-			if serial == bad {
-				invalid = true
-				break
-			}
-		}
-		if !invalid && serial != "" {
-			return serial
-		}
-	}
-	if output, err := shared.RunCommand("dmidecode", "-s", "system-serial-number"); err == nil {
-		serial := strings.TrimSpace(output)
-		if serial != "" && serial != dmiPlaceholderNotSpecified && serial != dmiPlaceholderDefaultString {
-			return serial
-		}
-	}
-	hostname, _ := os.Hostname()
-	return hostname
+	return cleanIdentifier(v)
 }
 
 func getBatteryCondition() string {

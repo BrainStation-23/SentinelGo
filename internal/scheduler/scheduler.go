@@ -69,6 +69,8 @@ func sysInfoFingerprint(s *shared.SystemInfo) string {
 	fp := struct {
 		Hostname        string
 		SerialNumber    string
+		SerialSource    string
+		AssetTag        string
 		HardwareModel   string
 		MACAddress      string
 		FQDN            string
@@ -95,6 +97,8 @@ func sysInfoFingerprint(s *shared.SystemInfo) string {
 	}{
 		Hostname:        s.Hostname,
 		SerialNumber:    s.SerialNumber,
+		SerialSource:    s.SerialSource,
+		AssetTag:        s.AssetTag,
 		HardwareModel:   s.HardwareModel,
 		MACAddress:      s.MACAddress,
 		FQDN:            s.FQDN,

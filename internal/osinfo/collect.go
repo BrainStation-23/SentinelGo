@@ -94,6 +94,7 @@ func Collect() *shared.SystemInfo {
 
 	firmwareType, firmwareVendor, firmwareVersion := systempkg.GetFirmwareInfo()
 	osInformation := systempkg.GetOSInformation()
+	serial, serialSource := systempkg.GetSerialInfo()
 
 	return &shared.SystemInfo{
 		Timestamp:        time.Now().UTC(),
@@ -104,7 +105,9 @@ func Collect() *shared.SystemInfo {
 		Disk:             diskStats,
 		Network:          netStats,
 		MACAddress:       networkpkg.GetPrimaryMACAddress(netInterfaces),
-		SerialNumber:     systempkg.GetSerialNumber(),
+		SerialNumber:     serial,
+		SerialSource:     serialSource,
+		AssetTag:         systempkg.GetAssetTag(),
 		HardwareModel:    systempkg.GetHardwareModel(),
 		OSQueryVersion:   systempkg.GetOSQueryVersion(),
 		BatteryCondition: systempkg.GetBatteryCondition(),
