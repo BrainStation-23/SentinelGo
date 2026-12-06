@@ -6,6 +6,7 @@
 package battery
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -102,9 +103,10 @@ func windowsChemistry(v int64) string {
 	if v <= 0 || v > math.MaxUint32 {
 		return ""
 	}
+	var raw [4]byte
+	binary.LittleEndian.PutUint32(raw[:], uint32(v))
 	var sb strings.Builder
-	for i := 0; i < 4; i++ {
-		c := byte(v >> (8 * i))
+	for _, c := range raw {
 		if c == 0 {
 			break
 		}
