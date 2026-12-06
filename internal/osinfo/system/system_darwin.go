@@ -288,3 +288,6 @@ func getTPMVersion() string {
 	}
 	return ""
 }
+
+// getBoard: Macs expose no separate logic-board identity.
+func getBoard() *shared.Board { return nil }

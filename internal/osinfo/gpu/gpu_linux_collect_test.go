@@ -459,3 +459,28 @@ func TestLspciHelpers(t *testing.T) {
 		t.Errorf("parseLspciLine(\"\") name = %q", g.Name)
 	}
 }
+
+// An NVIDIA card gets its serial from one nvidia-smi call, matched by bus
+// id, and every GPU its PCI subsystem from sysfs (#611).
+func TestGetGPUs_NvidiaSerialAndSubsystem(t *testing.T) {
+	root := stubLinuxGPUSysfs(t)
+	dev := filepath.Join(root, "bus", "pci", "devices", "0000:01:00.0")
+	writeLinuxGPUFile(t, filepath.Join(dev, "subsystem_vendor"), "0x1043\n")
+	writeLinuxGPUFile(t, filepath.Join(dev, "subsystem_device"), "0x87c1\n")
+	stubLinuxGPUCommands(t, map[string]string{
+		"lspci -nn": "01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GA102 [GeForce RTX 3080] [10de:2206] (rev a1)\n" +
+			"02:00.0 3D controller [0302]: NVIDIA Corporation GA100 [A100] [10de:20b0] (rev a1)\n",
+		"nvidia-smi --query-gpu=pci.bus_id,pci.device_id,pci.sub_device_id,serial --format=csv,noheader": "00000000:01:00.0, 0x220610DE, 0x87C11043, 0\n" +
+			"00000000:02:00.0, 0x20B010DE, 0x134F10DE, 1564720004631\n",
+	})
+	gpus := getGPUs()
+	if len(gpus) != 2 {
+		t.Fatalf("got %d GPUs, want 2: %+v", len(gpus), gpus)
+	}
+	if gpus[0].Serial != "" || gpus[0].SubsystemID != "87C11043" {
+		t.Errorf("consumer card: serial %q, subsystem %q; want \"\" and 87C11043", gpus[0].Serial, gpus[0].SubsystemID)
+	}
+	if gpus[1].Serial != "1564720004631" || gpus[1].SubsystemID != "" {
+		t.Errorf("A100: serial %q, subsystem %q; want 1564720004631 and \"\"", gpus[1].Serial, gpus[1].SubsystemID)
+	}
+}

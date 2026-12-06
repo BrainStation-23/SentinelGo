@@ -33,6 +33,23 @@ func parseVendorProductFromHardwareID(hwid string) (vendorID, productID string) 
 	return vendorID, productID
 }
 
+// usbSerialFromInstanceID returns the device serial in a USB PnP instance
+// ID, USB\VID_xxxx&PID_xxxx\<serial> (#611). A last segment with "&" is
+// an id Windows made up from the port for a device without a serial
+// (5&2A5E3F1&0&2), so it gives "". Only USB\ ids carry the device's own
+// serial; HID\, BTHENUM\ and the like are always generated.
+func usbSerialFromInstanceID(id string) string {
+	parts := strings.Split(id, `\`)
+	if len(parts) != 3 || !strings.EqualFold(parts[0], "USB") || !strings.Contains(strings.ToUpper(parts[1]), "VID_") {
+		return ""
+	}
+	serial := strings.TrimSpace(parts[2])
+	if serial == "" || strings.Contains(serial, "&") {
+		return ""
+	}
+	return serial
+}
+
 // parsePnpDevices converts raw PnP JSON items into PeripheralDevice entries,
 // filtering out USB infrastructure that is always present regardless of whether
 // an external device is plugged in (root hubs, host controllers, composite
@@ -52,6 +69,9 @@ func parsePnpDevices(items []map[string]any) []shared.PeripheralDevice {
 		}
 		if v, ok := item["HardwareID"].(string); ok && v != "" {
 			p.VendorID, p.ProductID = parseVendorProductFromHardwareID(v)
+		}
+		if v, ok := item["InstanceId"].(string); ok {
+			p.SerialNumber = usbSerialFromInstanceID(v)
 		}
 		p.ConnectionType = "USB"
 		p.Status = "Connected"
@@ -79,7 +99,7 @@ func parsePnpDevices(items []map[string]any) []shared.PeripheralDevice {
 const pnpDeviceQuery = `Get-PnpDevice | Where-Object {$_.Class -in @('Keyboard','Mouse','USB','HIDClass','Media','Bluetooth') -and $_.Status -eq 'OK'} | ` +
 	`Select-Object @{N='Type';E={if($_.Class -eq 'Mouse'){'Mouse or other pointing device'} elseif($_.Class -eq 'Keyboard'){'Keyboard'} elseif($_.Class -eq 'HIDClass'){'HID Device'} elseif($_.Class -eq 'Media'){'Audio Device'} elseif($_.Class -eq 'Bluetooth'){'Bluetooth Device'} else {'USB Device'}}}, ` +
 	`@{N='Description';E={$_.FriendlyName}}, Manufacturer, ` +
-	`@{N='HardwareID';E={if($_.HardwareID){$_.HardwareID[0]}else{''}}} | ConvertTo-Json -Depth 2`
+	`@{N='HardwareID';E={if($_.HardwareID){$_.HardwareID[0]}else{''}}}, InstanceId | ConvertTo-Json -Depth 2`
 
 // soundDeviceQuery lists built-in sound devices via WMI.
 const soundDeviceQuery = `Get-WmiObject Win32_SoundDevice | Select-Object Name, Manufacturer | ConvertTo-Json -Depth 2`

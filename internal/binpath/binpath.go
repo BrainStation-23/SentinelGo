@@ -27,6 +27,14 @@ func windowsSystemRoot() string {
 	return `C:\Windows`
 }
 
+// programFiles returns %ProgramFiles%, normally C:\Program Files.
+func programFiles() string {
+	if pf := os.Getenv("ProgramFiles"); pf != "" {
+		return pf
+	}
+	return `C:\Program Files`
+}
+
 // knownPaths maps a binary name to its candidate absolute paths, most
 // common first. Built once at package init since the Windows entries depend
 // on an environment variable.
@@ -142,6 +150,14 @@ var knownPaths = func() map[string][]string {
 		// MDM client: starts an OMA-DM session for an enrollment (#357).
 		"deviceenroller": {filepath.Join(sys32, "deviceenroller.exe")},
 		"schtasks":       {filepath.Join(sys32, "schtasks.exe")},
+
+		// NVIDIA's driver tool: System32 for current (DCH) drivers, NVSMI for
+		// older ones; /usr/bin from the Linux driver packages.
+		"nvidia-smi": {
+			"/usr/bin/nvidia-smi", "/bin/nvidia-smi",
+			filepath.Join(sys32, "nvidia-smi.exe"),
+			filepath.Join(programFiles(), "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"),
+		},
 
 		// shutdown exists on all three OSes, at different paths.
 		"shutdown": {"/sbin/shutdown", "/usr/sbin/shutdown", filepath.Join(sys32, "shutdown.exe")},

@@ -468,6 +468,7 @@ func buildLinuxGPU(line string) (shared.GPU, bool) {
 	}
 
 	enrichLinuxGPUByVendor(&g, busID)
+	g.SubsystemID = linuxSubsystemID(busID)
 
 	// Architecture is determined after VRAM collection:
 	// - NVIDIA has no integrated desktop/server GPU variants.
@@ -479,6 +480,7 @@ func buildLinuxGPU(line string) (shared.GPU, bool) {
 
 func getGPUs() []shared.GPU {
 	var gpus []shared.GPU
+	var busIDs []string
 
 	lspciOutput, err := gpuRunCommand("lspci", "-nn")
 	if err != nil {
@@ -492,7 +494,51 @@ func getGPUs() []shared.GPU {
 		}
 		if g, ok := buildLinuxGPU(line); ok {
 			gpus = append(gpus, g)
+			busIDs = append(busIDs, strings.Fields(line)[0])
 		}
 	}
+	applyLinuxNvidiaSerials(gpus, busIDs)
 	return gpus
+}
+
+// linuxSubsystemID reads the PCI subsystem of the device at busID from
+// sysfs as SSSSVVVV hex, the format of a Windows PNPDeviceID's SUBSYS_
+// (#611); "" when sysfs doesn't have it.
+func linuxSubsystemID(busID string) string {
+	dir := fmt.Sprintf("%s/bus/pci/devices/0000:%s/", gpuSysfsRoot, busID)
+	vendor, err1 := shared.ReadFileContent(dir + "subsystem_vendor")
+	device, err2 := shared.ReadFileContent(dir + "subsystem_device")
+	if err1 != nil || err2 != nil {
+		return ""
+	}
+	vendor, device = hexID(vendor), hexID(device)
+	if len(vendor) != 4 || len(device) != 4 {
+		return ""
+	}
+	return device + vendor
+}
+
+// applyLinuxNvidiaSerials fills NVIDIA GPUs' serials from one nvidia-smi
+// call, matched by PCI bus id (busIDs[i] is gpus[i]'s).
+func applyLinuxNvidiaSerials(gpus []shared.GPU, busIDs []string) {
+	hasNvidia := false
+	for _, g := range gpus {
+		hasNvidia = hasNvidia || g.Manufacturer == "NVIDIA"
+	}
+	if !hasNvidia {
+		return
+	}
+	out, err := gpuRunCommand("nvidia-smi", nvidiaSerialQuery...)
+	if err != nil {
+		return
+	}
+	byBus := map[string]string{}
+	for _, r := range parseNvidiaSerials(out) {
+		byBus[r.BusID] = r.Serial
+	}
+	for i := range gpus {
+		if gpus[i].Manufacturer == "NVIDIA" {
+			gpus[i].Serial = byBus[normalizeBusID(busIDs[i])]
+		}
+	}
 }

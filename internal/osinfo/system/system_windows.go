@@ -178,3 +178,12 @@ func getTPMVersion() string {
 	}
 	return ""
 }
+
+func getBoard() *shared.Board {
+	out, err := shared.RunPowerShell(
+		"Get-CimInstance -ClassName Win32_BaseBoard | Select-Object Manufacturer,Product,SerialNumber | ConvertTo-Json -Compress")
+	if err != nil {
+		return nil
+	}
+	return parseWindowsBoardJSON(out)
+}
