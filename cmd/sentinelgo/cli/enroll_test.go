@@ -12,14 +12,12 @@ import (
 	"sentinelgo/internal/enrollment"
 )
 
-// enrollConfig runs the command against cfg, as a platform with token
-// enrollment.
+// enrollConfig runs the command against cfg.
 func enrollConfig(t *testing.T, cfg *config.Config) {
 	t.Helper()
-	prev, prevSupported := loadDefaultConfig, enrollSupported
+	prev := loadDefaultConfig
 	loadDefaultConfig = func() (*config.Config, error) { return cfg, nil }
-	enrollSupported = func() bool { return true }
-	t.Cleanup(func() { loadDefaultConfig, enrollSupported = prev, prevSupported })
+	t.Cleanup(func() { loadDefaultConfig = prev })
 }
 
 // The token from stdin lands in enrollment.json, where first-boot
@@ -54,6 +52,43 @@ func TestRunEnroll_WritesTokenFile(t *testing.T) {
 	}
 }
 
+// A Linux package passes the token with the console's address instead of
+// the API URL and key (#627). It is saved as an admin's token, which a
+// typed code or an installer's tag never replaces.
+func TestRunEnroll_TokenWithConsole(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{Path: filepath.Join(dir, "config.json")}
+	enrollConfig(t, cfg)
+
+	var out, errOut bytes.Buffer
+	code := RunEnroll([]string{"-token", "-", "-console", "https://console.example.com/"}, strings.NewReader("tok-9\n"), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	src, err := enrollment.Find(cfg)
+	if err != nil || src.Token != "tok-9" || src.ConsoleURL != "https://console.example.com" || src.ServerURL != "" || src.Via != enrollment.ViaProperties {
+		t.Errorf("Find = %+v %v", src, err)
+	}
+	if code := RunEnroll([]string{"-code", "https://other.example.com#c"}, nil, &out, &errOut); code != 0 || !strings.Contains(out.String(), "already saved") {
+		t.Errorf("a typed code over the package's token: exit %d %q", code, out.String())
+	}
+
+	for name, args := range map[string][]string{
+		"console and server":    {"-token", "t", "-console", "https://console.example.com", "-server-url", "https://api.example.com", "-anon-key", "a"},
+		"console and half":      {"-token", "t", "-console", "https://console.example.com", "-anon-key", "a"},
+		"server without key":    {"-token", "t", "-server-url", "https://api.example.com"},
+		"installer and console": {"-from-installer", "x.pkg", "-console", "https://console.example.com"},
+	} {
+		if code := RunEnroll(args, nil, &out, &errOut); code != 2 {
+			t.Errorf("%s: exit %d, want 2", name, code)
+		}
+	}
+	errOut.Reset()
+	if code := RunEnroll([]string{"-token", "t", "-console", "http://console.example.com"}, nil, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "https") {
+		t.Errorf("http console: exit %d %q", code, errOut.String())
+	}
+}
+
 func TestRunEnroll_Refusals(t *testing.T) {
 	dir := t.TempDir()
 	enrollConfig(t, &config.Config{Path: filepath.Join(dir, "config.json")})
@@ -73,31 +108,6 @@ func TestRunEnroll_Refusals(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, enrollment.FileName)); err == nil {
 		t.Error("a token file was written for a configured agent")
-	}
-}
-
-// Linux has no token enrollment (#563): the command refuses the token and
-// saves nothing, instead of promising an enrollment that never happens.
-func TestRunEnroll_UnsupportedPlatform(t *testing.T) {
-	dir := t.TempDir()
-	enrollConfig(t, &config.Config{Path: filepath.Join(dir, "config.json")})
-	enrollSupported = func() bool { return false }
-
-	var out, errOut bytes.Buffer
-	code := RunEnroll([]string{"-token", "t", "-server-url", "https://api.example.com", "-anon-key", "a"}, nil, &out, &errOut)
-	if code != 1 || !strings.Contains(errOut.String(), "config.json") {
-		t.Errorf("exit %d stderr %q, want 1 and the per-device config.json hint", code, errOut.String())
-	}
-	if _, err := os.Stat(filepath.Join(dir, enrollment.FileName)); err == nil {
-		t.Error("a token file was written on a platform without token enrollment")
-	}
-
-	// An already configured agent still answers as before.
-	enrollConfig(t, &config.Config{Path: filepath.Join(dir, "config.json"), SupabaseURL: "https://api.example.com"})
-	enrollSupported = func() bool { return false }
-	out.Reset()
-	if code := RunEnroll([]string{"-token", "t", "-server-url", "https://api.example.com", "-anon-key", "a"}, nil, &out, &errOut); code != 0 || !strings.Contains(out.String(), "already configured") {
-		t.Errorf("configured agent: exit %d %q", code, out.String())
 	}
 }
 

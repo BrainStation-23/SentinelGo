@@ -222,7 +222,34 @@ If you see "sentinelgo was blocked because it is not from an identified develope
 - Linux (systemd-based distro: Ubuntu 18.04+, Debian 10+, CentOS 8+, RHEL 8+, etc.)
 - `sudo` or root access
 
-### Option 1: Using Installation Script (Recommended)
+### Option 1: Package with an enrollment token (Recommended)
+One `.deb` or `.rpm` serves every device: no per-device `config.json`. Each device enrolls on first start with a token from the console and gets its own identity. Download the package for your CPU from GitHub Releases, check it against `SHA256SUMS`, and install it with the token in the environment:
+
+```bash
+# Debian / Ubuntu
+sudo SENTINELGO_ENROLLMENT_TOKEN=<token> SENTINELGO_CONSOLE_URL=https://<console> \
+  apt install ./sentinelgo-linux-amd64.deb
+
+# RHEL / Fedora / Rocky / Alma
+sudo SENTINELGO_ENROLLMENT_TOKEN=<token> SENTINELGO_CONSOLE_URL=https://<console> \
+  dnf install ./sentinelgo-linux-amd64.rpm
+```
+
+- Packages: `sentinelgo-linux-{amd64,arm64}.{deb,rpm}`, and `sentinelgo-readonly-linux-…` for the read-only build. Installing one build replaces the other (on RPM systems use `dnf swap`).
+- The package installs `/opt/sentinelgo/sentinelgo`, saves the token next to the config (readable by root only), and installs and starts the `sentinelgo` systemd service. The agent asks the console for its API address (`https://<console>/.well-known/sentinelgo-enroll`) and exchanges the token for its own credentials. Instead of the console, `SENTINELGO_SERVER_URL` and `SENTINELGO_ANON_KEY` name the API directly.
+- **Ansible, cloud-init, Landscape and other configuration management:** install the package without a token and write `/etc/sentinelgo/enrollment.json`, owned by root with mode `0600`, before or after the package:
+
+  ```json
+  {"enrollment_token": "<token>", "console_url": "https://<console>"}
+  ```
+
+  (or `server_url` and `anon_key` instead of `console_url`). The agent waits for the file and enrolls on its next attempt, within about 16 minutes. It ignores a file that anyone but root can read or write. It never changes or deletes the file; remove it once the device has enrolled. A token from the installer's environment wins over the file. Every device that gets the same file uses the same token, so use one the console accepts on that many devices.
+- Each device enrolls with its DMI serial, SMBIOS UUID and an ID derived from `/etc/machine-id`, so that the backend can tell devices apart. The machine ID itself is never sent: the agent sends `systemd-id128 machine-id --app-specific=7839686e92a6406694c7f67423bc2530`. Before cloning a VM image, empty `/etc/machine-id` (`truncate -s0 /etc/machine-id`), so each clone gets its own ID.
+- In a container or chroot without systemd, the package installs only the binary; start the agent later with `sudo /opt/sentinelgo/sentinelgo -install`.
+- Upgrade by installing a newer package; the agent keeps its identity. The agent also updates itself, so `dpkg -V` / `rpm -V` can report the binary as changed. `apt remove` / `dnf remove` removes the service and keeps `/opt/sentinelgo/.sentinelgo` (the agent's identity) for a reinstall; `apt purge` deletes it too. On RPM systems, delete that directory by hand.
+- Token enrollment of Linux devices needs a backend that accepts them (Compliance-OS#1391). An older backend refuses the token; the agent logs the refusal once and waits. Restart the service once the backend is updated.
+
+### Option 2: Using Installation Script
 ```bash
 # Download Linux binary from GitHub Releases
 # https://github.com/BrainStation-23/SentinelGo/releases/latest
@@ -231,7 +258,7 @@ If you see "sentinelgo was blocked because it is not from an identified develope
 sudo ./install.sh install
 ```
 
-### Option 2: Manual Installation
+### Option 3: Manual Installation
 
 #### 1. Download the Binary
 Download the latest Linux binary from GitHub Releases:
@@ -449,8 +476,8 @@ A copy suffix that a browser adds to the file name, such as ` (1)`, is fine. Any
 
 At install time, `sentinelgo enroll -from-installer <package>` reads the code and the console from the tag, then from the file name, and saves them next to the config. On first start the agent asks that console for its API address and key (`https://<console>/.well-known/sentinelgo-enroll`), then exchanges the code for its credentials. The console and the API must both be `https`. If the console can't be reached yet, the agent keeps retrying.
 
-- **Precedence.** MSI properties come first, then macOS managed preferences or the Windows policy key, then a code typed into the MSI, then the tag, then the file name. An MSI installed with `ENROLLMENT_TOKEN` never reads its tag.
-- **Server identity.** The tag and the file name aren't covered by the signature, so they don't vouch for the server. No source changes the server of an agent that already has a config: MSI properties, managed preferences and the policy key are read only until the agent first enrolls, and a tag or file name never is afterwards. After enrolling, `config.json` records where the token came from (`enrolled_via`: `properties`, `managed_prefs`, `policy`, `code_entry`, `tag` or `file_name`) and the console (`console_url`). The agent also writes the server and console to the system log (on Windows, the Application event log, source `SentinelGo`), and every command approval prompt names the console that asks.
+- **Precedence.** MSI properties (or a Linux package's environment) come first, then macOS managed preferences, the Windows policy key or the Linux `/etc/sentinelgo/enrollment.json`, then a code typed into the MSI, then the tag, then the file name. An MSI installed with `ENROLLMENT_TOKEN` never reads its tag.
+- **Server identity.** The tag and the file name aren't covered by the signature, so they don't vouch for the server. No source changes the server of an agent that already has a config: MSI properties, managed preferences, the policy key and the Linux admin file are read only until the agent first enrolls, and a tag or file name never is afterwards. After enrolling, `config.json` records where the token came from (`enrolled_via`: `properties`, `managed_prefs`, `policy`, `admin_file`, `code_entry`, `tag` or `file_name`) and the console (`console_url`). The agent also writes the server and console to the system log (on Windows, the Application event log, source `SentinelGo`), and every command approval prompt names the console that asks.
 - **Known risk, accepted for now.** Because the file name, the tag and a typed code aren't covered by the signature, anyone can rename our genuine signed installer (or tell someone which code to type) to enroll a device with a console they run, which can then run commands on it with administrator rights. A double-clicked MSI shows the console in the file name and asks before installing, and approval prompts name the console, but nothing stops a person who confirms. Only install a package your organization gave you, for a console you recognize. Signed tags and a restricted trust level for self-service enrollments are planned to close this (#625).
 
 ---

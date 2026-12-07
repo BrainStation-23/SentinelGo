@@ -517,6 +517,101 @@ jobs:
           sudo launchctl bootout system/com.sentinelgo.agent 2>/dev/null || true
           sudo rm -rf /opt/sentinelgo /Library/LaunchDaemons/com.sentinelgo.agent.plist
 
+  # ── the generic Linux packages (#627) ────────────────────────────────────────
+  # release.yml builds them only on a tag: build them here too, check their
+  # contents, and install the .deb on the runner (which runs systemd) so the
+  # maintainer scripts and `sentinelgo -install` run: a token from the
+  # environment, an upgrade, a switch of builds, removal and purge.
+  linux-pkg:
+    name: Build Linux packages
+    runs-on: ubuntu-latest
+    needs: [changes, test]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      needs.changes.outputs.go == 'true' && needs.test.result == 'success'
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build the packages
+        run: |
+          set -euo pipefail
+          make linux readonly VERSION=v0.0.1
+          mkdir -p dist
+          cp build/linux/sentinelgo-linux-* build/linux/sentinelgo-readonly-linux-* dist/
+          bash scripts/linux-packages.sh v0.0.1 dist
+          # The wrong build's binary for a package name is refused.
+          mkdir -p "$RUNNER_TEMP/wrong"
+          cp dist/sentinelgo-linux-amd64 "$RUNNER_TEMP/wrong/sentinelgo-linux-arm64"
+          cp dist/sentinelgo-linux-amd64 "$RUNNER_TEMP/wrong/"
+          if bash scripts/linux-packages.sh v0.0.1 "$RUNNER_TEMP/wrong"; then
+            echo "an arm64 package was built from an amd64 binary"; exit 1
+          fi
+
+      - name: Check the package contents
+        run: |
+          set -euo pipefail
+          for f in sentinelgo sentinelgo-readonly; do
+            for a in amd64 arm64; do
+              deb="dist/$f-linux-$a.deb"
+              [[ "$(dpkg-deb -f "$deb" Package)" == "$f" ]]
+              [[ "$(dpkg-deb -f "$deb" Version)" == "0.0.1" ]]
+              [[ "$(dpkg-deb -f "$deb" Architecture)" == "$a" ]]
+              files="$(dpkg-deb -c "$deb")"
+              grep -q ' ./opt/sentinelgo/sentinelgo$' <<<"$files"
+              grep -q '^drwx------ root/root .* ./etc/sentinelgo/$' <<<"$files"
+              test -s "dist/$f-linux-$a.rpm"
+            done
+          done
+
+      - name: Install it with a token and check the service
+        run: |
+          set -euo pipefail
+          sudo SENTINELGO_ENROLLMENT_TOKEN=ci-token SENTINELGO_CONSOLE_URL=https://console.example.com \
+            apt-get install -y ./dist/sentinelgo-linux-amd64.deb
+          systemctl is-enabled sentinelgo
+          systemctl is-active sentinelgo
+          # The token was saved for the agent, readable by root only; the
+          # agent keeps retrying (console.example.com has no discovery
+          # document) instead of exiting.
+          tok=/opt/sentinelgo/.sentinelgo/enrollment.json
+          [[ "$(sudo stat -c %a "$tok")" == 600 ]]
+          sudo grep -q '"console_url":"https://console.example.com"' "$tok"
+          sudo grep -q '"enrolled_via":"properties"' "$tok"
+          sleep 5
+          systemctl is-active sentinelgo
+          # A reinstall (an upgrade) restarts it.
+          sudo apt-get install -y --reinstall ./dist/sentinelgo-linux-amd64.deb
+          systemctl is-active sentinelgo
+
+      # The packages conflict: installing one build replaces the other.
+      - name: Switch builds with the packages
+        run: |
+          set -euo pipefail
+          for f in readonly full; do
+            p=./dist/sentinelgo-linux-amd64.deb
+            [[ "$f" == full ]] || p=./dist/sentinelgo-$f-linux-amd64.deb
+            sudo apt-get install -y "$p"
+            ver="$(/opt/sentinelgo/sentinelgo -version 2>&1)"
+            grep -qx "Build flavor: $f" <<<"$ver" || { echo "$ver"; echo "not the $f build"; exit 1; }
+            systemctl is-active sentinelgo
+          done
+
+      - name: Remove and purge it
+        run: |
+          set -euo pipefail
+          sudo apt-get remove -y sentinelgo
+          if systemctl cat sentinelgo >/dev/null 2>&1; then echo "the unit is still there"; exit 1; fi
+          test ! -e /opt/sentinelgo/sentinelgo
+          sudo test -f /opt/sentinelgo/.sentinelgo/enrollment.json # kept for a reinstall
+          sudo apt-get purge -y sentinelgo
+          test ! -e /opt/sentinelgo
+
   sonarqube:
     name: SonarQube
     runs-on: ubuntu-latest
@@ -569,7 +664,7 @@ jobs:
   ci-passed:
     name: CI passed
     runs-on: ubuntu-latest
-    needs: [changes, static-checks, lint, security, test, build, msi, pkg]
+    needs: [changes, static-checks, lint, security, test, build, msi, pkg, linux-pkg]
     if: always()
     timeout-minutes: 5
     steps:

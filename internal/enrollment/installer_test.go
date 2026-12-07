@@ -226,7 +226,7 @@ func TestWriteInstallerSource_CodeEntry(t *testing.T) {
 	if err != nil || got.Token != "typed" || got.Via != ViaCodeEntry || got.ConsoleURL != "https://console.example.com" {
 		t.Errorf("find: %+v %v", got, err)
 	}
-	if _, err := WriteToken(cfg, "props", "https://api.example.com", "k"); err != nil {
+	if _, err := WriteToken(cfg, "props", "https://api.example.com", "k", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := WriteInstallerSource(cfg, src); !errors.Is(err, ErrAdminSourceExists) {
