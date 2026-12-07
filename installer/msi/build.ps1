@@ -18,7 +18,9 @@
     - the enrollment properties are hidden from logs and secure;
     - Installed apps offers no Uninstall (ARPNOREMOVE);
     - enrollment runs deferred, elevated, without logging its command line,
-      after InstallFiles and before StartServices;
+      after InstallFiles and before StartServices; self-service enrollment
+      from the package's tag or file name (#612) runs the same way, only
+      without ENROLLMENT_TOKEN;
     - the uninstall check (#566) runs the same way, right after
       InstallInitialize and before StopServices, only on a full removal
       that isn't a major upgrade;
@@ -90,7 +92,7 @@ foreach ($p in "SERVER_URL", "ANON_KEY", "ENROLLMENT_TOKEN", "UNINSTALL_TOKEN") 
   if ($hidden -notcontains $p) { $failed += "$p isn't in MsiHiddenProperties" }
   if ($secure -notcontains $p) { $failed += "$p isn't in SecureCustomProperties" }
 }
-foreach ($p in "EnrollAgent", "UninstallCheck") {
+foreach ($p in "EnrollAgent", "EnrollFromInstaller", "UninstallCheck") {
   if ($hidden -notcontains $p) { $failed += "the command line of $p isn't hidden" }
   $ca = Get-Rows "SELECT ``Type``, ``Target`` FROM ``CustomAction`` WHERE ``Action`` = '$p'" 2
   # 0x400 deferred, 0x800 no impersonation (SYSTEM), 0x2000 HideTarget.
@@ -113,8 +115,15 @@ foreach ($r in (Get-Rows "SELECT ``Action``, ``Sequence``, ``Condition`` FROM ``
 if (-not ($seq.ContainsKey("RemoveExistingProducts") -and $seq.InstallInitialize -lt $seq.RemoveExistingProducts -and $seq.RemoveExistingProducts -lt $seq.InstallFiles)) {
   $failed += "RemoveExistingProducts must run after InstallInitialize and before InstallFiles"
 }
-if (-not ($seq.ContainsKey("EnrollAgent") -and $seq.InstallFiles -lt $seq.EnrollAgent -and $seq.EnrollAgent -lt $seq.StartServices)) {
-  $failed += "EnrollAgent must run after InstallFiles and before StartServices"
+foreach ($p in "EnrollAgent", "EnrollFromInstaller") {
+  if (-not ($seq.ContainsKey($p) -and $seq.InstallFiles -lt $seq[$p] -and $seq[$p] -lt $seq.StartServices)) {
+    $failed += "$p must run after InstallFiles and before StartServices"
+  }
+}
+# Self-service enrollment (#612) runs only when no token was passed, so MSI
+# properties always win over the package's tag or file name.
+if ($cond.EnrollFromInstaller -ne 'NOT ENROLLMENT_TOKEN AND NOT REMOVE') {
+  $failed += "EnrollFromInstaller's condition is '$($cond.EnrollFromInstaller)', want 'NOT ENROLLMENT_TOKEN AND NOT REMOVE'"
 }
 # The consent mode (#581) is set by the installed exe as SYSTEM, before the
 # service first starts.

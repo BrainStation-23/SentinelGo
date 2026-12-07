@@ -203,6 +203,16 @@ func (p *Program) tryEnroll(ctx context.Context) error {
 		return err
 	}
 	log.Printf("First-boot enrollment: enrolled as agent %s", sanitize.ForLog(p.Cfg.AgentID))
+	// Where it enrolled, also in the system log: a tag or file name isn't
+	// covered by the package's signature, so the server it named must be
+	// visible to an administrator (#612).
+	msg := fmt.Sprintf("Enrolled as agent %s with %s (token from %s", p.Cfg.AgentID, p.Cfg.SupabaseURL, p.Cfg.EnrolledVia)
+	if p.Cfg.ConsoleURL != "" {
+		msg += ", console " + p.Cfg.ConsoleURL
+	}
+	if err := logger.Info(sanitize.ForLog(msg + ")")); err != nil {
+		log.Printf("First-boot enrollment: system log: %v", err)
+	}
 	return nil
 }
 

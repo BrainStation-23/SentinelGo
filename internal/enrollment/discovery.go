@@ -1,0 +1,111 @@
+package enrollment
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"sentinelgo/internal/httpx"
+)
+
+// DiscoveryPath is the console's discovery document for generic installers
+// (contract version 1, sentinel-ops#1378): unauthenticated JSON with the API
+// URL and its public key, so a token needs only the console's address.
+const DiscoveryPath = "/.well-known/sentinelgo-enroll"
+
+// discoveryVersion is the document version this agent understands.
+const discoveryVersion = 1
+
+// maxDiscoveryBody caps the document; it is a few hundred bytes.
+const maxDiscoveryBody = 64 << 10
+
+// discoveryClient fetches the document; a var for tests.
+var discoveryClient = newDiscoveryClient()
+
+// newDiscoveryClient follows redirects only to https.
+func newDiscoveryClient() *http.Client {
+	c := httpx.NewClient(30 * time.Second)
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" {
+			return errors.New("the console redirected to a non-https address")
+		}
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+	return c
+}
+
+// normalizeConsoleURL checks a console address: https, a host, nothing
+// that isn't part of an address (credentials, query, fragment). The path
+// is kept, without a trailing slash, for a console served under one.
+func normalizeConsoleURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return "", errors.New("the console address must be an https URL")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("the console address must be a plain https URL")
+	}
+	return "https://" + u.Host + strings.TrimSuffix(u.EscapedPath(), "/"), nil
+}
+
+// Discover reads console's discovery document and returns the API URL and
+// key. Both the console and the API must be https.
+func Discover(ctx context.Context, console string) (serverURL, anonKey string, err error) {
+	console, err = normalizeConsoleURL(console)
+	if err != nil {
+		return "", "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, console+DiscoveryPath, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := discoveryClient.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("asking %s for its API: %w", console, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("asking %s for its API: HTTP %d", console, resp.StatusCode)
+	}
+	var doc struct {
+		Version     int    `json:"version"`
+		SupabaseURL string `json:"supabase_url"`
+		AnonKey     string `json:"anon_key"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDiscoveryBody)).Decode(&doc); err != nil {
+		return "", "", fmt.Errorf("%s%s isn't a discovery document: %w", console, DiscoveryPath, err)
+	}
+	if doc.Version != discoveryVersion {
+		return "", "", fmt.Errorf("%s%s has version %d; this agent reads version %d", console, DiscoveryPath, doc.Version, discoveryVersion)
+	}
+	src, err := validate(Source{Token: "-", ServerURL: doc.SupabaseURL, AnonKey: doc.AnonKey, Origin: console + DiscoveryPath})
+	if err != nil {
+		return "", "", err
+	}
+	return src.ServerURL, src.AnonKey, nil
+}
+
+// Resolve fills a source that names only a console with the API URL and
+// key from the console's discovery document. Other sources are returned
+// as they are.
+func Resolve(ctx context.Context, src Source) (Source, error) {
+	if src.ServerURL != "" || src.ConsoleURL == "" {
+		return src, nil
+	}
+	serverURL, anonKey, err := Discover(ctx, src.ConsoleURL)
+	if err != nil {
+		return Source{}, fmt.Errorf("the token from %s: %w", src.Origin, err)
+	}
+	src.ServerURL, src.AnonKey = serverURL, anonKey
+	return src, nil
+}

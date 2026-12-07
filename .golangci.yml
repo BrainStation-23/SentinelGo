@@ -1,0 +1,9 @@
+# golangci-lint v2. No linter selection: the default ("standard") set, as
+# before this file existed. Only vendored third-party code is excluded.
+version: "2"
+linters:
+  exclusions:
+    paths:
+      # Copied upstream code, kept as close to the original as possible so
+      # it can be diffed against new upstream versions (see its README.md).
+      - internal/thirdparty/
