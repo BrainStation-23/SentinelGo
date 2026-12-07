@@ -1,0 +1,1 @@
+- Windows file DLP: a scan worker killed twice (a failed scan and a shutdown at once, say) no longer closes handles a newer worker may have reused, which could fail that worker's scans.

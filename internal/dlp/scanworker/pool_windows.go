@@ -95,6 +95,11 @@ type poolOS struct {
 type workerProc struct {
 	process windows.Handle
 	job     windows.Handle
+	// mu guards closed: kill can run twice for one worker (a scan's discard
+	// and Stop, say), and a handle closed twice, or a process terminated
+	// through a closed handle, may hit a newer worker that reused its value.
+	mu     sync.Mutex
+	closed bool
 }
 
 // spawn starts a worker at the pool's level, dropping to the next level when
@@ -493,13 +498,26 @@ func (w *worker) sendScan(m message, f *os.File) error {
 	return w.c.writeMsg(m, -1)
 }
 
+// kill ends the worker and closes its handles. It is safe to call more
+// than once: only the first call that sees the process exit closes them.
 func (w *worker) kill() {
 	_ = w.c.close()
+	w.proc.mu.Lock()
+	if w.proc.closed {
+		w.proc.mu.Unlock()
+		return
+	}
 	_ = windows.TerminateProcess(w.proc.process, 1)
+	w.proc.mu.Unlock()
 	select {
 	case <-w.exited:
 	case <-time.After(5 * time.Second):
 		return // keep the handles: the waiter still uses the process handle
 	}
-	closeHandles(w.proc.process, w.proc.job)
+	w.proc.mu.Lock()
+	defer w.proc.mu.Unlock()
+	if !w.proc.closed {
+		w.proc.closed = true
+		closeHandles(w.proc.process, w.proc.job)
+	}
 }
