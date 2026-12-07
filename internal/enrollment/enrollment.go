@@ -90,6 +90,9 @@ type Source struct {
 	// named one instead of the API URL and key (a tag or file name). Its
 	// discovery document supplies them (Resolve).
 	ConsoleURL string
+	// ConsoleOrg is the organization a broker attested for ConsoleURL
+	// (#632); set by Resolve for a self-service source.
+	ConsoleOrg string
 	Via        string // one of the Via constants
 	Origin     string // where it was found, for logs
 	// file is the token file to delete once used; "" for managed preferences.
@@ -333,7 +336,7 @@ func mdmHost(h string) string {
 func Apply(cfg *config.Config, src Source, creds Credentials) error {
 	cfg.SupabaseURL, cfg.SupabaseKey = src.ServerURL, src.AnonKey
 	cfg.AgentID, cfg.AgentSecret = creds.AgentID, creds.AgentSecret
-	cfg.EnrolledVia, cfg.ConsoleURL = src.Via, src.ConsoleURL
+	cfg.EnrolledVia, cfg.ConsoleURL, cfg.ConsoleOrg = src.Via, src.ConsoleURL, src.ConsoleOrg
 	if creds.MDMHost != "" && strings.TrimSpace(cfg.MDMHost) == "" {
 		cfg.MDMHost = creds.MDMHost
 	}

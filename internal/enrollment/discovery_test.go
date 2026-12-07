@@ -41,9 +41,9 @@ func TestDiscover(t *testing.T) {
 			"edge_function_url": "https://api.example.com/functions/v1", "console_url": "https://console.example.com",
 		})
 	})
-	url, key, err := Discover(context.Background(), srv.URL+"/")
-	if err != nil || url != "https://api.example.com" || key != "anon" {
-		t.Errorf("Discover = %q, %q, %v", url, key, err)
+	d, err := Discover(context.Background(), srv.URL+"/")
+	if err != nil || d.ServerURL != "https://api.example.com" || d.AnonKey != "anon" || d.Attestation != nil {
+		t.Errorf("Discover = %+v, %v", d, err)
 	}
 }
 
@@ -67,14 +67,14 @@ func TestDiscover_Refusals(t *testing.T) {
 	for name, h := range cases {
 		t.Run(name, func(t *testing.T) {
 			srv := discoveryServer(t, h)
-			if url, key, err := Discover(context.Background(), srv.URL); err == nil {
-				t.Errorf("accepted: %q %q", url, key)
+			if d, err := Discover(context.Background(), srv.URL); err == nil {
+				t.Errorf("accepted: %+v", d)
 			}
 		})
 	}
 	// An http console is refused before any request.
 	for _, console := range []string{"http://console.example.com", "console.example.com", "https://user:pw@console.example.com", "https://console.example.com/?x=1"} {
-		if _, _, err := Discover(context.Background(), console); err == nil || !strings.Contains(err.Error(), "https") {
+		if _, err := Discover(context.Background(), console); err == nil || !strings.Contains(err.Error(), "https") {
 			t.Errorf("Discover(%q) = %v, want an https refusal", console, err)
 		}
 	}
@@ -149,14 +149,17 @@ func TestWriteInstallerSource(t *testing.T) {
 	}
 }
 
-// A code from a tag enrolls through the console's discovery document and
-// records where it came from (#612).
+// A code from a tag enrolls through the console's discovery document (with
+// the console's broker attestation, #632) and records where it came from
+// (#612).
 func TestEnroll_FromConsole(t *testing.T) {
+	b := newTestBroker(t)
 	var srv *httptest.Server
 	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case DiscoveryPath:
-			_ = json.NewEncoder(w).Encode(map[string]any{"version": 1, "supabase_url": srv.URL + "/api", "anon_key": "anon"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": 1, "supabase_url": srv.URL + "/api", "anon_key": "anon",
+				"attestation": b.attest(t, srv.URL), "intermediate": b.intermediate})
 		case "/api/functions/v1/" + enrollFunction:
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)

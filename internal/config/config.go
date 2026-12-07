@@ -140,6 +140,10 @@ type Config struct {
 	// one (a tag or file name, #612); supabase_url came from the console's
 	// discovery document.
 	ConsoleURL string `json:"console_url,omitempty"`
+	// ConsoleOrg is the organization a broker attested for ConsoleURL when
+	// the token came from a self-service download or a typed code (#632).
+	// Informational, like EnrolledVia.
+	ConsoleOrg string `json:"console_org,omitempty"`
 
 	// ServerConfig is the agent-settings block last applied from the server
 	// (#466, sentinel-ops#902). Read it through the getters
