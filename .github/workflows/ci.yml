@@ -169,8 +169,9 @@ jobs:
         uses: securego/gosec@5eb1d104ef85ff2c905c877eb600e8c1dee33a22 # v2.30.0
         with:
           # scripts/ holds release/CI tooling that takes paths from argv by design;
-          # it is never shipped in the agent binary.
-          args: -exclude-dir=scripts -fmt sarif -out gosec-results.sarif ./...
+          # it is never shipped in the agent binary. internal/thirdparty/ is
+          # vendored upstream code, kept unmodified (see its README.md).
+          args: -exclude-dir=scripts -exclude-dir=internal/thirdparty -fmt sarif -out gosec-results.sarif ./...
         continue-on-error: true
 
       - name: Upload Gosec SARIF

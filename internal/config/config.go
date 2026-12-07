@@ -129,6 +129,16 @@ type Config struct {
 	// The inventory compares it with the MDM a device is enrolled in, to tell
 	// our MDM from another one. Empty until the backend provides it.
 	MDMHost string `json:"mdm_host,omitempty"`
+	// EnrolledVia is where first-boot enrollment found its token (#612):
+	// properties (MSI properties or `sentinelgo enroll`), managed_prefs
+	// (macOS MDM), tag (the MSI's signature tag) or file_name (the
+	// downloaded package's name). Empty for an agent installed with its own
+	// config.json. Informational: nothing reads it back.
+	EnrolledVia string `json:"enrolled_via,omitempty"`
+	// ConsoleURL is the console the agent enrolled from when its token named
+	// one (a tag or file name, #612); supabase_url came from the console's
+	// discovery document.
+	ConsoleURL string `json:"console_url,omitempty"`
 
 	// ServerConfig is the agent-settings block last applied from the server
 	// (#466, sentinel-ops#902). Read it through the getters

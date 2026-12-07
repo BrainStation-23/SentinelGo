@@ -30,6 +30,12 @@
   - With the three properties, `sentinelgo enroll` saves the token before the
     service first starts. Without them (a manual install, an upgrade) nothing
     is written, and an existing config.json is never touched.
+  - A console download (#612) has no properties: the code and the console's
+    address are in a tag in the package's Authenticode signature, or in its
+    file name (SentinelGo-<console host>_<code>.msi). Without
+    ENROLLMENT_TOKEN, `sentinelgo enroll -from-installer` reads them from
+    the MSI being installed ([OriginalDatabase]). A package with neither
+    installs as before.
   - Installed apps shows no Uninstall button (ARPNOREMOVE). Uninstall
     (msiexec /x, or the MDM) removes the service and the binary and leaves the config folder
     (the agent's identity, for a reinstall). It never unenrolls MDM (#356).
@@ -75,6 +81,7 @@
     <Property Id="ENROLLMENT_TOKEN" Hidden="yes" Secure="yes" />
     <!-- The enrollment command line (it holds the token): hidden as well. -->
     <Property Id="EnrollAgent" Hidden="yes" />
+    <Property Id="EnrollFromInstaller" Hidden="yes" />
     <!-- The device's uninstall token (#566), on the msiexec /x command line.
          Hidden and Secure like the enrollment token, and so is the check's
          command line that carries it. -->
@@ -173,6 +180,22 @@
     <CustomAction Id="EnrollAgent" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec64"
                   Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
 
+    <!-- Self-service enrollment (#612): with no ENROLLMENT_TOKEN, `sentinelgo
+         enroll -from-installer` reads the code and the console from the
+         signature tag or the file name of the MSI being installed
+         ([OriginalDatabase], the downloaded file) and saves them to
+         enrollment.json; the agent asks that console for its API when it
+         starts. It does nothing (exit 0) for a package with neither, or an
+         agent that already has a config: a tag never moves an enrolled
+         agent to another server. Deferred and elevated, like EnrollAgent.
+         A tag that names an http:// console fails the install. -->
+    <SetProperty Id="EnrollFromInstaller"
+                 Value="&quot;[#AgentExe]&quot; enroll -from-installer &quot;[OriginalDatabase]&quot; -config &quot;[CONFIGFOLDER]config.json&quot;"
+                 Before="EnrollFromInstaller" Sequence="execute"
+                 Condition="NOT ENROLLMENT_TOKEN AND NOT REMOVE" />
+    <CustomAction Id="EnrollFromInstaller" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec64"
+                  Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+
     <!-- Consent mode (#581): with CONSENT_MODE set, `sentinelgo -consent-mode`
          pins it next to config.json before the service starts. Deferred and
          elevated (LocalSystem). Without it nothing is written, so an upgrade
@@ -202,6 +225,7 @@
                   Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
     <InstallExecuteSequence>
       <Custom Action="EnrollAgent" After="InstallFiles" Condition="ENROLLMENT_TOKEN AND NOT REMOVE" />
+      <Custom Action="EnrollFromInstaller" After="InstallFiles" Condition="NOT ENROLLMENT_TOKEN AND NOT REMOVE" />
       <Custom Action="SetConsentMode" After="InstallFiles" Condition="CONSENT_MODE AND NOT REMOVE" />
       <Custom Action="UninstallCheck" After="InstallInitialize" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>

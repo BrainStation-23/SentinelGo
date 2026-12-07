@@ -4,8 +4,15 @@
 //
 // The token comes from the device's management system: MDM managed
 // preferences on macOS, or enrollment.json next to config.json, which an
-// installer can write (the Windows MSI does, #358). The backend binds each
-// token to one device, so a copied token is useless elsewhere.
+// installer can write (the Windows MSI does, #358). A package downloaded
+// from the console carries a single-use code and the console's address in
+// its signature tag or file name instead (#612); the API URL and key then
+// come from the console's discovery document. The backend binds each token
+// to one device, so a copied token is useless elsewhere.
+//
+// Precedence: MSI properties (enrollment.json written by `sentinelgo
+// enroll -token`), then MDM managed preferences, then the installer's tag,
+// then its file name.
 package enrollment
 
 import (
@@ -56,15 +63,32 @@ const enrollFunction = "agent-enroll"
 // ErrNoToken means no enrollment token is available yet.
 var ErrNoToken = errors.New("no enrollment token found")
 
+// Where a token came from, saved as config.json's enrolled_via (#612).
+const (
+	ViaProperties   = "properties"    // MSI properties / `sentinelgo enroll -token`
+	ViaManagedPrefs = "managed_prefs" // macOS MDM managed preferences
+	ViaTag          = "tag"           // the MSI's signature tag
+	ViaFileName     = "file_name"     // the downloaded package's file name
+)
+
 // Source is where an enrollment token came from and what to do with it.
 type Source struct {
 	Token     string
-	ServerURL string // the API (Supabase) URL
+	ServerURL string // the API (Supabase) URL; "" until discovered from ConsoleURL
 	AnonKey   string
-	Origin    string // where it was found, for logs
+	// ConsoleURL is the console that issued the token, when the source
+	// named one instead of the API URL and key (a tag or file name). Its
+	// discovery document supplies them (Resolve).
+	ConsoleURL string
+	Via        string // one of the Via constants
+	Origin     string // where it was found, for logs
 	// file is the token file to delete once used; "" for managed preferences.
 	file string
 }
+
+// fromInstaller reports whether s came from an installer's tag or file
+// name: the lowest precedence, below every admin-set source.
+func (s Source) fromInstaller() bool { return s.Via == ViaTag || s.Via == ViaFileName }
 
 // Identity is what the backend checks the token against.
 type Identity struct {
@@ -91,19 +115,35 @@ func Needed(cfg *config.Config) bool {
 }
 
 // Find returns the first available token: the token file in the config
-// directory, then the platform's managed settings.
+// directory, then the platform's managed settings. A token file written
+// from an installer's tag or file name comes last: managed settings, set by
+// an admin, win over it.
 func Find(cfg *config.Config) (Source, error) {
+	var fromFile *Source
 	if cfg.Path != "" {
-		path := filepath.Join(filepath.Dir(cfg.Path), FileName)
-		src, err := readFile(path)
-		if err == nil {
+		src, err := readFile(tokenFilePath(cfg))
+		switch {
+		case err == nil && !src.fromInstaller():
 			return src, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
+		case err == nil:
+			fromFile = &src
+		case !errors.Is(err, os.ErrNotExist):
 			return Source{}, err
 		}
 	}
-	return platformSource()
+	src, err := findPlatformSource()
+	if fromFile != nil && errors.Is(err, ErrNoToken) {
+		return *fromFile, nil
+	}
+	return src, err
+}
+
+// findPlatformSource is platformSource; a var so tests can stand in for
+// another platform's managed settings.
+var findPlatformSource = platformSource
+
+func tokenFilePath(cfg *config.Config) string {
+	return filepath.Join(filepath.Dir(cfg.Path), FileName)
 }
 
 func readFile(path string) (Source, error) {
@@ -111,20 +151,49 @@ func readFile(path string) (Source, error) {
 	if err != nil {
 		return Source{}, err
 	}
-	var f struct {
-		Token     string `json:"enrollment_token"`
-		ServerURL string `json:"server_url"`
-		AnonKey   string `json:"anon_key"`
-	}
+	var f tokenFile
 	if err := json.Unmarshal(b, &f); err != nil {
 		return Source{}, fmt.Errorf("%s: %w", path, err)
 	}
-	return validate(Source{Token: f.Token, ServerURL: f.ServerURL, AnonKey: f.AnonKey, Origin: path, file: path})
+	via := f.Via
+	switch via {
+	case "":
+		via = ViaProperties // written before enrolled_via existed
+	case ViaProperties, ViaTag, ViaFileName:
+	default:
+		return Source{}, fmt.Errorf("%s: unknown enrolled_via %q", path, f.Via)
+	}
+	return validate(Source{Token: f.Token, ServerURL: f.ServerURL, AnonKey: f.AnonKey, ConsoleURL: f.ConsoleURL,
+		Via: via, Origin: path, file: path})
 }
 
-// validate checks a token source: all fields set, the API URL https.
+// tokenFile is enrollment.json.
+type tokenFile struct {
+	Token      string `json:"enrollment_token"`
+	ServerURL  string `json:"server_url,omitempty"`
+	AnonKey    string `json:"anon_key,omitempty"`
+	ConsoleURL string `json:"console_url,omitempty"`
+	Via        string `json:"enrolled_via,omitempty"`
+}
+
+// validate checks a token source: a token, and either the API URL (https)
+// and key, or a console (https) to discover them from.
 func validate(s Source) (Source, error) {
 	s.Token, s.ServerURL, s.AnonKey = strings.TrimSpace(s.Token), strings.TrimSpace(s.ServerURL), strings.TrimSpace(s.AnonKey)
+	s.ConsoleURL = strings.TrimSpace(s.ConsoleURL)
+	if s.ConsoleURL != "" {
+		console, err := normalizeConsoleURL(s.ConsoleURL)
+		if err != nil {
+			return Source{}, fmt.Errorf("%s: %w", s.Origin, err)
+		}
+		s.ConsoleURL = console
+		if s.Token == "" {
+			return Source{}, fmt.Errorf("%s: an enrollment code is required", s.Origin)
+		}
+		if s.ServerURL == "" && s.AnonKey == "" {
+			return s, nil
+		}
+	}
 	if s.Token == "" || s.ServerURL == "" || s.AnonKey == "" {
 		return Source{}, fmt.Errorf("%s: enrollment token, server URL and API key are all required", s.Origin)
 	}
@@ -259,10 +328,12 @@ func mdmHost(h string) string {
 
 // Apply writes the credentials to cfg, saves config.json and deletes the
 // used token file. mdm_host is saved only when the backend sent one and the
-// config has none: an admin's value wins. The secret is never logged.
+// config has none: an admin's value wins. enrolled_via and console_url
+// record where the token came from (#612). The secret is never logged.
 func Apply(cfg *config.Config, src Source, creds Credentials) error {
 	cfg.SupabaseURL, cfg.SupabaseKey = src.ServerURL, src.AnonKey
 	cfg.AgentID, cfg.AgentSecret = creds.AgentID, creds.AgentSecret
+	cfg.EnrolledVia, cfg.ConsoleURL = src.Via, src.ConsoleURL
 	if creds.MDMHost != "" && strings.TrimSpace(cfg.MDMHost) == "" {
 		cfg.MDMHost = creds.MDMHost
 	}
@@ -278,7 +349,9 @@ func Apply(cfg *config.Config, src Source, creds Credentials) error {
 }
 
 // Enroll finds a token and, if there is one, exchanges it and saves the
-// result. ErrNoToken means there's nothing to do yet.
+// result. ErrNoToken means there's nothing to do yet. A token that names a
+// console gets the API URL and key from its discovery document first; a
+// console that can't be reached is retried like an outage.
 func Enroll(ctx context.Context, cfg *config.Config, id Identity) error {
 	src, err := Find(cfg)
 	if err != nil {
@@ -286,6 +359,9 @@ func Enroll(ctx context.Context, cfg *config.Config, id Identity) error {
 	}
 	if !tokenEnrollmentSupported() {
 		return fmt.Errorf("found a token in %s: %w", src.Origin, ErrUnsupportedPlatform)
+	}
+	if src, err = Resolve(ctx, src); err != nil {
+		return err
 	}
 	key := requestKey(src, id)
 	if wasRejected(key) {
@@ -306,18 +382,43 @@ func Enroll(ctx context.Context, cfg *config.Config, id Identity) error {
 // `sentinelgo enroll` (e.g. the generic MSI's custom action, #358). The file
 // is written to a temp name and renamed, so the agent never reads half of it.
 func WriteToken(cfg *config.Config, token, serverURL, anonKey string) (string, error) {
+	return writeSource(cfg, Source{Token: token, ServerURL: serverURL, AnonKey: anonKey, Via: ViaProperties, Origin: "the enrollment token"})
+}
+
+// ErrAdminSourceExists means a token file from MSI properties is already
+// there, which an installer's tag or file name must not replace.
+var ErrAdminSourceExists = errors.New("a token from the installer's properties is already saved")
+
+// WriteInstallerSource saves a code read from an installer's tag or file
+// name (FromInstaller) where Find looks for it. It never replaces a token
+// file saved from properties (ErrAdminSourceExists); managed preferences
+// win over it at Find.
+func WriteInstallerSource(cfg *config.Config, src Source) (string, error) {
+	if !src.fromInstaller() {
+		return "", fmt.Errorf("%s isn't an installer source", src.Origin)
+	}
+	if cfg.Path != "" {
+		existing, err := readFile(tokenFilePath(cfg))
+		if err == nil && !existing.fromInstaller() {
+			return "", ErrAdminSourceExists
+		}
+	}
+	return writeSource(cfg, src)
+}
+
+func writeSource(cfg *config.Config, src Source) (string, error) {
 	if cfg.Path == "" {
 		return "", errors.New("no config path")
 	}
-	src, err := validate(Source{Token: token, ServerURL: serverURL, AnonKey: anonKey, Origin: "the enrollment token"})
+	src, err := validate(src)
 	if err != nil {
 		return "", err
 	}
-	b, err := json.Marshal(map[string]string{"enrollment_token": src.Token, "server_url": src.ServerURL, "anon_key": src.AnonKey})
+	b, err := json.Marshal(tokenFile{Token: src.Token, ServerURL: src.ServerURL, AnonKey: src.AnonKey, ConsoleURL: src.ConsoleURL, Via: src.Via})
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(filepath.Dir(cfg.Path), FileName)
+	path := tokenFilePath(cfg)
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return "", err

@@ -41,5 +41,5 @@ func platformSource() (Source, error) {
 	if p.Token == "" {
 		return Source{}, ErrNoToken
 	}
-	return validate(Source{Token: p.Token, ServerURL: p.ServerURL, AnonKey: p.AnonKey, Origin: "MDM managed preferences"})
+	return validate(Source{Token: p.Token, ServerURL: p.ServerURL, AnonKey: p.AnonKey, Via: ViaManagedPrefs, Origin: "MDM managed preferences"})
 }

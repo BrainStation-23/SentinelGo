@@ -100,3 +100,67 @@ func TestRunEnroll_UnsupportedPlatform(t *testing.T) {
 		t.Errorf("configured agent: exit %d %q", code, out.String())
 	}
 }
+
+// -from-installer saves the code in the package's file name, with the
+// console it names (#612).
+func TestRunEnroll_FromInstaller(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{Path: filepath.Join(dir, "config.json")}
+	enrollConfig(t, cfg)
+	pkg := filepath.Join(dir, "SentinelGo-console.example.com_code-1 (1).pkg")
+	if err := os.WriteFile(pkg, []byte("xar!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := RunEnroll([]string{"-from-installer", pkg}, nil, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	b, err := os.ReadFile(filepath.Join(dir, enrollment.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f map[string]string
+	if err := json.Unmarshal(b, &f); err != nil || f["enrollment_token"] != "code-1" || f["console_url"] != "https://console.example.com" || f["enrolled_via"] != enrollment.ViaFileName {
+		t.Errorf("token file %s (%v)", b, err)
+	}
+	if !strings.Contains(out.String(), "https://console.example.com") {
+		t.Errorf("the console isn't shown: %s", out.String())
+	}
+	if strings.Contains(out.String(), "code-1") {
+		t.Error("the code was printed")
+	}
+}
+
+// A package without a code, or an already configured agent, saves nothing
+// and doesn't fail the install. A tag never moves an enrolled agent.
+func TestRunEnroll_FromInstallerNothingToDo(t *testing.T) {
+	dir := t.TempDir()
+	pkg := filepath.Join(dir, "SentinelGo-console.example.com_code-1.pkg")
+	if err := os.WriteFile(pkg, []byte("xar!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enrollConfig(t, &config.Config{Path: filepath.Join(dir, "config.json"), SupabaseURL: "https://enrolled.example.com"})
+	var out, errOut bytes.Buffer
+	if code := RunEnroll([]string{"-from-installer", pkg}, nil, &out, &errOut); code != 0 {
+		t.Errorf("configured: exit %d: %s", code, errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, enrollment.FileName)); err == nil {
+		t.Error("a configured agent got a token file")
+	}
+
+	plain := filepath.Join(dir, "sentinelgo-darwin-universal.pkg")
+	if err := os.WriteFile(plain, []byte("xar!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enrollConfig(t, &config.Config{Path: filepath.Join(dir, "config.json")})
+	if code := RunEnroll([]string{"-from-installer", plain}, nil, &out, &errOut); code != 0 {
+		t.Errorf("no code: exit %d: %s", code, errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, enrollment.FileName)); err == nil {
+		t.Error("a package without a code wrote a token file")
+	}
+
+	if code := RunEnroll([]string{"-from-installer", plain, "-token", "t"}, nil, &out, &errOut); code != 2 {
+		t.Errorf("-from-installer with -token: exit %d, want 2", code)
+	}
+}

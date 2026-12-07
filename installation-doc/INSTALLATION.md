@@ -435,7 +435,20 @@ msiexec /i sentinelgo-windows-amd64.msi /qn SERVER_URL=https://<project>.supabas
 - On a device without an interactive owner (a server, a kiosk), add `CONSENT_MODE=custodian`: its custodian approves commands in the portal instead of an owner on the device. Without it the device keeps its mode (`owner` on a new install).
 - It doesn't install over an agent installed by `install.bat` or a per-agent package: uninstall that first.
 - The MSI isn't Authenticode-signed yet, so SmartScreen warns when it is opened by hand. Check it against `SHA256SUMS` (it has a `.sig` like every asset). `sentinelgo-installers.json` lists the MSI's ProductCode and SHA-256 for deployment tools.
-- `sentinelgo-readonly-windows-amd64.msi` is the same package with the read-only agent, for deploying read-only devices with Intune, GPO or another tool. It takes the same properties, with a read-only deployment token. **The console doesn't issue deployment tokens yet** (Compliance-OS#1082): until it does, the read-only MSI installs but can't enroll. To install a read-only device today, use its per-device installer download from the console, or `install.bat --readonly`. It has its own ProductCode (in `sentinelgo-installers.json`, under `flavors.readonly`), and installing either MSI replaces the other. `sentinelgo-readonly-darwin-universal.pkg` is the read-only macOS package.
+- `sentinelgo-readonly-windows-amd64.msi` is the same package with the read-only agent, for deploying read-only devices with Intune, GPO or another tool. It takes the same properties, with a read-only deployment token from the console (Settings → Enrollment). It has its own ProductCode (in `sentinelgo-installers.json`, under `flavors.readonly`), and installing either MSI replaces the other. `sentinelgo-readonly-darwin-universal.pkg` is the read-only macOS package.
+
+#### Self-service downloads (MSI and pkg)
+A person who downloads the agent from the console and double-clicks it can't pass MSI properties or a managed-preferences profile. Instead, the console personalises the same signed package for each download without changing a signed byte:
+
+- **MSI:** a tag in the package's Authenticode signature carries the console's address and a single-use enrollment code. The signature doesn't cover the tag, so the package still verifies (`Get-AuthenticodeSignature`). As a fallback, the file is named `SentinelGo-<console host>_<code>.msi`.
+- **pkg:** the file is named `SentinelGo-<console host>_<code>.pkg`. A pkg has no tag.
+
+A copy suffix that a browser adds to the file name, such as ` (1)`, is fine. Any other renaming loses the code: the package then installs, but the agent doesn't enroll.
+
+At install time, `sentinelgo enroll -from-installer <package>` reads the code and the console from the tag, then from the file name, and saves them next to the config. On first start the agent asks that console for its API address and key (`https://<console>/.well-known/sentinelgo-enroll`), then exchanges the code for its credentials. The console and the API must both be `https`. If the console can't be reached yet, the agent keeps retrying.
+
+- **Precedence.** MSI properties come first, then macOS managed preferences, then the tag, then the file name. An MSI installed with `ENROLLMENT_TOKEN` never reads its tag.
+- **Server identity.** The tag and the file name aren't covered by the signature, so they don't vouch for the server. A tag or file name never changes the server of an agent that already has a config. Moving a device to another server needs MSI properties or managed preferences, i.e. an administrator. After enrolling, `config.json` records where the token came from (`enrolled_via`: `properties`, `managed_prefs`, `tag` or `file_name`) and the console (`console_url`). The agent also writes the server and console to the system log (on Windows, the Application event log, source `SentinelGo`).
 
 ---
 
