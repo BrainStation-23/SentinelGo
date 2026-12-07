@@ -141,3 +141,49 @@ func validHostname(h string) bool {
 	}
 	return true
 }
+
+// FromCode reads an enrollment code typed into the installer's dialog
+// (#613): a pasted "https://<console>#<code>", or a bare code with the
+// console's address in console. The address may leave out "https://";
+// http is refused. When both carry a console, they must agree.
+func FromCode(code, console string) (Source, error) {
+	const origin = "the enrollment code entered in the installer"
+	code, console = strings.TrimSpace(code), strings.TrimSpace(console)
+	if i := strings.LastIndexByte(code, '#'); i >= 0 {
+		pasted := strings.TrimSpace(code[:i])
+		code = strings.TrimSpace(code[i+1:])
+		if pasted == "" {
+			return Source{}, fmt.Errorf("%s: nothing before the \"#\"; paste the whole https://<console>#<code>", origin)
+		}
+		if console != "" && !sameConsole(pasted, console) {
+			return Source{}, fmt.Errorf("%s: the pasted console %s and the console address %s differ", origin, pasted, console)
+		}
+		console = pasted
+	}
+	if code == "" {
+		return Source{}, fmt.Errorf("%s: no code", origin)
+	}
+	if strings.IndexFunc(code, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+		return Source{}, fmt.Errorf("%s: a code has no spaces or control characters", origin)
+	}
+	if console == "" {
+		return Source{}, fmt.Errorf("%s: the console's address is needed with a bare code", origin)
+	}
+	return validate(Source{Token: code, ConsoleURL: withScheme(console), Via: ViaCodeEntry, Origin: origin})
+}
+
+// withScheme adds "https://" to an address typed without a scheme.
+func withScheme(addr string) string {
+	if strings.Contains(addr, "://") {
+		return addr
+	}
+	return "https://" + addr
+}
+
+// sameConsole reports whether two typed console addresses are the same
+// console.
+func sameConsole(a, b string) bool {
+	na, errA := normalizeConsoleURL(withScheme(a))
+	nb, errB := normalizeConsoleURL(withScheme(b))
+	return errA == nil && errB == nil && strings.EqualFold(na, nb)
+}

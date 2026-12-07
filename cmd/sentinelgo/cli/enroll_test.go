@@ -164,3 +164,65 @@ func TestRunEnroll_FromInstallerNothingToDo(t *testing.T) {
 		t.Errorf("-from-installer with -token: exit %d, want 2", code)
 	}
 }
+
+// -code saves a code typed into the MSI's dialog (#613), pasted with its
+// console or bare with -console, and never prints it.
+func TestRunEnroll_Code(t *testing.T) {
+	for _, args := range [][]string{
+		{"-code", "https://console.example.com#typed-1"},
+		{"-code", "typed-1", "-console", "console.example.com"},
+		{"-code", "-", "-console", "https://console.example.com"},
+	} {
+		dir := t.TempDir()
+		enrollConfig(t, &config.Config{Path: filepath.Join(dir, "config.json")})
+		var out, errOut bytes.Buffer
+		if code := RunEnroll(args, strings.NewReader("typed-1\n"), &out, &errOut); code != 0 {
+			t.Fatalf("%v: exit %d: %s", args, code, errOut.String())
+		}
+		b, err := os.ReadFile(filepath.Join(dir, enrollment.FileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f map[string]string
+		if err := json.Unmarshal(b, &f); err != nil || f["enrollment_token"] != "typed-1" || f["console_url"] != "https://console.example.com" || f["enrolled_via"] != enrollment.ViaCodeEntry {
+			t.Errorf("%v: token file %s (%v)", args, b, err)
+		}
+		if strings.Contains(out.String()+errOut.String(), "typed-1") {
+			t.Errorf("%v: the code was printed", args)
+		}
+	}
+}
+
+func TestRunEnroll_CodeRefusals(t *testing.T) {
+	dir := t.TempDir()
+	enrollConfig(t, &config.Config{Path: filepath.Join(dir, "config.json")})
+	var out, errOut bytes.Buffer
+	for _, c := range []struct {
+		args []string
+		exit int
+	}{
+		{[]string{"-code", "typed-1"}, 1},                                           // no console
+		{[]string{"-code", "typed-1", "-console", "http://console.example.com"}, 1}, // http
+		{[]string{"-console", "console.example.com"}, 2},                            // no code
+		{[]string{"-code", "x", "-console", "c.example.com", "-token", "t"}, 2},     // mixed
+		{[]string{"-code", "x", "-from-installer", "a.msi"}, 2},
+	} {
+		errOut.Reset()
+		if code := RunEnroll(c.args, strings.NewReader(""), &out, &errOut); code != c.exit {
+			t.Errorf("%v: exit %d, want %d: %s", c.args, code, c.exit, errOut.String())
+		}
+		if strings.Contains(errOut.String(), "typed-1") {
+			t.Errorf("%v: the code was printed", c.args)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, enrollment.FileName)); err == nil {
+		t.Error("a refused code wrote a token file")
+	}
+
+	// A configured agent ignores the code without failing the install.
+	enrollConfig(t, &config.Config{Path: filepath.Join(dir, "config.json"), SupabaseURL: "https://enrolled.example.com"})
+	out.Reset()
+	if code := RunEnroll([]string{"-code", "https://console.example.com#typed-1"}, nil, &out, &errOut); code != 0 || !strings.Contains(out.String(), "already configured") {
+		t.Errorf("configured agent: exit %d %q", code, out.String())
+	}
+}

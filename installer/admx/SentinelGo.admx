@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Group Policy / Intune template for SentinelGo (#613). It sets the policy
+  registry key the Windows agent enrolls from:
+
+    HKLM\SOFTWARE\Policies\SentinelGo
+      EnrollmentToken  the enrollment token
+      ConsoleURL       the console (https); its discovery document supplies the API
+      ServerURL        the API URL (https), with AnonKey, instead of ConsoleURL
+      AnonKey          the API's public (anon) key
+
+  GPO: copy SentinelGo.admx to PolicyDefinitions and en-US\SentinelGo.adml to
+  PolicyDefinitions\en-US (in the central store or C:\Windows). Intune:
+  import both under Devices > Configuration > Import ADMX. The agent reads
+  the key on every enrollment attempt, so the policy can arrive before or
+  after the MSI. An enrolled agent never reads it again.
+-->
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   revision="1.0" schemaVersion="1.0"
+                   xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="sentinelgo" namespace="BrainStation23.Policies.SentinelGo" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_SentinelGoPolicyEnrollment" displayName="$(string.SUPPORTED_SentinelGoPolicyEnrollment)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="SentinelGo" displayName="$(string.SentinelGo)" />
+  </categories>
+  <policies>
+    <policy name="Enrollment" class="Machine" displayName="$(string.Enrollment)" explainText="$(string.Enrollment_Help)"
+            presentation="$(presentation.Enrollment)" key="SOFTWARE\Policies\SentinelGo">
+      <parentCategory ref="SentinelGo" />
+      <supportedOn ref="SUPPORTED_SentinelGoPolicyEnrollment" />
+      <elements>
+        <text id="EnrollmentToken" valueName="EnrollmentToken" required="true" maxLength="1024" />
+        <text id="ConsoleURL" valueName="ConsoleURL" maxLength="512" />
+        <text id="ServerURL" valueName="ServerURL" maxLength="512" />
+        <text id="AnonKey" valueName="AnonKey" maxLength="2048" />
+      </elements>
+    </policy>
+  </policies>
+</policyDefinitions>

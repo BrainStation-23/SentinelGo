@@ -3,7 +3,7 @@
   The generic SentinelGo MSI (#358): one package for every device, which an
   MDM pushes with the device's enrollment token. Built by release.yml:
 
-    wix build installer/msi/sentinelgo.wxs -arch x64 -ext WixToolset.Util.wixext
+    wix build installer/msi/sentinelgo.wxs -arch x64 -ext WixToolset.Util.wixext -ext WixToolset.UI.wixext
       -d Version=… -d ProductCode=… -d UpgradeCode=… -d ProductName=… -d AgentExe=…
       -o sentinelgo-windows-amd64.msi
 
@@ -36,6 +36,14 @@
     ENROLLMENT_TOKEN, `sentinelgo enroll -from-installer` reads them from
     the MSI being installed ([OriginalDatabase]). A package with neither
     installs as before.
+  - Intune or a GPO can instead set the token in the policy registry key
+    HKLM\SOFTWARE\Policies\SentinelGo (#613, installer/admx), before or
+    after install; the agent waits for it.
+  - A double-clicked install (full UI) with no ENROLLMENT_TOKEN, no policy
+    key, not an upgrade and not named like a console download asks for an
+    enrollment code (EnrollCodeDlg, #613): a pasted https://<console>#<code>,
+    or a code and the console's address. Both may be left blank. A typed
+    code is used instead of the package's tag. Silent installs never ask.
   - Installed apps shows no Uninstall button (ARPNOREMOVE). Uninstall
     (msiexec /x, or the MDM) removes the service and the binary and leaves the config folder
     (the agent's identity, for a reinstall). It never unenrolls MDM (#356).
@@ -82,6 +90,19 @@
     <!-- The enrollment command line (it holds the token): hidden as well. -->
     <Property Id="EnrollAgent" Hidden="yes" />
     <Property Id="EnrollFromInstaller" Hidden="yes" />
+    <!-- Typed into EnrollCodeDlg (#613): a pasted https://<console>#<code>,
+         or a bare code and the console's address. Secure: the UI sets them
+         and the elevated install uses them. Settable on the command line
+         too, like the other properties. -->
+    <Property Id="ENROLLMENT_CODE" Hidden="yes" Secure="yes" />
+    <Property Id="ENROLLMENT_CONSOLE" Secure="yes" />
+    <Property Id="EnrollFromCode" Hidden="yes" />
+    <!-- The policy key's token (#613), set by Intune or a GPO: an agent with
+         one enrolls from it, so the dialog doesn't ask. -->
+    <Property Id="POLICY_TOKEN" Hidden="yes">
+      <RegistrySearch Id="PolicyToken" Root="HKLM" Key="SOFTWARE\Policies\SentinelGo"
+                      Name="EnrollmentToken" Type="raw" Bitness="always64" />
+    </Property>
     <!-- The device's uninstall token (#566), on the msiexec /x command line.
          Hidden and Secure like the enrollment token, and so is the check's
          command line that carries it. -->
@@ -164,6 +185,67 @@
       <ComponentGroupRef Id="Agent" />
     </Feature>
 
+    <!-- The UI of a double-clicked install: WixUI's progress, error and
+         finish pages, and EnrollCodeDlg instead of a welcome page. -->
+    <UI Id="SentinelGoUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+
+      <!-- Asks for an enrollment code (#613) where nothing else will
+           enroll the agent: no ENROLLMENT_TOKEN or code on the command
+           line, no policy key, not an upgrade (the agent keeps its
+           config), and not a file named like a console download
+           (SentinelGo-<console host>_<code>.msi, matched case-sensitively,
+           unlike the release's sentinelgo-windows-amd64.msi). The MSI
+           can't see a signature tag, so a tagged download that was
+           renamed still asks; leaving it blank uses the tag. -->
+      <Dialog Id="EnrollCodeDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Enroll this computer" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Connect the agent to your organization's SentinelGo console." />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Intro" Type="Text" X="20" Y="54" Width="330" Height="30" NoPrefix="yes"
+                 Text="Paste the enrollment code from your SentinelGo console (https://&lt;console&gt;#&lt;code&gt;), or type the code and the console's address." />
+        <Control Id="CodeLabel" Type="Text" X="20" Y="90" Width="330" Height="10" Text="&amp;Enrollment code:" />
+        <Control Id="CodeEdit" Type="Edit" X="20" Y="102" Width="330" Height="18" Property="ENROLLMENT_CODE" Text="{1024}" />
+        <Control Id="ConsoleLabel" Type="Text" X="20" Y="128" Width="330" Height="10" Text="&amp;Console address (only with a bare code), e.g. console.example.com:" />
+        <Control Id="ConsoleEdit" Type="Edit" X="20" Y="140" Width="330" Height="18" Property="ENROLLMENT_CONSOLE" Text="{512}" />
+        <Control Id="Blank" Type="Text" X="20" Y="168" Width="330" Height="40" NoPrefix="yes"
+                 Text="Leave both blank if your administrator enrolls this computer another way (Intune, Group Policy), or if you downloaded this installer from the console: it carries its own code." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Install" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" ElevationShield="yes" Text="&amp;Install">
+          <Publish Event="SpawnDialog" Value="EnrollCodeErrorDlg" Condition="(ENROLLMENT_CODE AND NOT ENROLLMENT_CONSOLE AND NOT (ENROLLMENT_CODE &gt;&lt; &quot;#&quot;)) OR (ENROLLMENT_CONSOLE AND NOT ENROLLMENT_CODE)" />
+          <Publish Event="EndDialog" Value="Return" Condition="NOT ((ENROLLMENT_CODE AND NOT ENROLLMENT_CONSOLE AND NOT (ENROLLMENT_CODE &gt;&lt; &quot;#&quot;)) OR (ENROLLMENT_CONSOLE AND NOT ENROLLMENT_CODE))" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+      <Dialog Id="EnrollCodeErrorDlg" Width="260" Height="85" Title="[ProductName] Setup" NoMinimize="yes">
+        <Control Id="Text" Type="Text" X="15" Y="15" Width="230" Height="35" NoPrefix="yes"
+                 Text="Paste the whole https://&lt;console&gt;#&lt;code&gt;, or type both the code and the console's address. Leave both blank to skip." />
+        <Control Id="OK" Type="PushButton" X="102" Y="57" Width="56" Height="17" Default="yes" Cancel="yes" Text="OK">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="EnrollCodeDlg" Before="ProgressDlg"
+              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT (OriginalDatabase &gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;)" />
+      </InstallUISequence>
+    </UI>
+    <UIRef Id="WixUI_Common" />
+
     <!-- First-boot enrollment: `sentinelgo enroll` writes enrollment.json
          next to config.json (and does nothing when the agent already has a
          config). Deferred and elevated, after the files and folders are in
@@ -192,8 +274,21 @@
     <SetProperty Id="EnrollFromInstaller"
                  Value="&quot;[#AgentExe]&quot; enroll -from-installer &quot;[OriginalDatabase]&quot; -config &quot;[CONFIGFOLDER]config.json&quot;"
                  Before="EnrollFromInstaller" Sequence="execute"
-                 Condition="NOT ENROLLMENT_TOKEN AND NOT REMOVE" />
+                 Condition="NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT REMOVE" />
     <CustomAction Id="EnrollFromInstaller" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec64"
+                  Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+
+    <!-- A code typed into EnrollCodeDlg (#613): `sentinelgo enroll -code`
+         saves it with its console to enrollment.json, ranked like the
+         package's tag (it runs instead of EnrollFromInstaller; MSI
+         properties and the policy key win). A code it can't use (an http
+         console, no console) fails the install, which can then be run
+         again. Deferred and elevated, like EnrollAgent. -->
+    <SetProperty Id="EnrollFromCode"
+                 Value="&quot;[#AgentExe]&quot; enroll -code &quot;[ENROLLMENT_CODE]&quot; -console &quot;[ENROLLMENT_CONSOLE]&quot; -config &quot;[CONFIGFOLDER]config.json&quot;"
+                 Before="EnrollFromCode" Sequence="execute"
+                 Condition="ENROLLMENT_CODE AND NOT ENROLLMENT_TOKEN AND NOT REMOVE" />
+    <CustomAction Id="EnrollFromCode" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec64"
                   Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
 
     <!-- Consent mode (#581): with CONSENT_MODE set, `sentinelgo -consent-mode`
@@ -225,7 +320,8 @@
                   Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
     <InstallExecuteSequence>
       <Custom Action="EnrollAgent" After="InstallFiles" Condition="ENROLLMENT_TOKEN AND NOT REMOVE" />
-      <Custom Action="EnrollFromInstaller" After="InstallFiles" Condition="NOT ENROLLMENT_TOKEN AND NOT REMOVE" />
+      <Custom Action="EnrollFromInstaller" After="InstallFiles" Condition="NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT REMOVE" />
+      <Custom Action="EnrollFromCode" After="InstallFiles" Condition="ENROLLMENT_CODE AND NOT ENROLLMENT_TOKEN AND NOT REMOVE" />
       <Custom Action="SetConsentMode" After="InstallFiles" Condition="CONSENT_MODE AND NOT REMOVE" />
       <Custom Action="UninstallCheck" After="InstallInitialize" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>

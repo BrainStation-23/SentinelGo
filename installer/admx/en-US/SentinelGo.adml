@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                           revision="1.0" schemaVersion="1.0"
+                           xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>SentinelGo</displayName>
+  <description>Policies for the SentinelGo agent.</description>
+  <resources>
+    <stringTable>
+      <string id="SentinelGo">SentinelGo</string>
+      <string id="SUPPORTED_SentinelGoPolicyEnrollment">SentinelGo agent releases after 5.1.2</string>
+      <string id="Enrollment">Enroll the agent</string>
+      <string id="Enrollment_Help">Enrolls a SentinelGo agent installed from the generic MSI (sentinelgo-windows-amd64.msi) with the organization's console.
+
+Enrollment token: an enrollment token from the console (Settings, Enrollment). Group Policy and Intune give every targeted device the same value, so target one device with a single-use token, or use a token the console accepts from several devices.
+
+Then fill in either:
+- Console address: the console's https address, for example https://console.example.com. The agent reads the API address and key from it.
+- or API URL and API key: the https API URL and its public (anon) key, as the MSI's SERVER_URL and ANON_KEY properties take them.
+
+The agent reads this policy until it has enrolled, so the policy can be applied before or after the agent is installed. MSI properties (ENROLLMENT_TOKEN) win over it; it wins over a code the installer carries or one typed into it. An agent that has enrolled never reads it again, so changing or removing the policy doesn't move or unenroll it.
+
+Values are written to HKLM\SOFTWARE\Policies\SentinelGo.</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="Enrollment">
+        <textBox refId="EnrollmentToken">
+          <label>Enrollment token:</label>
+        </textBox>
+        <textBox refId="ConsoleURL">
+          <label>Console address (https://...):</label>
+        </textBox>
+        <text>Or, instead of the console address:</text>
+        <textBox refId="ServerURL">
+          <label>API URL (https://...):</label>
+        </textBox>
+        <textBox refId="AnonKey">
+          <label>API key (anon):</label>
+        </textBox>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>
