@@ -248,21 +248,21 @@ func TestGetSerialFromXrandrProps(t *testing.T) {
 
 	stubLinuxDisplayCommands(t, map[string]string{"xrandr --prop --query": out})
 
-	if got := getSerialFromXrandrProps("HDMI-A-1"); got != "XR98765" {
+	if got, _ := getSerialFromXrandrProps("HDMI-A-1"); got != "XR98765" {
 		t.Errorf("HDMI-A-1 serial = %q, want XR98765", got)
 	}
-	if got := getSerialFromXrandrProps("eDP-1"); got != "" {
+	if got, _ := getSerialFromXrandrProps("eDP-1"); got != "" {
 		t.Errorf("eDP-1 (invalid hex) serial = %q, want empty", got)
 	}
-	if got := getSerialFromXrandrProps("DP-1"); got != "" {
+	if got, _ := getSerialFromXrandrProps("DP-1"); got != "" {
 		t.Errorf("DP-1 (short EDID) serial = %q, want empty", got)
 	}
-	if got := getSerialFromXrandrProps("DP-9"); got != "" {
+	if got, _ := getSerialFromXrandrProps("DP-9"); got != "" {
 		t.Errorf("unknown connector serial = %q, want empty", got)
 	}
 
 	stubLinuxDisplayCommands(t, nil)
-	if got := getSerialFromXrandrProps("HDMI-A-1"); got != "" {
+	if got, _ := getSerialFromXrandrProps("HDMI-A-1"); got != "" {
 		t.Errorf("serial without xrandr = %q, want empty", got)
 	}
 }
@@ -270,10 +270,10 @@ func TestGetSerialFromXrandrProps(t *testing.T) {
 func TestSerialFromXrandrEDIDLine(t *testing.T) {
 	// An EDID whose only identity is zero yields no serial.
 	zero := make([]byte, 128)
-	if s, ok := serialFromXrandrEDIDLine("EDID: " + hex.EncodeToString(zero)); ok {
+	if s, _, ok := serialFromXrandrEDIDLine("EDID: " + hex.EncodeToString(zero)); ok {
 		t.Errorf("all-zero EDID produced serial %q", s)
 	}
-	if _, ok := serialFromXrandrEDIDLine("Broadcast RGB: Automatic"); ok {
+	if _, _, ok := serialFromXrandrEDIDLine("Broadcast RGB: Automatic"); ok {
 		t.Error("non-EDID line accepted")
 	}
 }
@@ -388,7 +388,7 @@ func TestApplyEDIDDecodeFallback_SkippedWhenComplete(t *testing.T) {
 }
 
 func TestEDIDDecoders_EdgeCases(t *testing.T) {
-	if got := parseEDIDSerial(make([]byte, 4)); got != "" {
+	if got, _ := parseEDIDSerial(make([]byte, 4)); got != "" {
 		t.Errorf("parseEDIDSerial(short) = %q", got)
 	}
 	if got := generateEDIDHash(make([]byte, 4)); got != "" {
@@ -404,14 +404,14 @@ func TestEDIDDecoders_EdgeCases(t *testing.T) {
 	// Numeric serial field (bytes 12-15) used when no 0xFF descriptor exists.
 	e := makeEDID(0x10, 0xAC, 1, 30, 0, 0, [18]byte{}, "", "")
 	e[12], e[13] = 0x39, 0x30 // 12345 little-endian
-	if got := parseEDIDSerial(e); got != "12345" {
+	if got, _ := parseEDIDSerial(e); got != "12345" {
 		t.Errorf("numeric serial = %q, want 12345", got)
 	}
 
 	// Placeholder descriptor serials are rejected and fall through.
 	for _, placeholder := range []string{"0123456789", "1234567890", "ABC"} {
 		e := makeEDID(0x10, 0xAC, 1, 30, 0, 0, [18]byte{}, "", placeholder)
-		if got := parseEDIDSerial(e); got == placeholder {
+		if got, _ := parseEDIDSerial(e); got == placeholder {
 			t.Errorf("placeholder serial %q accepted", placeholder)
 		}
 	}
@@ -530,13 +530,13 @@ func TestGetSerialFromXrandrProps_MultiLineEDID(t *testing.T) {
 	}
 	stubLinuxDisplayCommands(t, map[string]string{"xrandr --prop --query": out})
 
-	if got := getSerialFromXrandrProps("HDMI-1"); got != "CN0XR12345" {
+	if got, _ := getSerialFromXrandrProps("HDMI-1"); got != "CN0XR12345" {
 		t.Errorf("HDMI-1 serial = %q, want CN0XR12345", got)
 	}
-	if got := getSerialFromXrandrProps("eDP-1"); got != "OTHER0001" {
+	if got, _ := getSerialFromXrandrProps("eDP-1"); got != "OTHER0001" {
 		t.Errorf("eDP-1 serial = %q, want OTHER0001", got)
 	}
-	if got := getSerialFromXrandrProps("DP-1"); got != "" {
+	if got, _ := getSerialFromXrandrProps("DP-1"); got != "" {
 		t.Errorf("DP-1 (no EDID) serial = %q, want empty", got)
 	}
 }
@@ -646,5 +646,30 @@ func TestEDIDDecodeLine_QuotedAndNumeric(t *testing.T) {
 	applyEDIDDecodeLine(&d, "    Display Product Name: 'PRO AP241'")
 	if d.Model != "PRO AP241" {
 		t.Errorf("Model = %q, want PRO AP241", d.Model)
+	}
+}
+
+// The EDID hash is flagged synthetic wherever it is taken: applyEDIDData
+// sets it before the fallbacks run, and xrandr's EDID property can give it
+// too. A serial the EDID carries isn't synthetic.
+func TestEDIDHashIsSynthetic(t *testing.T) {
+	noSerial := make([]byte, 128)
+	noSerial[8], noSerial[9] = 0x10, 0xAC
+	var d shared.Display
+	applyEDIDData(&d, noSerial)
+	if d.SerialNumber == "" || !d.SerialSynthetic {
+		t.Errorf("no serial in the EDID: serial %q, synthetic %v; want a hash flagged synthetic", d.SerialNumber, d.SerialSynthetic)
+	}
+
+	withSerial := append([]byte(nil), noSerial...)
+	withSerial[12] = 0x39 // the numeric serial field
+	d = shared.Display{}
+	applyEDIDData(&d, withSerial)
+	if d.SerialNumber == "" || d.SerialSynthetic {
+		t.Errorf("numeric serial: serial %q, synthetic %v; want it, not synthetic", d.SerialNumber, d.SerialSynthetic)
+	}
+
+	if s, synthetic, ok := serialFromXrandrEDIDLine("EDID: " + hex.EncodeToString(noSerial)); !ok || s == "" || !synthetic {
+		t.Errorf("xrandr EDID without a serial: %q synthetic %v ok %v", s, synthetic, ok)
 	}
 }

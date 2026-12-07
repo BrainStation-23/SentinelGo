@@ -157,7 +157,7 @@ func saveInstallerSource(cfg *config.Config, src enrollment.Source, stdout, stde
 		_, _ = fmt.Fprintf(stderr, "enroll: %v\n", err)
 		return 1
 	}
-	_, _ = fmt.Fprintf(stdout, "Saved the enrollment code from %s to %s; the agent enrolls with %s when its service starts.\n", src.Origin, path, src.ConsoleURL)
+	_, _ = fmt.Fprintf(stdout, "Saved the enrollment code for %s from %s to %s. The agent uses it when its service starts, unless MSI properties, a policy key or managed preferences supply a token, which win.\n", src.ConsoleURL, src.Origin, path)
 	return 0
 }
 

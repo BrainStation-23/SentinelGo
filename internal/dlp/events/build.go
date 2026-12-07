@@ -88,9 +88,19 @@ func excerpt(content string, span [2]int) string {
 }
 
 // DedupeKey groups repeats of the same copy by the same user and session
-// under the same policy and action; anything else is a separate event.
+// under the same policy and action, to the same upload host with the same
+// scan status; anything else is a separate event. The host and status keep
+// apart events that carry no content, such as uploads the proxy couldn't
+// inspect, which differ only in where they went and why.
 func (e Event) DedupeKey() string {
-	return strings.Join([]string{e.ContentSHA256, e.PolicyID, e.Action, e.User, e.SessionID}, "\x00")
+	var host, status string
+	if e.Destination != nil {
+		host = e.Destination.Host
+	}
+	if e.Scan != nil {
+		status = e.Scan.Status
+	}
+	return strings.Join([]string{e.ContentSHA256, e.PolicyID, e.Action, e.User, e.SessionID, host, status}, "\x00")
 }
 
 // NewID returns a random (version 4) UUID.

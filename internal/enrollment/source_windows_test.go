@@ -78,6 +78,7 @@ func TestPlatformSource_PolicyKeyInvalid(t *testing.T) {
 		"http server":    {"EnrollmentToken": "tok", "ServerURL": "http://api.example.com", "AnonKey": "a"},
 		"http console":   {"EnrollmentToken": "tok", "ConsoleURL": "http://console.example.com"},
 		"console + half": {"EnrollmentToken": "tok", "ConsoleURL": "https://console.example.com", "ServerURL": "https://api.example.com"},
+		"console + both": {"EnrollmentToken": "tok", "ConsoleURL": "https://console.example.com", "ServerURL": "https://api.example.com", "AnonKey": "a"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			set := testPolicyKey(t)
@@ -103,6 +104,22 @@ func TestPlatformSource_PolicyKeyInvalid(t *testing.T) {
 		}
 		if _, err := platformSource(); err == nil || errors.Is(err, ErrNoToken) {
 			t.Errorf("a DWORD ServerURL was accepted: %v", err)
+		}
+	})
+
+	// Without a token the key doesn't count, whatever else is in it.
+	t.Run("dword without token", func(t *testing.T) {
+		testPolicyKey(t)("AnonKey", "a")
+		k, err := registry.OpenKey(registry.CURRENT_USER, policyPath, registry.SET_VALUE)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = k.Close() }()
+		if err := k.SetDWordValue("ServerURL", 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := platformSource(); !errors.Is(err, ErrNoToken) {
+			t.Errorf("platformSource = %v, want ErrNoToken", err)
 		}
 	})
 }

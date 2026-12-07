@@ -161,6 +161,10 @@ type Service struct {
 	// eventsFor is the policy version uninspectable uploads are reported
 	// under as events, nil while the bundle doesn't ask for them (#527).
 	eventsFor atomic.Pointer[string]
+	// reports hands uninspectable events to the goroutine that emits them,
+	// while the proxy runs: the sink writes to the event queue's database,
+	// and the proxy's goroutines and the watchdog must not wait for it.
+	reports atomic.Pointer[chan events.Event]
 
 	// The transparent listeners the Linux backstop redirects TCP to, and
 	// their ports (zero when there are none). Set in startLocked before the
@@ -216,6 +220,9 @@ func (s *Service) Apply(_ context.Context, c *policy.Compiled) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c == nil || !c.Modules.Files.InspectsUploads() {
+		// A connection accepted before the stop can still report a failed
+		// handshake; it must not become an event once inspection is off.
+		s.eventsFor.Store(nil)
 		if s.running {
 			s.stopLocked()
 		}
@@ -262,7 +269,41 @@ func (s *Service) reportUninspectable(host, reason string, n uint64, at time.Tim
 	if v == nil || s.opts.Sink == nil || reason == ReasonTooLarge {
 		return
 	}
-	s.opts.Sink.Emit(UninspectableEvent(*v, host, reason, n, at))
+	ch := s.reports.Load()
+	if ch == nil {
+		return // stopped
+	}
+	select {
+	case *ch <- UninspectableEvent(*v, host, reason, n, at):
+	default:
+		log.Printf("DLP: dropped an uninspectable-upload event: the event queue is behind")
+	}
+}
+
+// reportQueue is how many uninspectable events may wait for the sink. One
+// is at most one per host and reason per reportEvery, so it only fills
+// when the event queue's database is stuck.
+const reportQueue = 64
+
+// emitReports sends queued uninspectable events to the sink until ctx ends,
+// then the ones still queued.
+func (s *Service) emitReports(ctx context.Context, ch chan events.Event) {
+	defer s.wg.Done()
+	for {
+		select {
+		case ev := <-ch:
+			s.opts.Sink.Emit(ev)
+		case <-ctx.Done():
+			for {
+				select {
+				case ev := <-ch:
+					s.opts.Sink.Emit(ev)
+				default:
+					return
+				}
+			}
+		}
+	}
 }
 
 // UninspectableEvent is the event for n uploads to host that couldn't be
@@ -333,7 +374,8 @@ func (s *Service) startLocked() {
 		Inspector: NewInspector(s.decider, spill),
 		PAC:       func() []byte { return *s.pac.Load() },
 
-		Uninspectable: s.reportUninspectable,
+		Uninspectable:   s.reportUninspectable,
+		UninspectableOn: func() bool { return s.eventsFor.Load() != nil },
 	}
 	if t := s.opts.ProxyTestOptions; t != nil {
 		o.UpstreamRoots, o.AllowLocalTargets = t.UpstreamRoots, t.AllowLocalTargets
@@ -354,6 +396,12 @@ func (s *Service) startLocked() {
 	s.cancel, s.running = cancel, true
 	s.healthy.Store(true)
 	proxy := s.proxy
+	if s.opts.Sink != nil {
+		ch := make(chan events.Event, reportQueue)
+		s.reports.Store(&ch)
+		s.wg.Add(1)
+		go s.emitReports(ctx, ch)
+	}
 	s.wg.Add(2)
 	go func() {
 		defer s.wg.Done()
@@ -377,6 +425,7 @@ func (s *Service) stopLocked() {
 		_ = l.Close()
 	}
 	s.wg.Wait()
+	s.reports.Store(nil)
 	s.tlns, s.tports = nil, RedirectPorts{}
 	if s.direct != nil {
 		s.direct.stop(DirectBlockInactive, *s.mode.Load())

@@ -4,6 +4,7 @@ package sanitize
 
 import (
 	"bytes"
+	"net/url"
 	"strings"
 )
 
@@ -17,6 +18,19 @@ var jsonNULEscape = []byte("\\u0000")
 // is written to a log.
 func ForLog(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\n", ""), "\r", "")
+}
+
+// URLForLog returns raw without its credentials, query and fragment, and
+// without line breaks, for a log line: a configured URL may carry a
+// password or a key in any of them. A value that doesn't parse as a URL is
+// replaced, not logged.
+func URLForLog(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "(invalid URL)"
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return ForLog(u.String())
 }
 
 // StripNUL removes NUL (U+0000) bytes from s. Postgres rejects NUL in text/jsonb

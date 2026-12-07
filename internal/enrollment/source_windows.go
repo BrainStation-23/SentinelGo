@@ -37,24 +37,33 @@ func platformSource() (Source, error) {
 	}
 	defer func() { _ = k.Close() }()
 
-	var v struct{ token, serverURL, anonKey, consoleURL string }
-	for name, dst := range map[string]*string{
-		"EnrollmentToken": &v.token,
-		"ServerURL":       &v.serverURL,
-		"AnonKey":         &v.anonKey,
-		"ConsoleURL":      &v.consoleURL,
-	} {
+	// The token first: without one the key is absent as far as enrollment
+	// goes, so a stray value next to it can't block a fallback source.
+	read := func(name string) (string, error) {
 		s, _, err := k.GetStringValue(name)
-		switch {
-		case errors.Is(err, registry.ErrNotExist):
-		case err != nil:
-			return Source{}, fmt.Errorf("reading %s value %s: %w", policyOrigin, name, err)
-		default:
-			*dst = s
+		if errors.Is(err, registry.ErrNotExist) {
+			return "", nil
 		}
+		if err != nil {
+			return "", fmt.Errorf("reading %s value %s: %w", policyOrigin, name, err)
+		}
+		return s, nil
+	}
+	var v struct{ token, serverURL, anonKey, consoleURL string }
+	if v.token, err = read("EnrollmentToken"); err != nil {
+		return Source{}, err
 	}
 	if v.token == "" {
 		return Source{}, ErrNoToken
+	}
+	for name, dst := range map[string]*string{
+		"ServerURL":  &v.serverURL,
+		"AnonKey":    &v.anonKey,
+		"ConsoleURL": &v.consoleURL,
+	} {
+		if *dst, err = read(name); err != nil {
+			return Source{}, err
+		}
 	}
 	return validate(Source{Token: v.token, ServerURL: v.serverURL, AnonKey: v.anonKey, ConsoleURL: v.consoleURL,
 		Via: ViaPolicy, Origin: policyOrigin})

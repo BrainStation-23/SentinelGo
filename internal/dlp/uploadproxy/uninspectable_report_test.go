@@ -180,6 +180,7 @@ func TestService_UninspectableEvents(t *testing.T) {
 	s.proxy.uninsp.add("b.example.com", ReasonTLSUntrusted)
 	s.proxy.uninsp.add("c.example.com", ReasonTooLarge)
 	s.proxy.uninsp.add("d.example.com", ReasonWebSocket)
+	eventually(t, "the events", func() bool { return len(uninspectableEvents(sink)) >= 2 })
 	evs := uninspectableEvents(sink)
 	if len(evs) != 2 || evs[0].Destination.Host != "b.example.com" || evs[0].Scan.Status != "uninspectable:tls_untrusted" ||
 		evs[1].Scan.Status != "uninspectable:websocket" || evs[0].PolicyVersion != c.Version {
@@ -201,4 +202,89 @@ func uninspectableEvents(s *recordingSink) []events.Event {
 		}
 	}
 	return out
+}
+
+// A host evicted from the full list and back within its period waits for
+// the period's end, like any repeat: one event per host and reason per
+// period, eviction or not.
+func TestUninspectable_EvictedKeepsPeriod(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	now := t0
+	var l reportLog
+	u := newUninspectable(func() time.Time { return now }, l.report)
+	u.add("old.example.com", ReasonWebSocket)
+	for i := 0; i < maxUninspectableHosts; i++ { // the last one evicts old
+		now = now.Add(time.Second)
+		u.add(fmt.Sprintf("h%02d.example.com", i), ReasonWebSocket)
+	}
+	l.take()
+	now = now.Add(time.Second)
+	u.add("old.example.com", ReasonWebSocket) // back, within its period
+	if got := l.take(); containsHost(got, "old.example.com") {
+		t.Fatalf("back within the period, reported at once: %+v", got)
+	}
+	now = t0.Add(reportEvery)
+	u.flush()
+	got := l.take()
+	if !containsHost(got, "old.example.com") {
+		t.Fatalf("after the period: %+v; want old.example.com reported", got)
+	}
+}
+
+func containsHost(rs []reported, host string) bool {
+	for _, r := range rs {
+		if r.host == host {
+			return true
+		}
+	}
+	return false
+}
+
+// While reporting is off nothing is reported and no period starts: the
+// first upload after it comes on is reported at once, without the ones
+// from before.
+func TestUninspectable_ReportingOff(t *testing.T) {
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	var l reportLog
+	on := false
+	u := newUninspectable(func() time.Time { return now }, l.report).when(func() bool { return on })
+	u.add("a.example.com", ReasonWebSocket)
+	u.add("a.example.com", ReasonWebSocket)
+	u.flush()
+	if got := l.take(); len(got) != 0 {
+		t.Fatalf("reported while off: %+v", got)
+	}
+	on = true
+	now = now.Add(time.Minute)
+	u.add("a.example.com", ReasonWebSocket)
+	if got := l.take(); len(got) != 1 || got[0].n != 1 {
+		t.Fatalf("first after turning on: %+v; want one report of 1", got)
+	}
+}
+
+type blockingSink struct{ release chan struct{} }
+
+func (b blockingSink) Emit(events.Event) { <-b.release }
+
+// A stuck event queue doesn't hold up the proxy: reports are handed off,
+// and dropped once the hand-off is full.
+func TestService_ReportDoesNotBlock(t *testing.T) {
+	s, _ := newTestService(t, &fakeRedirector{}, &fakeTruster{})
+	sink := blockingSink{release: make(chan struct{})}
+	s.opts.Sink = sink
+	withEvents := strings.Replace(inspectionBundle(`"drive.example.com"`), `"bypass"`, `"uninspectable_events": true, "bypass"`, 1)
+	s.Apply(context.Background(), compileBundle(t, withEvents))
+	defer close(sink.release) // before Stop, which waits for the emitter
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 2*reportQueue; i++ {
+			s.reportUninspectable(fmt.Sprintf("h%d.example.com", i), ReasonWebSocket, 1, time.Now())
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reporting blocked on the sink")
+	}
 }

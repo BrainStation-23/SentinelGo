@@ -17,6 +17,15 @@ Changes from upstream, all in `certificate_tag.go`:
 - the command-line flags and `main()` were removed, with the imports only they
   used (`flag`, `io/ioutil`, `encoding/hex`, `os`, `strings`);
 - `gofmt -s` (comment indentation only), which CI checks on every file.
+- malformed input is an error, not a panic, an endless loop or a runaway
+  allocation (#623 review): the MSI parser checks every sector, FAT index and
+  directory entry against the file, bounds the DIFAT count and stream sizes by
+  the file's size, and stops a directory chain that repeats; `lengthAsn1`
+  checks its input's length and reads up to four length bytes (upstream: two),
+  so a SignedData of 64 KiB or more reads back. Each change is marked
+  `SentinelGo:` in the code, and the file's header says it was modified.
+
+`ReadTag` in `tag.go` also turns any panic left in the parser into an error.
 
 `tag.go` is SentinelGo's, not upstream's: the exported entry points.
 

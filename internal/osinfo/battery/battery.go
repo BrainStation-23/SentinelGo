@@ -142,7 +142,13 @@ func readLinuxBatteries(root string) ([]shared.Battery, bool) {
 			}
 			return strings.TrimSpace(string(b))
 		}
-		if read("type") != "Battery" || strings.EqualFold(read("scope"), "Device") {
+		// The type decides whether this is a battery at all: if it can't be
+		// read, the list would be wrong, so the collection fails instead.
+		typ, err := os.ReadFile(filepath.Join(dir, "type")) // #nosec G304 -- fixed sysfs file under the power_supply root
+		if err != nil {
+			return nil, false
+		}
+		if strings.TrimSpace(string(typ)) != "Battery" || strings.EqualFold(read("scope"), "Device") {
 			continue
 		}
 		bats = append(bats, linuxBattery(read))

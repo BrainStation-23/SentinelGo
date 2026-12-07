@@ -3,7 +3,9 @@
 package gpu
 
 import (
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"sentinelgo/internal/osinfo/shared"
@@ -57,11 +59,22 @@ func hexID(s string) string {
 	return strings.TrimPrefix(s, "0X")
 }
 
-// normalizeBusID turns "00000000:01:00.0" or "0000:01:00.0" into "01:00.0".
+// normalizeBusID turns a PCI address into domain:bus:device.function with
+// a four-digit domain, as sysfs names it: "00000000:01:00.0" (nvidia-smi),
+// "0000:01:00.0" and "01:00.0" (lspci, which leaves out domain 0) all give
+// "0000:01:00.0", and the domain is kept, so 0001:01:00.0 stays apart.
 func normalizeBusID(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
-	if parts := strings.Split(s, ":"); len(parts) == 3 {
-		return parts[1] + ":" + parts[2]
+	parts := strings.Split(s, ":")
+	switch len(parts) {
+	case 2:
+		return "0000:" + s
+	case 3:
+		domain, err := strconv.ParseUint(parts[0], 16, 32)
+		if err != nil {
+			return s
+		}
+		return fmt.Sprintf("%04x:%s:%s", domain, parts[1], parts[2])
 	}
 	return s
 }

@@ -48,6 +48,10 @@ type Options struct {
 	// Uninspectable, when set, is told about uploads to intercepted hosts
 	// that couldn't be inspected, folded per host and reason (#527).
 	Uninspectable Report
+	// UninspectableOn, when set, says whether Uninspectable wants reports
+	// right now. While it says no, uploads are counted but no reporting
+	// period starts, so the first one after it says yes is reported at once.
+	UninspectableOn func() bool
 }
 
 // Stats are the proxy's counters.
@@ -102,7 +106,7 @@ func New(o Options) *Proxy {
 		opts:     o,
 		dialer:   d,
 		resolver: net.DefaultResolver,
-		uninsp:   newUninspectable(nil, o.Uninspectable),
+		uninsp:   newUninspectable(nil, o.Uninspectable).when(o.UninspectableOn),
 		transport: &http.Transport{
 			Proxy:               nil, // never chain to an environment proxy: no loops
 			DialContext:         d.DialContext,

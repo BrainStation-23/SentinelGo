@@ -198,9 +198,12 @@ func validate(s Source) (Source, error) {
 		if s.Token == "" {
 			return Source{}, fmt.Errorf("%s: an enrollment code is required", s.Origin)
 		}
-		if s.ServerURL == "" && s.AnonKey == "" {
-			return s, nil
+		// The console's discovery document supplies the API; a source that
+		// also names one would have it silently win over the console.
+		if s.ServerURL != "" || s.AnonKey != "" {
+			return Source{}, fmt.Errorf("%s: set either the console URL or the server URL and API key, not both", s.Origin)
 		}
+		return s, nil
 	}
 	if s.Token == "" || s.ServerURL == "" || s.AnonKey == "" {
 		return Source{}, fmt.Errorf("%s: enrollment token, server URL and API key are all required", s.Origin)

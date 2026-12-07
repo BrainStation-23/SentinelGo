@@ -185,7 +185,7 @@ func buildLinuxDisplay(name string, xr xrandrInfo) (shared.Display, bool) {
 // applyEDIDData populates display from a validated EDID blob.
 func applyEDIDData(display *shared.Display, edidData []byte) {
 	display.Manufacturer = parseEDIDManufacturer(edidData)
-	display.SerialNumber = parseEDIDSerial(edidData)
+	display.SerialNumber, display.SerialSynthetic = parseEDIDSerial(edidData)
 	display.Model = parseEDIDModel(edidData)
 	display.Size = parseEDIDSize(edidData)
 	display.Year = parseEDIDYear(edidData)
@@ -300,8 +300,8 @@ func edidDecodeFieldValue(line string) (string, bool) {
 // two aren't the panel's own serial, so they set SerialSynthetic (#610).
 func applyLinuxSerialFallbacks(display *shared.Display, connectorName string, edidData []byte, hasEDID bool) {
 	if isUnknownOrEmpty(display.SerialNumber) {
-		if xrandrSerial := getSerialFromXrandrProps(connectorName); xrandrSerial != "" {
-			display.SerialNumber = xrandrSerial
+		if xrandrSerial, synthetic := getSerialFromXrandrProps(connectorName); xrandrSerial != "" {
+			display.SerialNumber, display.SerialSynthetic = xrandrSerial, synthetic
 		}
 	}
 
@@ -413,17 +413,21 @@ func parseEDIDManufacturer(edid []byte) string {
 	return fmt.Sprintf("%c%c%c", v1+64, v2+64, v3+64)
 }
 
-func parseEDIDSerial(edid []byte) string {
+// parseEDIDSerial returns the monitor's serial from its EDID: the
+// descriptor's text, else the numeric serial field, else a hash of the EDID
+// (#610), which isn't the monitor's own serial, so synthetic is true.
+func parseEDIDSerial(edid []byte) (serial string, synthetic bool) {
 	if len(edid) < 16 {
-		return ""
+		return "", false
 	}
 	if serial := findEDIDDescriptorSerial(edid); serial != "" {
-		return serial
+		return serial, false
 	}
 	if serial := edidSerialNumberField(edid); serial != "" {
-		return serial
+		return serial, false
 	}
-	return generateEDIDHash(edid)
+	hash := generateEDIDHash(edid)
+	return hash, hash != ""
 }
 
 // findEDIDDescriptorSerial scans the 18-byte monitor descriptor blocks
@@ -565,10 +569,12 @@ func parseEDIDSize(edid []byte) float64 {
 	return math.Sqrt(h*h+v*v) / 2.54
 }
 
-func getSerialFromXrandrProps(connectorName string) string {
+// getSerialFromXrandrProps returns the serial in connectorName's EDID
+// property, and whether it is a synthetic one (see parseEDIDSerial).
+func getSerialFromXrandrProps(connectorName string) (serial string, synthetic bool) {
 	output, err := displayRunCommand("xrandr", "--prop", "--query")
 	if err != nil {
-		return ""
+		return "", false
 	}
 	currentConnector := ""
 	lines := strings.Split(output, "\n")
@@ -588,11 +594,11 @@ func getSerialFromXrandrProps(connectorName string) string {
 			line, consumed = joinXrandrEDIDHexLines(line, lines[i+1:])
 			i += consumed
 		}
-		if serial, ok := serialFromXrandrEDIDLine(line); ok {
-			return serial
+		if serial, synthetic, ok := serialFromXrandrEDIDLine(line); ok {
+			return serial, synthetic
 		}
 	}
-	return ""
+	return "", false
 }
 
 // xrandrConnectorLine reports whether line starts a new connector section in
@@ -641,26 +647,27 @@ func isHexString(s string) bool {
 }
 
 // serialFromXrandrEDIDLine decodes an "EDID: <hex>" property line and
-// extracts its serial number, if the EDID blob is long enough and valid.
-func serialFromXrandrEDIDLine(line string) (string, bool) {
+// extracts its serial number, if the EDID blob is long enough and valid, and
+// whether it is synthetic (see parseEDIDSerial).
+func serialFromXrandrEDIDLine(line string) (serial string, synthetic, ok bool) {
 	if !strings.Contains(line, "EDID:") {
-		return "", false
+		return "", false, false
 	}
 	parts := strings.SplitN(line, ":", 2)
 	if len(parts) != 2 {
-		return "", false
+		return "", false, false
 	}
 	edidHex := strings.ReplaceAll(strings.TrimSpace(parts[1]), "\n", "")
 	edidHex = strings.ReplaceAll(edidHex, " ", "")
 	edidData, err := hex.DecodeString(edidHex)
 	if err != nil || len(edidData) <= 16 {
-		return "", false
+		return "", false, false
 	}
-	serial := parseEDIDSerial(edidData)
+	serial, synthetic = parseEDIDSerial(edidData)
 	if serial == "" || serial == "Unknown" {
-		return "", false
+		return "", false, false
 	}
-	return serial, true
+	return serial, synthetic, true
 }
 
 func getSerialFromDMI() string {

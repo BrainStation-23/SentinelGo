@@ -119,7 +119,7 @@ func FuzzEDIDDecodeLine(f *testing.F) {
 		d := shared.Display{SerialNumber: "Unknown", Model: "Unknown"}
 		applyEDIDDecodeLine(&d, line)
 		_, _ = edidDecodeFieldValue(line)
-		if serial, ok := serialFromXrandrEDIDLine(line); ok {
+		if serial, _, ok := serialFromXrandrEDIDLine(line); ok {
 			assertPrintableASCII(t, "xrandr serial", serial)
 		}
 	})

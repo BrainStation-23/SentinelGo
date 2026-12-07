@@ -350,3 +350,19 @@ func TestIsOurCA(t *testing.T) {
 		t.Error("isOurCA")
 	}
 }
+
+// Turning inspection off stops uninspectable reports at once: a connection
+// accepted before the stop can still fail its handshake afterwards.
+func TestService_DisableClearsEventVersion(t *testing.T) {
+	s, _ := newTestService(t, &fakeRedirector{}, &fakeTruster{})
+	v := "v1"
+	s.eventsFor.Store(&v)
+	s.Apply(context.Background(), nil)
+	if s.eventsFor.Load() != nil {
+		t.Fatal("eventsFor still set after inspection was turned off")
+	}
+	s.reportUninspectable("drive.example.com", "websocket", 1, time.Now())
+	if evs := s.opts.Sink.(*recordingSink).events(); len(evs) != 0 {
+		t.Errorf("events after inspection was turned off: %+v", evs)
+	}
+}

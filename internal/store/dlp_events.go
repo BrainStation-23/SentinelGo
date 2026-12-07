@@ -75,9 +75,10 @@ func (s *DLPEventStore) SetLimits(maxRows int, maxBytes int64) {
 	s.maxRows, s.maxBytes = maxRows, maxBytes
 }
 
-// Add queues ev, or bumps repeat_count on a queued event with the same
-// content and policy from the last DLPDedupeWindow. It reports whether ev was
-// merged into an existing row.
+// Add queues ev, or adds its repeat count (at least 1) to a queued event
+// with the same dedupe key from the last DLPDedupeWindow: one event can
+// stand for a batch of occurrences. It reports whether ev was merged into
+// an existing row.
 func (s *DLPEventStore) Add(ev events.Event) (merged bool, err error) {
 	data, err := json.Marshal(ev)
 	if err != nil {
@@ -91,9 +92,9 @@ func (s *DLPEventStore) Add(ev events.Event) (merged bool, err error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.Exec(`UPDATE dlp_event_queue SET repeat_count = repeat_count + 1
+	res, err := tx.Exec(`UPDATE dlp_event_queue SET repeat_count = repeat_count + ?
 		WHERE id = (SELECT id FROM dlp_event_queue WHERE dedupe_key = ? AND stored_at >= ? ORDER BY id DESC LIMIT 1)`,
-		ev.DedupeKey(), now-int64(DLPDedupeWindow/time.Second))
+		max(1, ev.RepeatCount), ev.DedupeKey(), now-int64(DLPDedupeWindow/time.Second))
 	if err != nil {
 		return false, fmt.Errorf("dedupe DLP event: %w", err)
 	}
