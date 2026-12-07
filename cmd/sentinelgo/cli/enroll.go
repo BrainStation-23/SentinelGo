@@ -19,73 +19,94 @@ import (
 // signature tag or file name (a console download), and the agent asks that
 // console for its API when it enrolls. With -code (#613), it is a code
 // typed into the MSI's dialog, with its console in the pasted
-// https://<console>#<code> or in -console.
+// https://<console>#<code> or in -console. The Linux packages (#627) run
+// -token with -console or -server-url and -anon-key from their environment.
 const EnrollCommand = "enroll"
 
-// enrollSupported is enrollment.Supported; a var so tests can run the
-// command as any platform.
-var enrollSupported = enrollment.Supported
+// enrollFlags are `sentinelgo enroll`'s flags.
+type enrollFlags struct {
+	token, serverURL, anonKey, fromInstaller, code, console, cfgPath string
+}
 
-// RunEnroll runs `sentinelgo enroll -token TOKEN|- -server-url URL
-// -anon-key KEY [-config PATH]`, `sentinelgo enroll -from-installer PATH
-// [-config PATH]` or `sentinelgo enroll -code CODE|- [-console URL] [-config
-// PATH]` and returns the exit code. With -token - or -code -, the secret is
-// read from stdin, so it doesn't show in the process list.
+// RunEnroll runs `sentinelgo enroll -token TOKEN|- (-server-url URL
+// -anon-key KEY | -console URL) [-config PATH]`, `sentinelgo enroll
+// -from-installer PATH [-config PATH]` or `sentinelgo enroll -code CODE|-
+// [-console URL] [-config PATH]` and returns the exit code. With -token -
+// or -code -, the secret is read from stdin, so it doesn't show in the
+// process list.
 func RunEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	token := fs.String("token", "", "the single-use enrollment token, or - to read it from stdin")
-	serverURL := fs.String("server-url", "", "the API URL (https)")
-	anonKey := fs.String("anon-key", "", "the API's public (anon) key")
-	fromInstaller := fs.String("from-installer", "", "the installer package (.msi or .pkg) whose signature tag or file name carries the enrollment code")
-	code := fs.String("code", "", "an enrollment code from the console: https://<console>#<code>, or a bare code with -console; - to read it from stdin")
-	console := fs.String("console", "", "the console's address, for a bare -code")
-	cfgPath := fs.String("config", "", "config.json of the install (default: the standard path)")
+	var f enrollFlags
+	fs.StringVar(&f.token, "token", "", "the single-use enrollment token, or - to read it from stdin")
+	fs.StringVar(&f.serverURL, "server-url", "", "the API URL (https)")
+	fs.StringVar(&f.anonKey, "anon-key", "", "the API's public (anon) key")
+	fs.StringVar(&f.fromInstaller, "from-installer", "", "the installer package (.msi or .pkg) whose signature tag or file name carries the enrollment code")
+	fs.StringVar(&f.code, "code", "", "an enrollment code from the console: https://<console>#<code>, or a bare code with -console; - to read it from stdin")
+	fs.StringVar(&f.console, "console", "", "the console's address, for a bare -code or a -token without -server-url")
+	fs.StringVar(&f.cfgPath, "config", "", "config.json of the install (default: the standard path)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *code != "" || *console != "" {
-		if *token != "" || *serverURL != "" || *anonKey != "" || *fromInstaller != "" {
-			_, _ = fmt.Fprintln(stderr, "enroll: -code takes no -token, -server-url, -anon-key or -from-installer")
+	switch {
+	case f.code != "" || (f.console != "" && f.token == ""):
+		return enrollWithCode(f, stdin, stdout, stderr)
+	case f.fromInstaller != "":
+		if f.token != "" || f.serverURL != "" || f.anonKey != "" || f.console != "" {
+			_, _ = fmt.Fprintln(stderr, "enroll: -from-installer takes no -token, -server-url, -anon-key or -console")
 			return 2
 		}
-		if *code == "-" {
-			c, ok := readStdinLine(stdin, stderr, "code")
-			if !ok {
-				return 2
-			}
-			*code = c
-		}
-		if *code == "" {
-			_, _ = fmt.Fprintln(stderr, "usage: sentinelgo enroll -code CODE|- [-console URL] [-config PATH]")
-			return 2
-		}
-		return enrollFromCode(*code, *console, *cfgPath, stdout, stderr)
+		return enrollFromInstaller(f.fromInstaller, f.cfgPath, stdout, stderr)
 	}
-	if *fromInstaller != "" {
-		if *token != "" || *serverURL != "" || *anonKey != "" {
-			_, _ = fmt.Fprintln(stderr, "enroll: -from-installer takes no -token, -server-url or -anon-key")
+	return enrollWithToken(f, stdin, stdout, stderr)
+}
+
+// enrollWithCode checks -code's flags and saves the code.
+func enrollWithCode(f enrollFlags, stdin io.Reader, stdout, stderr io.Writer) int {
+	if f.token != "" || f.serverURL != "" || f.anonKey != "" || f.fromInstaller != "" {
+		_, _ = fmt.Fprintln(stderr, "enroll: -code takes no -token, -server-url, -anon-key or -from-installer")
+		return 2
+	}
+	if f.code == "-" {
+		c, ok := readStdinLine(stdin, stderr, "code")
+		if !ok {
 			return 2
 		}
-		return enrollFromInstaller(*fromInstaller, *cfgPath, stdout, stderr)
+		f.code = c
 	}
-	if *token == "-" {
+	if f.code == "" {
+		_, _ = fmt.Fprintln(stderr, "usage: sentinelgo enroll -code CODE|- [-console URL] [-config PATH]")
+		return 2
+	}
+	return enrollFromCode(f.code, f.console, f.cfgPath, stdout, stderr)
+}
+
+// enrollWithToken saves an admin's token (MSI properties, a Linux
+// package's environment, #627), with the API URL and key or the console
+// to discover them from. It ranks above every installer code.
+func enrollWithToken(f enrollFlags, stdin io.Reader, stdout, stderr io.Writer) int {
+	if f.token == "-" {
 		t, ok := readStdinLine(stdin, stderr, "token")
 		if !ok {
 			return 2
 		}
-		*token = t
+		f.token = t
 	}
-	if *token == "" || *serverURL == "" || *anonKey == "" {
-		_, _ = fmt.Fprintln(stderr, "usage: sentinelgo enroll -token TOKEN|- -server-url URL -anon-key KEY [-config PATH]")
+	withAPI := f.serverURL != "" && f.anonKey != ""
+	if f.token == "" || (f.console == "") != withAPI {
+		_, _ = fmt.Fprintln(stderr, "usage: sentinelgo enroll -token TOKEN|- (-server-url URL -anon-key KEY | -console URL) [-config PATH]")
+		return 2
+	}
+	if f.console != "" && (f.serverURL != "" || f.anonKey != "") {
+		_, _ = fmt.Fprintln(stderr, "enroll: -console takes no -server-url or -anon-key")
 		return 2
 	}
 
-	cfg, exit, ok := enrollTarget(*cfgPath, "This agent is already configured; the token isn't needed and wasn't saved.", stdout, stderr)
+	cfg, exit, ok := enrollTarget(f.cfgPath, "This agent is already configured; the token isn't needed and wasn't saved.", stdout, stderr)
 	if !ok {
 		return exit
 	}
-	path, err := enrollment.WriteToken(cfg, *token, *serverURL, *anonKey)
+	path, err := enrollment.WriteToken(cfg, f.token, f.serverURL, f.anonKey, f.console)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "enroll: %v\n", err)
 		return 1
@@ -163,8 +184,7 @@ func saveInstallerSource(cfg *config.Config, src enrollment.Source, stdout, stde
 
 // enrollTarget loads the install's config and checks that a token is
 // worth saving: ok is false, with the exit code, when the config can't be
-// read (1), the agent is already configured (0, printing configured), or
-// the platform has no token enrollment (1).
+// read (1) or the agent is already configured (0, printing configured).
 func enrollTarget(cfgPath, configured string, stdout, stderr io.Writer) (cfg *config.Config, code int, ok bool) {
 	load := loadDefaultConfig
 	if cfgPath != "" {
@@ -178,10 +198,6 @@ func enrollTarget(cfgPath, configured string, stdout, stderr io.Writer) (cfg *co
 	if !enrollment.Needed(cfg) {
 		_, _ = fmt.Fprintln(stdout, configured)
 		return nil, 0, false
-	}
-	if !enrollSupported() {
-		_, _ = fmt.Fprintf(stderr, "enroll: %v\n", enrollment.ErrUnsupportedPlatform)
-		return nil, 1, false
 	}
 	return cfg, 0, true
 }

@@ -4,16 +4,17 @@
 //
 // The token comes from the device's management system: MDM managed
 // preferences on macOS, the policy registry key on Windows (Intune or GPO,
-// #613), or enrollment.json next to config.json, which an installer can
-// write (the Windows MSI does, #358). A package downloaded
+// #613), /etc/sentinelgo/enrollment.json on Linux (#627), or
+// enrollment.json next to config.json, which an installer can write (the
+// Windows MSI and the Linux packages do, #358, #627). A package downloaded
 // from the console carries a single-use code and the console's address in
 // its signature tag or file name instead (#612); the API URL and key then
 // come from the console's discovery document. The backend binds each token
 // to one device, so a copied token is useless elsewhere.
 //
-// Precedence: MSI properties (enrollment.json written by `sentinelgo
-// enroll -token`), then the platform's managed settings (macOS managed
-// preferences, the Windows policy key), then the installer's tag, then its
+// Precedence: MSI or package properties (enrollment.json written by
+// `sentinelgo enroll -token`), then the platform's managed settings (macOS
+// managed preferences, the Windows policy key, the Linux admin file), then the installer's tag, then its
 // file name. A code typed into the MSI's dialog (#613) is used instead of
 // the tag and file name, at their level.
 package enrollment
@@ -44,14 +45,17 @@ const FileName = "enrollment.json"
 // Compliance-OS#543; Windows MDM identity and mdm_host, Compliance-OS#555).
 // It's public: the anon key gates it, the token authenticates the device.
 //
-// Request:  {token, serial, provisioning_udid, omadm_device_id, smbios_uuid, os, arch,
+// Request:  {token, serial, provisioning_udid, omadm_device_id, smbios_uuid,
 //
-//	build_flavor, build_features}
+//	machine_id, os, arch, build_flavor, build_features}
 //
 //	Every identity field is always sent, "" when unknown. provisioning_udid
 //	is filled on macOS; omadm_device_id and smbios_uuid on Windows (#398),
 //	where the backend's Windows MDM record has no serial. smbios_uuid is
-//	there whether or not the PC is in an MDM.
+//	there whether or not the PC is in an MDM. On Linux (#627) serial and
+//	smbios_uuid come from DMI, and machine_id from /etc/machine-id
+//	(HostIdentity); a VM can lack a serial or share a cloned UUID. Older
+//	backends ignore machine_id.
 //
 //	build_flavor and build_features are the build (#547), as in the info
 //	payload, so the backend can refuse a token issued for another build
@@ -71,6 +75,7 @@ const (
 	ViaProperties   = "properties"    // MSI properties / `sentinelgo enroll -token`
 	ViaManagedPrefs = "managed_prefs" // macOS MDM managed preferences
 	ViaPolicy       = "policy"        // the Windows policy registry key (#613)
+	ViaAdminFile    = "admin_file"    // /etc/sentinelgo/enrollment.json on Linux (#627)
 	ViaTag          = "tag"           // the MSI's signature tag
 	ViaFileName     = "file_name"     // the downloaded package's file name
 	ViaCodeEntry    = "code_entry"    // typed into the MSI's code dialog (#613)
@@ -103,7 +108,10 @@ type Identity struct {
 	Serial           string
 	ProvisioningUDID string // macOS
 	OMADMDeviceID    string // Windows: the OMA-DM DeviceID of the MDM enrollment
-	SMBIOSUUID       string // Windows
+	SMBIOSUUID       string // Windows and Linux
+	// MachineID is Linux's /etc/machine-id as an ID for this application
+	// only (HostIdentity, #627); the machine ID itself is never sent.
+	MachineID string
 }
 
 // Credentials is the backend's answer to a token exchange.
@@ -221,23 +229,6 @@ func validate(s Source) (Source, error) {
 // help; a new one will.
 var ErrRejected = errors.New("the enrollment token was rejected")
 
-// ErrUnsupportedPlatform means this OS has no token enrollment: the backend
-// issues enrollment tokens for macOS and Windows only, and refuses a Linux
-// device (Compliance-OS#1131). A Linux agent is installed with its own
-// config.json instead. No request is made, and retrying won't help (#563).
-var ErrUnsupportedPlatform = errors.New("token enrollment isn't supported on this platform; install with a per-device config.json")
-
-// goos is runtime.GOOS; a var so tests can check other platforms.
-var goos = runtime.GOOS
-
-// tokenEnrollmentSupported reports whether the backend enrolls this OS with
-// a token.
-func tokenEnrollmentSupported() bool { return goos != "linux" }
-
-// Supported reports whether this OS has token enrollment. `sentinelgo
-// enroll` checks it before saving a token that would never be used.
-func Supported() bool { return tokenEnrollmentSupported() }
-
 // rejected is the fingerprint of the last request the backend refused for
 // good (ErrRejected). The same request gets the same answer, so Enroll
 // doesn't send it again; a new token, server or device identity is a new
@@ -253,7 +244,7 @@ var rejected struct {
 func requestKey(src Source, id Identity) [sha256.Size]byte {
 	return sha256.Sum256([]byte(strings.Join([]string{
 		src.ServerURL, src.AnonKey, src.Token,
-		id.Serial, id.ProvisioningUDID, id.OMADMDeviceID, id.SMBIOSUUID,
+		id.Serial, id.ProvisioningUDID, id.OMADMDeviceID, id.SMBIOSUUID, id.MachineID,
 	}, "\x00")))
 }
 
@@ -279,15 +270,13 @@ func Exchange(ctx context.Context, src Source, id Identity) (Credentials, error)
 }
 
 func exchangeWith(ctx context.Context, src Source, id Identity, hc *http.Client) (Credentials, error) {
-	if !tokenEnrollmentSupported() {
-		return Credentials{}, ErrUnsupportedPlatform
-	}
 	body := map[string]any{
 		"token":             src.Token,
 		"serial":            id.Serial,
 		"provisioning_udid": id.ProvisioningUDID,
 		"omadm_device_id":   id.OMADMDeviceID,
 		"smbios_uuid":       id.SMBIOSUUID,
+		"machine_id":        id.MachineID,
 		"os":                runtime.GOOS,
 		"arch":              runtime.GOARCH,
 		"build_flavor":      buildflavor.Flavor,
@@ -368,9 +357,6 @@ func Enroll(ctx context.Context, cfg *config.Config, id Identity) error {
 	if err != nil {
 		return err
 	}
-	if !tokenEnrollmentSupported() {
-		return fmt.Errorf("found a token in %s: %w", src.Origin, ErrUnsupportedPlatform)
-	}
 	if src, err = Resolve(ctx, src); err != nil {
 		return err
 	}
@@ -392,8 +378,11 @@ func Enroll(ctx context.Context, cfg *config.Config, id Identity) error {
 // config directory, readable by SYSTEM/root only. Installers call it through
 // `sentinelgo enroll` (e.g. the generic MSI's custom action, #358). The file
 // is written to a temp name and renamed, so the agent never reads half of it.
-func WriteToken(cfg *config.Config, token, serverURL, anonKey string) (string, error) {
-	return writeSource(cfg, Source{Token: token, ServerURL: serverURL, AnonKey: anonKey, Via: ViaProperties, Origin: "the enrollment token"})
+// The token comes with the API URL and key, or with the console whose
+// discovery document supplies them (consoleURL, the Linux packages, #627).
+func WriteToken(cfg *config.Config, token, serverURL, anonKey, consoleURL string) (string, error) {
+	return writeSource(cfg, Source{Token: token, ServerURL: serverURL, AnonKey: anonKey, ConsoleURL: consoleURL,
+		Via: ViaProperties, Origin: "the enrollment token"})
 }
 
 // ErrAdminSourceExists means a token file from MSI properties is already

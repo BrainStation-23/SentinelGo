@@ -135,7 +135,7 @@ func TestWriteInstallerSource(t *testing.T) {
 		t.Errorf("replacing an installer code: %v", err)
 	}
 	// ...but not properties.
-	if _, err := WriteToken(cfg, "props", "https://api.example.com", "k"); err != nil {
+	if _, err := WriteToken(cfg, "props", "https://api.example.com", "k", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := WriteInstallerSource(cfg, tag); !errors.Is(err, ErrAdminSourceExists) {
