@@ -242,3 +242,11 @@ func TestViewerScriptParses(t *testing.T) {
 		t.Errorf("viewer script doesn't parse: %v\n%s", err, out)
 	}
 }
+
+// The Windows dialog names the console that asks.
+func TestTaskDialogText_Console(t *testing.T) {
+	d := &Details{Command: "Clear cache", RequestedBy: "Rahim", Console: "console.example.com"}
+	if got := taskDialogText(Ask{Title: "t", Details: d}).Content; !strings.Contains(got, "Console: console.example.com") {
+		t.Errorf("content doesn't name the console:\n%s", got)
+	}
+}

@@ -38,6 +38,9 @@ type Ask struct {
 type Details struct {
 	Command     string `json:"command"`
 	Description string `json:"description,omitempty"`
+	// Console is the host of the console the agent is enrolled with: who
+	// is asking.
+	Console string `json:"console,omitempty"`
 	// Phase is "approve" (IT asks) or "confirm" (the owner asked, an admin
 	// approved).
 	Phase            string `json:"phase,omitempty"`

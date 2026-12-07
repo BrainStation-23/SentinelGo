@@ -103,6 +103,14 @@
       <RegistrySearch Id="PolicyToken" Root="HKLM" Key="SOFTWARE\Policies\SentinelGo"
                       Name="EnrollmentToken" Type="raw" Bitness="always64" />
     </Property>
+    <!-- An agent config left by an earlier install (uninstalling keeps
+         C:\SentinelGo\.sentinelgo). The agent then keeps its enrollment and
+         ignores any new code, so the dialogs don't ask for one. -->
+    <Property Id="CONFIG_EXISTS">
+      <DirectorySearch Id="AgentConfigDir" Path="C:\SentinelGo\.sentinelgo" Depth="0">
+        <FileSearch Id="AgentConfigFile" Name="config.json" />
+      </DirectorySearch>
+    </Property>
     <!-- The device's uninstall token (#566), on the msiexec /x command line.
          Hidden and Secure like the enrollment token, and so is the check's
          command line that carries it. -->
@@ -239,9 +247,35 @@
           <Publish Event="EndDialog" Value="Return" />
         </Control>
       </Dialog>
+      <!-- A file named like a console download enrolls with the console in
+           its name, which the package's signature doesn't cover: anyone
+           can rename our installer. Before anything is installed, say so
+           and show the name, so the person sees which console it is and
+           can stop. MSI conditions can't take the file name apart, so the
+           whole path is shown. -->
+      <Dialog Id="ConsoleDownloadDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Check where this computer will be enrolled" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="This installer connects this computer to a SentinelGo console." />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Intro" Type="Text" X="20" Y="54" Width="330" Height="20" NoPrefix="yes"
+                 Text="The console's address is in this installer's file name (SentinelGo-&lt;console&gt;_&lt;code&gt;.msi):" />
+        <Control Id="FileName" Type="Text" X="20" Y="78" Width="330" Height="40" NoPrefix="yes" Text="[OriginalDatabase]" />
+        <Control Id="Warning" Type="Text" X="20" Y="126" Width="330" Height="70" NoPrefix="yes"
+                 Text="That console's administrators will see this computer's inventory and can manage it, including running commands with administrator rights. Anyone can rename this installer, so install it only if you got it from your organization and you recognize that console's address. Otherwise click Cancel." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Install" Type="PushButton" X="236" Y="243" Width="56" Height="17" ElevationShield="yes" Text="&amp;Install">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Default="yes" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
       <InstallUISequence>
         <Show Dialog="EnrollCodeDlg" Before="ProgressDlg"
-              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT (OriginalDatabase &gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;)" />
+              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT CONFIG_EXISTS AND NOT (OriginalDatabase &gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;)" />
+        <Show Dialog="ConsoleDownloadDlg" Before="ProgressDlg"
+              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT CONFIG_EXISTS AND OriginalDatabase &gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;" />
       </InstallUISequence>
     </UI>
     <UIRef Id="WixUI_Common" />

@@ -1,0 +1,1 @@
+- A double-clicked MSI named like a console download shows its file name, which holds the console's address, and asks before installing. A reinstall over an existing agent config skips the enrollment dialogs. Command approval prompts name the console that asks, on every platform (#623 review, #625)

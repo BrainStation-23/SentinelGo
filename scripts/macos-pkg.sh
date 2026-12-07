@@ -122,8 +122,12 @@ chown root:wheel /opt/sentinelgo /opt/sentinelgo/sentinelgo
 chmod 755 /opt/sentinelgo /opt/sentinelgo/sentinelgo
 # A console download carries its enrollment code and the console's address
 # in its file name (#612); $1 is the package being installed. Does nothing
-# (exit 0) for any other name, or an agent that already has a config.
-/opt/sentinelgo/sentinelgo enroll -from-installer "$1"
+# (exit 0) for any other name, or an agent that already has a config. A
+# failure here (a bad code, an unreadable config on an upgrade) must not
+# stop the install: preinstall already stopped the agent, and without the
+# step below the device would be left with none running.
+/opt/sentinelgo/sentinelgo enroll -from-installer "$1" ||
+  echo "sentinelgo: enroll -from-installer failed; installing without the package's code" >&2
 # Writes /Library/LaunchDaemons/com.sentinelgo.agent.plist, bootstraps and
 # starts it, and keeps a Developer ID signature (signs ad-hoc otherwise).
 /opt/sentinelgo/sentinelgo -install

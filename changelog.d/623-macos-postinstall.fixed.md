@@ -1,0 +1,1 @@
+- macOS: a failed `enroll -from-installer` step no longer aborts the package's postinstall, which used to leave the device with no running agent (#623 review)
