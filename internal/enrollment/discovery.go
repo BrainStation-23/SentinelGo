@@ -57,55 +57,79 @@ func normalizeConsoleURL(raw string) (string, error) {
 	return "https://" + u.Host + strings.TrimSuffix(u.EscapedPath(), "/"), nil
 }
 
-// Discover reads console's discovery document and returns the API URL and
-// key. Both the console and the API must be https.
-func Discover(ctx context.Context, console string) (serverURL, anonKey string, err error) {
-	console, err = normalizeConsoleURL(console)
+// Discovery is what a console's discovery document says.
+type Discovery struct {
+	ServerURL, AnonKey string
+	// Attestation and Intermediate are the broker's attestation of the
+	// console (#632), nil when the document has none.
+	Attestation, Intermediate *SignedStatement
+}
+
+// Discover reads console's discovery document: the API URL and key, which
+// must be https, and the console's broker attestation if it has one.
+func Discover(ctx context.Context, console string) (Discovery, error) {
+	console, err := normalizeConsoleURL(console)
 	if err != nil {
-		return "", "", err
+		return Discovery{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, console+DiscoveryPath, nil)
 	if err != nil {
-		return "", "", err
+		return Discovery{}, err
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := discoveryClient.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("asking %s for its API: %w", console, err)
+		return Discovery{}, fmt.Errorf("asking %s for its API: %w", console, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("asking %s for its API: HTTP %d", console, resp.StatusCode)
+		return Discovery{}, fmt.Errorf("asking %s for its API: HTTP %d", console, resp.StatusCode)
 	}
 	var doc struct {
-		Version     int    `json:"version"`
-		SupabaseURL string `json:"supabase_url"`
-		AnonKey     string `json:"anon_key"`
+		Version      int              `json:"version"`
+		SupabaseURL  string           `json:"supabase_url"`
+		AnonKey      string           `json:"anon_key"`
+		Attestation  *SignedStatement `json:"attestation"`
+		Intermediate *SignedStatement `json:"intermediate"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDiscoveryBody)).Decode(&doc); err != nil {
-		return "", "", fmt.Errorf("%s%s isn't a discovery document: %w", console, DiscoveryPath, err)
+		return Discovery{}, fmt.Errorf("%s%s isn't a discovery document: %w", console, DiscoveryPath, err)
 	}
 	if doc.Version != discoveryVersion {
-		return "", "", fmt.Errorf("%s%s has version %d; this agent reads version %d", console, DiscoveryPath, doc.Version, discoveryVersion)
+		return Discovery{}, fmt.Errorf("%s%s has version %d; this agent reads version %d", console, DiscoveryPath, doc.Version, discoveryVersion)
 	}
 	src, err := validate(Source{Token: "-", ServerURL: doc.SupabaseURL, AnonKey: doc.AnonKey, Origin: console + DiscoveryPath})
 	if err != nil {
-		return "", "", err
+		return Discovery{}, err
 	}
-	return src.ServerURL, src.AnonKey, nil
+	return Discovery{ServerURL: src.ServerURL, AnonKey: src.AnonKey, Attestation: doc.Attestation, Intermediate: doc.Intermediate}, nil
 }
+
+// timeNow is time.Now; a var for tests.
+var timeNow = time.Now
 
 // Resolve fills a source that names only a console with the API URL and
 // key from the console's discovery document. Other sources are returned
-// as they are.
+// as they are. A self-service source (an installer's file name or tag, a
+// typed code) needs the console's broker attestation too (#632): without
+// a valid one, ErrNotAttested, and nothing is sent to the console's API.
+// An admin channel that names a console (the policy key, a Linux
+// package's environment) needs none: the device's admin chose it.
 func Resolve(ctx context.Context, src Source) (Source, error) {
 	if src.ServerURL != "" || src.ConsoleURL == "" {
 		return src, nil
 	}
-	serverURL, anonKey, err := Discover(ctx, src.ConsoleURL)
+	d, err := Discover(ctx, src.ConsoleURL)
 	if err != nil {
 		return Source{}, fmt.Errorf("the token from %s: %w", src.Origin, err)
 	}
-	src.ServerURL, src.AnonKey = serverURL, anonKey
+	if src.fromInstaller() {
+		org, err := verifyAttestation(trustedRoots, d.Attestation, d.Intermediate, src.ConsoleURL, timeNow())
+		if err != nil {
+			return Source{}, fmt.Errorf("the code from %s: %w", src.Origin, err)
+		}
+		src.ConsoleOrg = org
+	}
+	src.ServerURL, src.AnonKey = d.ServerURL, d.AnonKey
 	return src, nil
 }

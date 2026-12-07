@@ -90,6 +90,15 @@ jobs:
       - name: Ensure shell scripts are executable
         run: chmod +x installation-doc/install.sh installation-doc/install.command scripts/*.sh
 
+      # The broker roots official builds trust for self-service enrollment
+      # (#632): public keys, in a repository variable rather than the source
+      # tree, so a build from source trusts no broker. Fails when the
+      # variable is empty or invalid: a release never ships without one.
+      - name: Pin the broker roots
+        env:
+          SENTINELGO_BROKER_ROOTS: ${{ vars.SENTINELGO_BROKER_ROOTS }}
+        run: go run ./scripts/broker roots -keys "$SENTINELGO_BROKER_ROOTS" -out internal/enrollment/brokerroots.go
+
       - name: Build all platforms
         run: make all VERSION="${GITHUB_REF#refs/tags/}"
 
