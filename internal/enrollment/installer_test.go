@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"sentinelgo/internal/thirdparty/certificatetag"
@@ -155,5 +156,67 @@ func TestParseTag(t *testing.T) {
 	}
 	if _, err := parseTag(bytes.Repeat([]byte{0}, 256), "x.msi"); !errors.Is(err, ErrNoToken) {
 		t.Errorf("empty tag: %v", err)
+	}
+}
+
+// A code typed into the MSI's dialog (#613): pasted with its console, or
+// bare with the console's address.
+func TestFromCode(t *testing.T) {
+	for _, c := range []struct {
+		name, code, console string
+		wantCode, wantURL   string
+	}{
+		{"pasted", "https://console.example.com#abc-123", "", "abc-123", "https://console.example.com"},
+		{"pasted with slash and spaces", "  https://console.example.com/#abc-123 ", "", "abc-123", "https://console.example.com"},
+		{"pasted under a path", "https://example.com/console#abc", "", "abc", "https://example.com/console"},
+		{"pasted, same console typed", "https://console.example.com#abc", "Console.Example.com", "abc", "https://console.example.com"},
+		{"bare with host", "abc", "console.example.com", "abc", "https://console.example.com"},
+		{"bare with https", "abc", "https://console.example.com/", "abc", "https://console.example.com"},
+	} {
+		src, err := FromCode(c.code, c.console)
+		if err != nil || src.Token != c.wantCode || src.ConsoleURL != c.wantURL || src.Via != ViaCodeEntry || src.ServerURL != "" {
+			t.Errorf("%s: %+v %v", c.name, src, err)
+		}
+	}
+	for _, c := range []struct{ name, code, console string }{
+		{"empty", "", "console.example.com"},
+		{"bare without console", "abc", ""},
+		{"http console", "abc", "http://console.example.com"},
+		{"pasted http", "http://console.example.com#abc", ""},
+		{"nothing before #", "#abc", ""},
+		{"nothing after #", "https://console.example.com#", ""},
+		{"consoles differ", "https://console.example.com#abc", "other.example.com"},
+		{"space in code", "ab c", "console.example.com"},
+		{"credentials", "abc", "https://user:pw@console.example.com"},
+	} {
+		if src, err := FromCode(c.code, c.console); err == nil {
+			t.Errorf("%s accepted: %+v", c.name, src)
+		} else if c.code != "" && strings.Contains(err.Error(), "abc") {
+			t.Errorf("%s: the error shows the code: %v", c.name, err)
+		}
+	}
+}
+
+// A typed code is an installer source: it never replaces a token from MSI
+// properties, and Find reads it back with its console.
+func TestWriteInstallerSource_CodeEntry(t *testing.T) {
+	cfg := tempConfig(t)
+	src, err := FromCode("https://console.example.com#typed", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubPlatform(t, Source{}, ErrNoToken)
+	if _, err := WriteInstallerSource(cfg, src); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Find(cfg)
+	if err != nil || got.Token != "typed" || got.Via != ViaCodeEntry || got.ConsoleURL != "https://console.example.com" {
+		t.Errorf("find: %+v %v", got, err)
+	}
+	if _, err := WriteToken(cfg, "props", "https://api.example.com", "k"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteInstallerSource(cfg, src); !errors.Is(err, ErrAdminSourceExists) {
+		t.Errorf("a typed code replaced properties: %v", err)
 	}
 }

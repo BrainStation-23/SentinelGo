@@ -131,8 +131,9 @@ type Config struct {
 	MDMHost string `json:"mdm_host,omitempty"`
 	// EnrolledVia is where first-boot enrollment found its token (#612):
 	// properties (MSI properties or `sentinelgo enroll`), managed_prefs
-	// (macOS MDM), tag (the MSI's signature tag) or file_name (the
-	// downloaded package's name). Empty for an agent installed with its own
+	// (macOS MDM), policy (the Windows policy registry key, #613), tag (the
+	// MSI's signature tag), file_name (the downloaded package's name) or
+	// code_entry (typed into the MSI's dialog, #613). Empty for an agent installed with its own
 	// config.json. Informational: nothing reads it back.
 	EnrolledVia string `json:"enrolled_via,omitempty"`
 	// ConsoleURL is the console the agent enrolled from when its token named

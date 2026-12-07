@@ -341,6 +341,7 @@ jobs:
         run: |
           dotnet tool install wix --version 4.0.6 --tool-path "$RUNNER_TEMP/wix"
           "$RUNNER_TEMP/wix/wix" extension add --global WixToolset.Util.wixext/4.0.6
+          "$RUNNER_TEMP/wix/wix" extension add --global WixToolset.UI.wixext/4.0.6
 
       - name: Build and check the MSIs
         shell: pwsh

@@ -3,16 +3,19 @@
 // token and gets its own agent_id and agent_secret.
 //
 // The token comes from the device's management system: MDM managed
-// preferences on macOS, or enrollment.json next to config.json, which an
-// installer can write (the Windows MSI does, #358). A package downloaded
+// preferences on macOS, the policy registry key on Windows (Intune or GPO,
+// #613), or enrollment.json next to config.json, which an installer can
+// write (the Windows MSI does, #358). A package downloaded
 // from the console carries a single-use code and the console's address in
 // its signature tag or file name instead (#612); the API URL and key then
 // come from the console's discovery document. The backend binds each token
 // to one device, so a copied token is useless elsewhere.
 //
 // Precedence: MSI properties (enrollment.json written by `sentinelgo
-// enroll -token`), then MDM managed preferences, then the installer's tag,
-// then its file name.
+// enroll -token`), then the platform's managed settings (macOS managed
+// preferences, the Windows policy key), then the installer's tag, then its
+// file name. A code typed into the MSI's dialog (#613) is used instead of
+// the tag and file name, at their level.
 package enrollment
 
 import (
@@ -67,8 +70,10 @@ var ErrNoToken = errors.New("no enrollment token found")
 const (
 	ViaProperties   = "properties"    // MSI properties / `sentinelgo enroll -token`
 	ViaManagedPrefs = "managed_prefs" // macOS MDM managed preferences
+	ViaPolicy       = "policy"        // the Windows policy registry key (#613)
 	ViaTag          = "tag"           // the MSI's signature tag
 	ViaFileName     = "file_name"     // the downloaded package's file name
+	ViaCodeEntry    = "code_entry"    // typed into the MSI's code dialog (#613)
 )
 
 // Source is where an enrollment token came from and what to do with it.
@@ -87,8 +92,11 @@ type Source struct {
 }
 
 // fromInstaller reports whether s came from an installer's tag or file
-// name: the lowest precedence, below every admin-set source.
-func (s Source) fromInstaller() bool { return s.Via == ViaTag || s.Via == ViaFileName }
+// name, or a code typed into the installer: the lowest precedence, below
+// every admin-set source.
+func (s Source) fromInstaller() bool {
+	return s.Via == ViaTag || s.Via == ViaFileName || s.Via == ViaCodeEntry
+}
 
 // Identity is what the backend checks the token against.
 type Identity struct {
@@ -159,7 +167,7 @@ func readFile(path string) (Source, error) {
 	switch via {
 	case "":
 		via = ViaProperties // written before enrolled_via existed
-	case ViaProperties, ViaTag, ViaFileName:
+	case ViaProperties, ViaTag, ViaFileName, ViaCodeEntry:
 	default:
 		return Source{}, fmt.Errorf("%s: unknown enrolled_via %q", path, f.Via)
 	}
