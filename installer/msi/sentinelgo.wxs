@@ -270,11 +270,13 @@
          starts. It does nothing (exit 0) for a package with neither, or an
          agent that already has a config: a tag never moves an enrolled
          agent to another server. Deferred and elevated, like EnrollAgent.
-         A tag that names an http:// console fails the install. -->
+         A tag that names an http:// console fails the install. It doesn't
+         run when the policy key holds a token (POLICY_TOKEN), which wins
+         over the package's code anyway. -->
     <SetProperty Id="EnrollFromInstaller"
                  Value="&quot;[#AgentExe]&quot; enroll -from-installer &quot;[OriginalDatabase]&quot; -config &quot;[CONFIGFOLDER]config.json&quot;"
                  Before="EnrollFromInstaller" Sequence="execute"
-                 Condition="NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT REMOVE" />
+                 Condition="NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT REMOVE" />
     <CustomAction Id="EnrollFromInstaller" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec64"
                   Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
 
@@ -320,7 +322,7 @@
                   Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
     <InstallExecuteSequence>
       <Custom Action="EnrollAgent" After="InstallFiles" Condition="ENROLLMENT_TOKEN AND NOT REMOVE" />
-      <Custom Action="EnrollFromInstaller" After="InstallFiles" Condition="NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT REMOVE" />
+      <Custom Action="EnrollFromInstaller" After="InstallFiles" Condition="NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT REMOVE" />
       <Custom Action="EnrollFromCode" After="InstallFiles" Condition="ENROLLMENT_CODE AND NOT ENROLLMENT_TOKEN AND NOT REMOVE" />
       <Custom Action="SetConsentMode" After="InstallFiles" Condition="CONSENT_MODE AND NOT REMOVE" />
       <Custom Action="UninstallCheck" After="InstallInitialize" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />

@@ -370,3 +370,21 @@ func TestEnroll_RejectedTokenNotResent(t *testing.T) {
 		t.Errorf("%d requests, want 2", n)
 	}
 }
+
+// A source names either a console or an API, never both: with both, the
+// API would silently win over the console the source names.
+func TestValidate_ConsoleAndServer(t *testing.T) {
+	for name, s := range map[string]Source{
+		"server": {Token: "t", ConsoleURL: "https://console.example.com", ServerURL: "https://api.example.com"},
+		"key":    {Token: "t", ConsoleURL: "https://console.example.com", AnonKey: "k"},
+		"both":   {Token: "t", ConsoleURL: "https://console.example.com", ServerURL: "https://api.example.com", AnonKey: "k"},
+	} {
+		s.Origin = "the test source"
+		if _, err := validate(s); err == nil || !strings.Contains(err.Error(), "the test source") {
+			t.Errorf("%s: validate = %v, want a refusal naming the origin", name, err)
+		}
+	}
+	if _, err := validate(Source{Token: "t", ConsoleURL: "https://console.example.com"}); err != nil {
+		t.Errorf("console only: %v", err)
+	}
+}

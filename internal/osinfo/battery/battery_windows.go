@@ -3,9 +3,12 @@ package battery
 import "sentinelgo/internal/osinfo/shared"
 
 // windowsBatteryQuery joins the root\wmi battery classes by InstanceName.
-// A machine without a battery has no BatteryStaticData ("Not supported"),
-// which gives []. -InputObject keeps a single battery an array.
-const windowsBatteryQuery = `$s=@(Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue);` +
+// A machine without a battery has no BatteryStaticData (NotSupported, or
+// no such class), which gives []. Any other failure exits 1, so the
+// collector omits the field instead of reporting no batteries.
+// -InputObject keeps a single battery an array.
+const windowsBatteryQuery = `$s=@(); try { $s=@(Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction Stop) }` +
+	` catch { if ($_.Exception.NativeErrorCode -notin 'NotSupported','InvalidClass','NotFound') { exit 1 } };` +
 	`$f=@(Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue);` +
 	`$c=@(Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction SilentlyContinue);` +
 	`ConvertTo-Json -Compress -InputObject @($s | ForEach-Object { $i=$_.InstanceName;` +

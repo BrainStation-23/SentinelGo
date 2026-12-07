@@ -16,13 +16,31 @@ func TestParseNvidiaSerials(t *testing.T) {
 		"0000:04:00.0, 0x1EB810DE, 0x12A210DE, [Not Supported]\n" +
 		"garbage line\n\n"
 	want := []nvidiaRow{
-		{"01:00.0", "248410DE", "146710DE", ""},
-		{"02:00.0", "20B010DE", "134F10DE", "1564720004631"},
-		{"03:00.0", "1EB810DE", "12A210DE", ""},
-		{"04:00.0", "1EB810DE", "12A210DE", ""},
+		{"0000:01:00.0", "248410DE", "146710DE", ""},
+		{"0000:02:00.0", "20B010DE", "134F10DE", "1564720004631"},
+		{"0000:03:00.0", "1EB810DE", "12A210DE", ""},
+		{"0000:04:00.0", "1EB810DE", "12A210DE", ""},
 	}
 	if got := parseNvidiaSerials(out); !reflect.DeepEqual(got, want) {
 		t.Errorf("parseNvidiaSerials =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// The PCI domain is part of a GPU's address: two GPUs at the same bus,
+// device and function in different domains are different GPUs.
+func TestNormalizeBusID(t *testing.T) {
+	for in, want := range map[string]string{
+		"01:00.0":          "0000:01:00.0",
+		"0000:01:00.0":     "0000:01:00.0",
+		"00000000:01:00.0": "0000:01:00.0",
+		"0001:01:00.0":     "0001:01:00.0",
+		"00000001:01:00.0": "0001:01:00.0",
+		"10000:01:00.0":    "10000:01:00.0",
+		" 0000:0A:00.0 ":   "0000:0a:00.0",
+	} {
+		if got := normalizeBusID(in); got != want {
+			t.Errorf("normalizeBusID(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

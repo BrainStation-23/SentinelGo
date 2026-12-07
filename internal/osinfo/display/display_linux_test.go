@@ -99,7 +99,7 @@ func TestParseEDIDModel(t *testing.T) {
 
 func TestParseEDIDSerial(t *testing.T) {
 	edid := makeEDID(0x10, 0xAC, 1, 30, 52, 29, [18]byte{}, "", "SN12345")
-	got := parseEDIDSerial(edid)
+	got, _ := parseEDIDSerial(edid)
 	if got != "SN12345" {
 		t.Errorf("parseEDIDSerial = %q, want %q", got, "SN12345")
 	}

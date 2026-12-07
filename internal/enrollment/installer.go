@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -59,16 +61,17 @@ func FromInstaller(path string) (Source, error) {
 // sourceFromTag reads the MSI's signature tag. An unsigned package or one
 // without a tag gives ErrNoToken.
 func sourceFromTag(path string) (Source, error) {
+	// Errors never name the file: its name may be SentinelGo-<host>_<code>.
 	fi, err := os.Stat(path)
 	if err != nil {
-		return Source{}, err
+		return Source{}, withoutPath(err)
 	}
 	if fi.Size() > maxInstallerSize {
-		return Source{}, fmt.Errorf("%s: too large to read its signature (%d bytes)", path, fi.Size())
+		return Source{}, fmt.Errorf("the installer package is too large to read its signature (%d bytes)", fi.Size())
 	}
 	contents, err := os.ReadFile(path) // #nosec G304 -- the installer package being installed, named by the MSI ([OriginalDatabase])
 	if err != nil {
-		return Source{}, err
+		return Source{}, withoutPath(err)
 	}
 	raw, err := certificatetag.ReadTag(contents)
 	if err != nil {
@@ -76,27 +79,45 @@ func sourceFromTag(path string) (Source, error) {
 		// name may still carry the code.
 		return Source{}, ErrNoToken
 	}
-	return parseTag(raw, path)
+	return parseTag(raw)
+}
+
+// withoutPath drops the file name from a file error.
+func withoutPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("the installer package: %s: %w", pe.Op, pe.Err)
+	}
+	return err
 }
 
 // parseTag decodes a tag's JSON. Taggers pad the tag with zero bytes and
-// may put a marker before it, so decoding starts at the first "{".
-func parseTag(raw []byte, path string) (Source, error) {
+// may put a marker before it, so decoding starts at the first "{". An empty
+// or all-zero tag carries nothing (ErrNoToken); anything else must be one
+// JSON object with only the padding after it.
+func parseTag(raw []byte) (Source, error) {
 	raw = bytes.TrimRight(raw, "\x00")
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return Source{}, ErrNoToken
+	}
 	i := bytes.IndexByte(raw, '{')
 	if i < 0 {
-		return Source{}, ErrNoToken
+		return Source{}, errors.New("the installer's signature tag isn't valid JSON")
 	}
 	var t struct {
 		V       int    `json:"v"`
 		Console string `json:"console"`
 		Code    string `json:"code"`
 	}
-	if err := json.NewDecoder(bytes.NewReader(raw[i:])).Decode(&t); err != nil {
-		return Source{}, fmt.Errorf("%s: the signature tag isn't valid JSON: %w", path, err)
+	dec := json.NewDecoder(bytes.NewReader(raw[i:]))
+	if err := dec.Decode(&t); err != nil {
+		return Source{}, fmt.Errorf("the installer's signature tag isn't valid JSON: %w", err)
+	}
+	if len(bytes.TrimSpace(raw[i+int(dec.InputOffset()):])) > 0 {
+		return Source{}, errors.New("the installer's signature tag has data after its JSON")
 	}
 	if t.V != tagVersion {
-		return Source{}, fmt.Errorf("%s: signature tag version %d; this agent reads version %d", path, t.V, tagVersion)
+		return Source{}, fmt.Errorf("the installer's signature tag has version %d; this agent reads version %d", t.V, tagVersion)
 	}
 	return validate(Source{Token: t.Code, ConsoleURL: t.Console, Via: ViaTag, Origin: "the installer's signature tag"})
 }
@@ -181,9 +202,15 @@ func withScheme(addr string) string {
 }
 
 // sameConsole reports whether two typed console addresses are the same
-// console.
+// console: the host in any case, the path exactly (a server may route
+// /Blue and /blue to different consoles).
 func sameConsole(a, b string) bool {
 	na, errA := normalizeConsoleURL(withScheme(a))
 	nb, errB := normalizeConsoleURL(withScheme(b))
-	return errA == nil && errB == nil && strings.EqualFold(na, nb)
+	if errA != nil || errB != nil {
+		return false
+	}
+	ua, errA := url.Parse(na)
+	ub, errB := url.Parse(nb)
+	return errA == nil && errB == nil && strings.EqualFold(ua.Host, ub.Host) && ua.EscapedPath() == ub.EscapedPath()
 }

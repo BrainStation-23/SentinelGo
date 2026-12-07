@@ -100,6 +100,14 @@ func TestReadLinuxBatteries(t *testing.T) {
 			t.Errorf("readLinuxBatteries(%s) = %+v (ok %v), want []", r, got, ok)
 		}
 	}
+
+	// A supply whose type can't be read fails the collection: reporting
+	// no battery would be wrong if it is one.
+	broken := t.TempDir()
+	writeSupply(t, broken, "BAT0", map[string]string{"manufacturer": "SMP"})
+	if got, ok := readLinuxBatteries(broken); ok || got != nil {
+		t.Errorf("unreadable type: %+v (ok %v), want a failure", got, ok)
+	}
 }
 
 // ioregBattery is trimmed `ioreg -rn AppleSmartBattery -a` output from an

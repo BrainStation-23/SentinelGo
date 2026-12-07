@@ -87,18 +87,91 @@ type hostReason struct{ host, reason string }
 // client retries constantly, and only the first is logged. With a report
 // function it also reports them, folded per reportEvery.
 type uninspectable struct {
-	mu     sync.Mutex
-	now    func() time.Time
-	report Report // nil: counted only
-	counts map[string]uint64
-	hosts  map[hostReason]*UninspectableHost
+	mu      sync.Mutex
+	now     func() time.Time
+	report  Report      // nil: counted only
+	enabled func() bool // nil: report whenever report is set
+	counts  map[string]uint64
+	hosts   map[hostReason]*UninspectableHost
+	// evicted keeps when a host and reason dropped from hosts was last
+	// reported, for one period: if it comes back within it, it waits for
+	// the period like any other repeat instead of reporting again at once.
+	evicted map[hostReason]time.Time
 }
+
+// maxEvicted caps the remembered evictions; the oldest goes first.
+const maxEvicted = 256
 
 func newUninspectable(now func() time.Time, report Report) *uninspectable {
 	if now == nil {
 		now = time.Now
 	}
-	return &uninspectable{now: now, report: report, counts: map[string]uint64{}, hosts: map[hostReason]*UninspectableHost{}}
+	return &uninspectable{now: now, report: report, counts: map[string]uint64{},
+		hosts: map[hostReason]*UninspectableHost{}, evicted: map[hostReason]time.Time{}}
+}
+
+// when sets the function that says whether reports are wanted right now.
+func (u *uninspectable) when(enabled func() bool) *uninspectable {
+	u.enabled = enabled
+	return u
+}
+
+// owe adds e's unreported uploads to out. While reporting is off they are
+// dropped without starting a period, so the first upload after it comes on
+// is reported at once rather than at the end of a period nothing was sent
+// in.
+func (u *uninspectable) owe(e *UninspectableHost, now time.Time, out []pendingReport) []pendingReport {
+	if u.report == nil {
+		return out
+	}
+	if u.enabled != nil && !u.enabled() {
+		e.reported = e.Count
+		return out
+	}
+	return append(out, e.pending(now))
+}
+
+// remember keeps an evicted entry's last report for one period.
+func (u *uninspectable) remember(k hostReason, reportedAt, now time.Time) {
+	for ek, at := range u.evicted {
+		if now.Sub(at) >= reportEvery {
+			delete(u.evicted, ek)
+		}
+	}
+	if reportedAt.IsZero() || now.Sub(reportedAt) >= reportEvery {
+		return
+	}
+	if len(u.evicted) >= maxEvicted {
+		var oldest hostReason
+		var at time.Time
+		for ek, t := range u.evicted {
+			if at.IsZero() || t.Before(at) {
+				oldest, at = ek, t
+			}
+		}
+		delete(u.evicted, oldest)
+	}
+	u.evicted[k] = reportedAt
+}
+
+// evictOldest drops the entry seen longest ago to make room. What it still
+// owes is reported now rather than lost with it; its period goes on, so it
+// can't report again early if it comes back.
+func (u *uninspectable) evictOldest(now time.Time, out []pendingReport) []pendingReport {
+	var oldest hostReason
+	var at time.Time
+	for hk, e := range u.hosts {
+		if at.IsZero() || e.LastAt.Before(at) {
+			oldest, at = hk, e.LastAt
+		}
+	}
+	e := u.hosts[oldest]
+	if e.Count > e.reported {
+		out = u.owe(e, now, out)
+	}
+	u.remember(oldest, e.reportedAt, now)
+	delete(u.hosts, oldest)
+	return out
 }
 
 // add records one upload to host that couldn't be inspected for reason.
@@ -117,29 +190,24 @@ func (u *uninspectable) add(host, reason string) {
 	if e, ok := u.hosts[k]; ok {
 		e.Count++
 		e.LastAt = now
-		if u.report != nil && e.due(now) {
-			out = append(out, e.pending(now))
+		if e.due(now) {
+			out = u.owe(e, now, out)
 		}
 		return
 	}
 	if len(u.hosts) >= maxUninspectableHosts {
-		var oldest hostReason
-		var at time.Time
-		for hk, e := range u.hosts {
-			if at.IsZero() || e.LastAt.Before(at) {
-				oldest, at = hk, e.LastAt
-			}
-		}
-		// What it still owes is reported now rather than lost with it.
-		if e := u.hosts[oldest]; u.report != nil && e.Count > e.reported {
-			out = append(out, e.pending(now))
-		}
-		delete(u.hosts, oldest)
+		out = u.evictOldest(now, out)
 	}
 	e := &UninspectableHost{Host: host, Reason: reason, Count: 1, FirstAt: now, LastAt: now}
+	if at, ok := u.evicted[k]; ok {
+		delete(u.evicted, k)
+		if now.Sub(at) < reportEvery {
+			e.reportedAt = at // reported within the period: wait for its end
+		}
+	}
 	u.hosts[k] = e
-	if u.report != nil {
-		out = append(out, e.pending(now))
+	if e.due(now) {
+		out = u.owe(e, now, out)
 	}
 	log.Printf("DLP: an upload to %s couldn't be inspected (%s)", sanitize.ForLog(host), reason) // #nosec G706 -- the client-supplied host has its line breaks removed (sanitize.ForLog)
 }
@@ -156,7 +224,7 @@ func (u *uninspectable) flush() {
 	u.mu.Lock()
 	for _, e := range u.hosts {
 		if e.due(now) {
-			out = append(out, e.pending(now))
+			out = u.owe(e, now, out)
 		}
 	}
 	u.mu.Unlock()

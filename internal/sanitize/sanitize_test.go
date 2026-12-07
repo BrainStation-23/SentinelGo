@@ -230,3 +230,16 @@ func TestStripJSONNUL_NoNUL_Unchanged(t *testing.T) {
 		t.Errorf("StripJSONNUL changed NUL-free JSON: got %q, want %q", got, raw)
 	}
 }
+
+func TestURLForLog(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://api.example.com":                      "https://api.example.com",
+		"https://user:pw@api.example.com/x?key=s#frag": "https://api.example.com/x",
+		"https://api.example.com/\r\nforged":           "(invalid URL)",
+		"https://console.example.com/tenants/blue":     "https://console.example.com/tenants/blue",
+	} {
+		if got := sanitize.URLForLog(in); got != want {
+			t.Errorf("URLForLog(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

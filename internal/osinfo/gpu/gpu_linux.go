@@ -336,12 +336,12 @@ func linuxDriverVersionFromSysfs(kernelDriver string) string {
 
 // enrichNvidiaGPU refines Name/Chipset, DedicatedVRAM, and DriverVersion
 // using nvidia-smi, which provides more accurate per-GPU data than lspci.
-// --id accepts the PCI bus ID in 0000:BB:DD.F format.
+// --id accepts the PCI bus ID in DDDD:BB:DD.F format.
 func enrichNvidiaGPU(g *shared.GPU, busID string) {
 	nOut, nErr := gpuRunCommand("nvidia-smi",
 		"--query-gpu=name,memory.total,driver_version",
 		"--format=csv,noheader,nounits",
-		"--id=0000:"+busID)
+		"--id="+normalizeBusID(busID))
 	if nErr != nil {
 		return
 	}
@@ -505,7 +505,7 @@ func getGPUs() []shared.GPU {
 // sysfs as SSSSVVVV hex, the format of a Windows PNPDeviceID's SUBSYS_
 // (#611); "" when sysfs doesn't have it.
 func linuxSubsystemID(busID string) string {
-	dir := fmt.Sprintf("%s/bus/pci/devices/0000:%s/", gpuSysfsRoot, busID)
+	dir := fmt.Sprintf("%s/bus/pci/devices/%s/", gpuSysfsRoot, normalizeBusID(busID))
 	vendor, err1 := shared.ReadFileContent(dir + "subsystem_vendor")
 	device, err2 := shared.ReadFileContent(dir + "subsystem_device")
 	if err1 != nil || err2 != nil {

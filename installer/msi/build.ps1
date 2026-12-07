@@ -127,9 +127,9 @@ foreach ($p in "EnrollAgent", "EnrollFromInstaller", "EnrollFromCode") {
 }
 # Self-service enrollment (#612) runs only when no token was passed, so MSI
 # properties always win over the package's tag or file name; a typed code
-# (#613) replaces the tag.
-if ($cond.EnrollFromInstaller -ne 'NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT REMOVE') {
-  $failed += "EnrollFromInstaller's condition is '$($cond.EnrollFromInstaller)', want 'NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT REMOVE'"
+# (#613) replaces the tag, and a policy key's token (#613) wins over it.
+if ($cond.EnrollFromInstaller -ne 'NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT REMOVE') {
+  $failed += "EnrollFromInstaller's condition is '$($cond.EnrollFromInstaller)', want 'NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT REMOVE'"
 }
 if ($cond.EnrollFromCode -ne 'ENROLLMENT_CODE AND NOT ENROLLMENT_TOKEN AND NOT REMOVE') {
   $failed += "EnrollFromCode's condition is '$($cond.EnrollFromCode)', want 'ENROLLMENT_CODE AND NOT ENROLLMENT_TOKEN AND NOT REMOVE'"

@@ -484,3 +484,28 @@ func TestGetGPUs_NvidiaSerialAndSubsystem(t *testing.T) {
 		t.Errorf("A100: serial %q, subsystem %q; want 1564720004631 and \"\"", gpus[1].Serial, gpus[1].SubsystemID)
 	}
 }
+
+// With PCI domains (lspci prints them on hosts with more than one), two
+// GPUs at the same bus address in different domains keep their own serials
+// and subsystems.
+func TestGetGPUs_PCIDomains(t *testing.T) {
+	root := stubLinuxGPUSysfs(t)
+	for _, c := range []struct{ addr, sub string }{{"0000:01:00.0", "0x1111"}, {"0001:01:00.0", "0x2222"}} {
+		dev := filepath.Join(root, "bus", "pci", "devices", c.addr)
+		writeLinuxGPUFile(t, filepath.Join(dev, "subsystem_vendor"), "0x10de\n")
+		writeLinuxGPUFile(t, filepath.Join(dev, "subsystem_device"), c.sub+"\n")
+	}
+	stubLinuxGPUCommands(t, map[string]string{
+		"lspci -nn": "0000:01:00.0 3D controller [0302]: NVIDIA Corporation GA100 [A100] [10de:20b0] (rev a1)\n" +
+			"0001:01:00.0 3D controller [0302]: NVIDIA Corporation GA100 [A100] [10de:20b0] (rev a1)\n",
+		"nvidia-smi --query-gpu=pci.bus_id,pci.device_id,pci.sub_device_id,serial --format=csv,noheader": "00000000:01:00.0, 0x20B010DE, 0x111110DE, 111\n" +
+			"00000001:01:00.0, 0x20B010DE, 0x222210DE, 222\n",
+	})
+	gpus := getGPUs()
+	if len(gpus) != 2 {
+		t.Fatalf("got %d GPUs, want 2: %+v", len(gpus), gpus)
+	}
+	if gpus[0].Serial != "111" || gpus[0].SubsystemID != "111110DE" || gpus[1].Serial != "222" || gpus[1].SubsystemID != "222210DE" {
+		t.Errorf("GPUs: %+v", gpus)
+	}
+}

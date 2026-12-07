@@ -150,12 +150,24 @@ func TestParseInstallerName(t *testing.T) {
 func TestParseTag(t *testing.T) {
 	// A marker before the JSON and zero padding after it are skipped.
 	raw := append([]byte("Gact2.0Omaha\x01\x00"+`{"v":1,"console":"https://c.example.com","code":"k"}`), make([]byte, 300)...)
-	src, err := parseTag(raw, "x.msi")
+	src, err := parseTag(raw)
 	if err != nil || src.Token != "k" || src.ConsoleURL != "https://c.example.com" {
 		t.Errorf("%+v %v", src, err)
 	}
-	if _, err := parseTag(bytes.Repeat([]byte{0}, 256), "x.msi"); !errors.Is(err, ErrNoToken) {
+	if _, err := parseTag(bytes.Repeat([]byte{0}, 256)); !errors.Is(err, ErrNoToken) {
 		t.Errorf("empty tag: %v", err)
+	}
+	// A tag that is there but isn't one JSON object is an error, not a
+	// fallback to the file name.
+	for name, raw := range map[string]string{
+		"not JSON":      "Gact2.0Omaha garbage",
+		"broken JSON":   `{"v":1,"console":`,
+		"trailing data": `{"v":1,"console":"https://c.example.com","code":"k"} extra`,
+		"two objects":   `{"v":1,"console":"https://c.example.com","code":"k"}{"v":1}`,
+	} {
+		if _, err := parseTag([]byte(raw)); err == nil || errors.Is(err, ErrNoToken) {
+			t.Errorf("%s: parseTag = %v, want an error", name, err)
+		}
 	}
 }
 
@@ -186,6 +198,7 @@ func TestFromCode(t *testing.T) {
 		{"nothing before #", "#abc", ""},
 		{"nothing after #", "https://console.example.com#", ""},
 		{"consoles differ", "https://console.example.com#abc", "other.example.com"},
+		{"paths differ in case", "https://example.com/Tenants/Blue#abc", "https://EXAMPLE.COM/tenants/blue"},
 		{"space in code", "ab c", "console.example.com"},
 		{"credentials", "abc", "https://user:pw@console.example.com"},
 	} {
@@ -218,5 +231,15 @@ func TestWriteInstallerSource_CodeEntry(t *testing.T) {
 	}
 	if _, err := WriteInstallerSource(cfg, src); !errors.Is(err, ErrAdminSourceExists) {
 		t.Errorf("a typed code replaced properties: %v", err)
+	}
+}
+
+// A package that can't be read is an error that doesn't name the file: its
+// name may carry the code.
+func TestFromInstaller_ErrorHidesPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "SentinelGo-console.example.com_secret-1.msi")
+	_, err := sourceFromTag(path)
+	if err == nil || strings.Contains(err.Error(), "secret-1") {
+		t.Errorf("sourceFromTag(missing) = %v, want an error without the file name", err)
 	}
 }

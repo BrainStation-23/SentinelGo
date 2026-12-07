@@ -13,6 +13,10 @@
 // limitations under the License.
 // ========================================================================
 //
+// Modified by SentinelGo: made a package, the command line removed, and
+// malformed MSI and ASN.1 input rejected instead of panicking or looping.
+// The changes are marked "SentinelGo:" and listed in README.md.
+//
 // Program certificate_tag manipulates "tags" in Authenticode-signed
 // Windows binaries.
 //
@@ -245,12 +249,19 @@ func getAttributeCertificates(bin []byte) (offset, size, sizeOffset int, err err
 
 func lengthAsn1(asn1 []byte) (asn1Length int, err error) {
 	// Read the ASN.1 length of the object.
+	if len(asn1) < 2 { // SentinelGo: a short input is an error, not a panic
+		err = errors.New("ASN.1 structure truncated")
+		return
+	}
 	if asn1[1]&0x80 == 0 {
 		// Short form length.
 		asn1Length = int(asn1[1]) + 2
 	} else {
 		numBytes := int(asn1[1] & 0x7f)
-		if numBytes == 0 || numBytes > 2 {
+		// SentinelGo: up to four length bytes (upstream: two), so a
+		// SignedData of 64 KiB or more, which asn1.Marshal writes with
+		// three, reads back.
+		if numBytes == 0 || numBytes > 4 {
 			err = fmt.Errorf("bad number of bytes in ASN.1 length: %d", numBytes)
 			return
 		}
@@ -258,10 +269,8 @@ func lengthAsn1(asn1 []byte) (asn1Length int, err error) {
 			err = errors.New("ASN.1 structure truncated")
 			return
 		}
-		asn1Length = int(asn1[2])
-		if numBytes == 2 {
-			asn1Length <<= 8
-			asn1Length |= int(asn1[3])
+		for _, b := range asn1[2 : 2+numBytes] {
+			asn1Length = asn1Length<<8 | int(b)
 		}
 		asn1Length += 2 + numBytes
 	}
@@ -743,12 +752,22 @@ func (bin *MSIBinary) readStream(name string, start secT, streamSize offT, force
 		// Load the mini stream. (root directory's stream, root must be dir entry zero)
 		root := &MSIDirEntry{}
 		offset := offT(bin.header.FirstDirSector) * bin.sector.Size
+		if offset+numDirEntryBytes > offT(len(bin.contents)) { // SentinelGo: bounds
+			return nil, errors.New("msi readStream: the root directory entry is outside the file")
+		}
 		binary.Read(bytes.NewBuffer(bin.contents[offset:]), binary.LittleEndian, root)
 		contents, err = bin.readStream("mini stream", secT(root.StreamFirstSector), offT(root.StreamSize), true, false)
 		if err != nil {
 			return nil, err
 		}
 		sectorSize = miniStreamSectorSize
+	}
+	// SentinelGo: a stream can't be larger than what holds it, and each
+	// sector must be in it and in the FAT, so a damaged or truncated MSI is
+	// an error rather than a panic or a runaway allocation. A chain that
+	// repeats a sector runs out of size, at most the holder's length.
+	if streamSize > offT(len(contents)) {
+		return nil, fmt.Errorf("msi readStream: stream %q is larger than the file", name)
 	}
 	sector := start
 	size := streamSize
@@ -761,6 +780,9 @@ func (bin *MSIBinary) readStream(name string, start secT, streamSize offT, force
 			n = sectorSize
 		}
 		offset := sectorSize * offT(sector)
+		if int(sector) >= len(fatEntries) || offset+n > offT(len(contents)) { // SentinelGo: bounds
+			return nil, fmt.Errorf("msi readStream: stream %q refers to a sector outside the file", name)
+		}
 		stream = append(stream, contents[offset:offset+n]...)
 		size -= n
 
@@ -798,6 +820,9 @@ func (bin *MSIBinary) populateFatEntries() error {
 			continue
 		}
 		offset := offT(sector) * bin.sector.Size
+		if offset+bin.sector.Size > offT(len(bin.contents)) { // SentinelGo: bounds
+			return errors.New("msi: a FAT sector is outside the file")
+		}
 		for i := 0; i < bin.sector.Ints; i++ {
 			fatEntries = append(fatEntries, secT(binary.LittleEndian.Uint32(bin.contents[offset+offT(i)*4:])))
 		}
@@ -811,6 +836,11 @@ func (bin *MSIBinary) populateDifatEntries() error {
 	// Copy the difat entries and make a list of difat sectors (if any).
 	// The first 109 difat entries must exist and are read from the MSI header, the rest come from
 	// optional additional sectors.
+	// SentinelGo: the count comes from the header; it can't exceed the
+	// sectors in the file, which bounds the allocation below.
+	if offT(bin.header.NumDifatSectors) > offT(len(bin.contents))/bin.sector.Size {
+		return fmt.Errorf("msi: the header claims %d DIFAT sectors, more than the file holds", bin.header.NumDifatSectors)
+	}
 	difatEntries := make([]secT, numDifatHeaderEntries, numDifatHeaderEntries+int(bin.header.NumDifatSectors)*bin.sector.Ints)
 	for i := 0; i < numDifatHeaderEntries; i++ {
 		difatEntries[i] = secT(binary.LittleEndian.Uint32(bin.headerBytes[numHeaderContentBytes+i*4:]))
@@ -830,6 +860,9 @@ func (bin *MSIBinary) populateDifatEntries() error {
 		}
 		difatSectors = append(difatSectors, sector)
 		start := offT(sector) * bin.sector.Size
+		if start+bin.sector.Size > offT(len(bin.contents)) { // SentinelGo: bounds
+			return errors.New("msi: a DIFAT sector is outside the file")
+		}
 		for j := 0; j < bin.sector.Ints; j++ {
 			difatEntries = append(difatEntries, secT(binary.LittleEndian.Uint32(bin.contents[start+offT(j)*4:])))
 		}
@@ -851,7 +884,15 @@ func (bin *MSIBinary) signedDataDirFromSector(dirSector secT) (sigDirEntry *MSID
 	// Fixed 128 byte directory entry size.
 	for i := offT(0); i < bin.sector.Size/numDirEntryBytes; i++ {
 		offset = offT(dirSector)*bin.sector.Size + i*numDirEntryBytes
+		// SentinelGo: an entry must be inside the file and its name length
+		// inside its fixed 64-byte field.
+		if offset+numDirEntryBytes > offT(len(bin.contents)) {
+			return nil, 0, false
+		}
 		binary.Read(bytes.NewBuffer(bin.contents[offset:]), binary.LittleEndian, sigDirEntry)
+		if int(sigDirEntry.NumNameBytes) > len(sigDirEntry.Name) {
+			continue
+		}
 		if bytes.Equal(sigDirEntry.Name[:sigDirEntry.NumNameBytes], signatureName) {
 			return sigDirEntry, offset, true
 		}
@@ -862,15 +903,19 @@ func (bin *MSIBinary) signedDataDirFromSector(dirSector secT) (sigDirEntry *MSID
 // populateSignatureDirEntry does what it says and should only be called from NewMSIBinary().
 func (bin *MSIBinary) populateSignatureDirEntry() error {
 	dirSector := secT(bin.header.FirstDirSector)
-	for {
+	// SentinelGo: the agent reads MSIs it didn't make, so a chain that
+	// repeats a sector or leaves the FAT is an error, not an endless loop
+	// or a panic. A chain visits each sector at most once.
+	for steps := 0; ; steps++ {
 		if sigDirEntry, sigDirOffset, found := bin.signedDataDirFromSector(dirSector); found {
 			bin.sigDirEntry = sigDirEntry
 			bin.sigDirOffset = sigDirOffset
 			return nil
 		}
 		// Did not find the entry, go to the next directory sector.
-		// This is run on MSIs that Google creates, so don't worry about a malicious infinite loop
-		// in the entries.
+		if int(dirSector) >= len(bin.fatEntries) || steps >= len(bin.fatEntries) {
+			return errors.New("msi: the directory chain leaves the FAT or repeats a sector")
+		}
 		dirSector = bin.fatEntries[dirSector]
 		if dirSector == fatEndofchain {
 			return errors.New("did not find signature stream in MSI file")
