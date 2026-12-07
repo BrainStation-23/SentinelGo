@@ -58,6 +58,12 @@ type AgentUpdatePayload struct {
 	// MDM is the device's MDM enrollment state (#349); left out on
 	// platforms without a collector.
 	MDM *shared.MDMInfo `json:"mdm,omitempty"`
+	// Board is the motherboard (#611); left out on macOS and when it
+	// couldn't be read.
+	Board *shared.Board `json:"board,omitempty"`
+	// Batteries (#611): [] on a machine without one, left out when the
+	// collector failed.
+	Batteries interface{} `json:"batteries,omitempty"`
 	// PowerTelemetry covers the time since the last successful upload
 	// (#198); left out until a sampling interval has completed.
 	PowerTelemetry *shared.PowerTelemetry `json:"power_telemetry,omitempty"`
@@ -179,6 +185,8 @@ func buildPayload(sysInfo *shared.SystemInfo) AgentUpdatePayload {
 		OSInformation:    sysInfo.OSInformation,
 		SecurityInfo:     sysInfo.SecurityInfo,
 		MDM:              sysInfo.MDM,
+		Board:            sysInfo.Board,
+		Batteries:        listOrOmit(sysInfo.Batteries),
 		PowerTelemetry:   sysInfo.PowerTelemetry,
 		BuildFlavor:      buildflavor.Flavor,
 		BuildFeatures:    buildflavor.Features(),

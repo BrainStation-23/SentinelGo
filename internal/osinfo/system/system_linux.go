@@ -140,3 +140,13 @@ func getTPMVersion() string {
 	}
 	return ""
 }
+
+// getBoard reads the DMI board fields. board_serial is readable by root
+// only; the agent runs as root.
+func getBoard() *shared.Board {
+	read := func(name string) string {
+		v, _ := shared.ReadFileContent("/sys/class/dmi/id/" + name)
+		return v
+	}
+	return newBoard(read("board_vendor"), read("board_name"), read("board_serial"))
+}

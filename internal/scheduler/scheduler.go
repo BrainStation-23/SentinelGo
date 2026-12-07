@@ -94,6 +94,8 @@ func sysInfoFingerprint(s *shared.SystemInfo) string {
 		Printers        interface{}
 		Peripherals     interface{}
 		MDM             interface{}
+		Board           interface{}
+		Batteries       interface{}
 	}{
 		Hostname:        s.Hostname,
 		SerialNumber:    s.SerialNumber,
@@ -122,6 +124,8 @@ func sysInfoFingerprint(s *shared.SystemInfo) string {
 		Printers:        s.Printers,
 		Peripherals:     s.Peripherals,
 		MDM:             stableMDM(s.MDM),
+		Board:           s.Board,
+		Batteries:       s.Batteries,
 	}
 	data, _ := json.Marshal(fp)
 	sum := sha256.Sum256(data)

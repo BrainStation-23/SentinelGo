@@ -49,6 +49,13 @@ type SystemInfo struct {
 	// (#349). nil on platforms without a collector.
 	MDM *MDMInfo `json:"mdm,omitempty"`
 
+	// Board is the motherboard (#611); nil on macOS and when it couldn't
+	// be read.
+	Board *Board `json:"board,omitempty"`
+	// Batteries are the internal batteries with their serial and wear
+	// (#611); empty on a machine without one, nil when collection failed.
+	Batteries []Battery `json:"batteries"`
+
 	// PowerTelemetry summarises the window since the last successful
 	// inventory upload (#198). The scheduler fills it in just before an
 	// upload; it is not part of the inventory fingerprint.
@@ -201,6 +208,29 @@ type RAMStick struct {
 	Slot             string `json:"slot,omitempty"`
 }
 
+// Board is the motherboard's identity (#611). Placeholder values ("Default
+// string", "To Be Filled By O.E.M.", ...) are sent as "".
+type Board struct {
+	Manufacturer string `json:"manufacturer"`
+	Product      string `json:"product"`
+	Serial       string `json:"serial"`
+}
+
+// Battery is one internal battery (#611). Capacities are in mWh where the
+// OS reports energy, or in mAh where it reports only charge (macOS, some
+// Linux batteries); a zero value is unknown and left out. A placeholder
+// serial is sent as "".
+type Battery struct {
+	Manufacturer          string `json:"manufacturer"`
+	Serial                string `json:"serial"`
+	Chemistry             string `json:"chemistry,omitempty"`
+	DesignCapacityMWh     int64  `json:"design_capacity_mwh,omitempty"`
+	FullChargeCapacityMWh int64  `json:"full_charge_capacity_mwh,omitempty"`
+	DesignCapacityMAh     int64  `json:"design_capacity_mah,omitempty"`
+	FullChargeCapacityMAh int64  `json:"full_charge_capacity_mah,omitempty"`
+	CycleCount            int64  `json:"cycle_count,omitempty"`
+}
+
 type RAMInfo struct {
 	TotalCapacity uint64     `json:"total_capacity"`
 	RAMs          []RAMStick `json:"rams"`
@@ -234,6 +264,12 @@ type GPU struct {
 	DriverVersion string `json:"driver_version"`
 	DriverDate    string `json:"driver_date"`
 	HardwareID    string `json:"hardware_id"`
+	// SubsystemID is the PCI subsystem (board vendor and model) as
+	// SSSSVVVV hex, the SUBSYS_ part of a Windows PNPDeviceID (#611).
+	SubsystemID string `json:"subsystem_id,omitempty"`
+	// Serial is the board serial from nvidia-smi; "" where the card has
+	// none (consumer cards report 0) or it can't be read (#611).
+	Serial        string `json:"serial,omitempty"`
 	BIOSVersion   string `json:"bios_version,omitempty"`
 	CurrentStatus string `json:"current_status"`
 }
@@ -293,11 +329,14 @@ type Printer struct {
 }
 
 type PeripheralDevice struct {
-	Type           string `json:"type"`
-	Description    string `json:"description"`
-	Manufacturer   string `json:"manufacturer"`
-	Model          string `json:"model,omitempty"`
-	SerialNumber   string `json:"serial_number,omitempty"`
+	Type         string `json:"type"`
+	Description  string `json:"description"`
+	Manufacturer string `json:"manufacturer"`
+	Model        string `json:"model,omitempty"`
+	SerialNumber string `json:"serial_number,omitempty"`
+	// MACAddress is a Bluetooth device's address, which isn't a serial
+	// (#611).
+	MACAddress     string `json:"mac_address,omitempty"`
 	VendorID       string `json:"vendor_id,omitempty"`
 	ProductID      string `json:"product_id,omitempty"`
 	Version        string `json:"version,omitempty"`

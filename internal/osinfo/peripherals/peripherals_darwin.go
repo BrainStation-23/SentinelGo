@@ -184,7 +184,7 @@ func parseBTDeviceList(devices []any, peripherals *[]shared.PeripheralDevice) {
 		*peripherals = append(*peripherals, shared.PeripheralDevice{
 			Type:           determineBluetoothDeviceType(majorType, minorType),
 			Description:    name,
-			SerialNumber:   address,
+			MACAddress:     address,
 			VendorID:       vendorID,
 			ProductID:      productID,
 			ConnectionType: "Bluetooth",

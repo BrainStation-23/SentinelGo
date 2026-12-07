@@ -11,6 +11,7 @@ import (
 
 	"sentinelgo/internal/config"
 	audiopkg "sentinelgo/internal/osinfo/audio"
+	batterypkg "sentinelgo/internal/osinfo/battery"
 	cpupkg "sentinelgo/internal/osinfo/cpu"
 	diskpkg "sentinelgo/internal/osinfo/disk"
 	displaypkg "sentinelgo/internal/osinfo/display"
@@ -133,5 +134,7 @@ func Collect() *shared.SystemInfo {
 		OSInformation:    osInformation,
 		SecurityInfo:     securitypkg.Collect(),
 		MDM:              mdmpkg.Collect(cfg.MDMHost),
+		Board:            systempkg.GetBoard(),
+		Batteries:        batterypkg.Get(),
 	}
 }

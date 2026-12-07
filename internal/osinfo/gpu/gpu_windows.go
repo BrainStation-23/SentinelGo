@@ -103,6 +103,7 @@ func applyWindowsGPUStringFields(g *shared.GPU, item map[string]any) {
 	}
 	if v, ok := item["PNPDeviceID"].(string); ok {
 		g.HardwareID = v
+		_, g.SubsystemID = pnpIDs(v)
 	}
 	if v, ok := item["Status"].(string); ok && v != "" {
 		g.CurrentStatus = v
@@ -164,5 +165,25 @@ func getGPUs() []shared.GPU {
 			gpus = append(gpus, g)
 		}
 	}
+	applyNvidiaSerials(gpus)
 	return gpus
+}
+
+// applyNvidiaSerials fills NVIDIA GPUs' serials from nvidia-smi, which the
+// NVIDIA driver installs in System32. Skipped without an NVIDIA GPU or
+// nvidia-smi.
+func applyNvidiaSerials(gpus []shared.GPU) {
+	hasNvidia := false
+	for _, g := range gpus {
+		dev, _ := pnpIDs(g.HardwareID)
+		hasNvidia = hasNvidia || strings.HasSuffix(dev, "10DE")
+	}
+	if !hasNvidia {
+		return
+	}
+	out, err := shared.RunCommand("nvidia-smi", nvidiaSerialQuery...)
+	if err != nil {
+		return
+	}
+	applyNvidiaSerialsByPCIID(gpus, parseNvidiaSerials(out))
 }

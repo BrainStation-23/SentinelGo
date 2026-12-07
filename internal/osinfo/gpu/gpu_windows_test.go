@@ -87,3 +87,13 @@ func TestGetGPUs_Integration(t *testing.T) {
 			i, g.Name, g.Manufacturer, g.Architecture, g.DedicatedVRAM, g.CurrentStatus, g.DriverVersion)
 	}
 }
+
+func TestParseWindowsGPUItem_SubsystemID(t *testing.T) {
+	g := parseWindowsGPUItem(map[string]any{
+		"Name":        "NVIDIA GeForce RTX 3060",
+		"PNPDeviceID": `PCI\VEN_10DE&DEV_2504&SUBSYS_397D1458&REV_A1\4&1A2B3C4D&0&0008`,
+	})
+	if g.SubsystemID != "397D1458" {
+		t.Errorf("SubsystemID = %q, want 397D1458", g.SubsystemID)
+	}
+}

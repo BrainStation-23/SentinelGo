@@ -81,8 +81,8 @@ func TestParseBTDeviceList_ModernFormat(t *testing.T) {
 	if ap.Status != "Connected" {
 		t.Errorf("AirPods status = %q, want Connected", ap.Status)
 	}
-	if ap.SerialNumber != "11-22-33-44-55-66" {
-		t.Errorf("AirPods serial = %q", ap.SerialNumber)
+	if ap.MACAddress != "11-22-33-44-55-66" || ap.SerialNumber != "" {
+		t.Errorf("AirPods mac = %q, serial = %q; want the address as mac_address only", ap.MACAddress, ap.SerialNumber)
 	}
 	if ap.ConnectionType != "Bluetooth" {
 		t.Errorf("AirPods connectionType = %q", ap.ConnectionType)
