@@ -141,10 +141,22 @@ foreach ($r in (Get-Rows "SELECT ``Action``, ``Sequence``, ``Condition`` FROM ``
 if (-not ($ui.ContainsKey("EnrollCodeDlg") -and $ui.ContainsKey("ProgressDlg") -and $ui.EnrollCodeDlg[0] -lt $ui.ProgressDlg[0])) {
   $failed += "EnrollCodeDlg must be shown before ProgressDlg"
 } else {
-  foreach ($term in "UILevel = 5", "NOT Installed", "NOT WIX_UPGRADE_DETECTED", "NOT ENROLLMENT_TOKEN", "NOT ENROLLMENT_CODE", "NOT POLICY_TOKEN", 'OriginalDatabase >< "\SentinelGo-"') {
+  foreach ($term in "UILevel = 5", "NOT Installed", "NOT WIX_UPGRADE_DETECTED", "NOT ENROLLMENT_TOKEN", "NOT ENROLLMENT_CODE", "NOT POLICY_TOKEN", "NOT CONFIG_EXISTS", 'OriginalDatabase >< "\SentinelGo-"') {
     if (-not $ui.EnrollCodeDlg[1].Contains($term)) { $failed += "EnrollCodeDlg's condition lacks '$term': $($ui.EnrollCodeDlg[1])" }
   }
 }
+# A file named like a console download shows its name, with the console in
+# it, before installing (#623 review): the name isn't covered by the
+# signature. Same conditions as the code dialog, for the other kind of file.
+if (-not ($ui.ContainsKey("ConsoleDownloadDlg") -and $ui.ConsoleDownloadDlg[0] -lt $ui.ProgressDlg[0])) {
+  $failed += "ConsoleDownloadDlg must be shown before ProgressDlg"
+} else {
+  foreach ($term in "UILevel = 5", "NOT Installed", "NOT WIX_UPGRADE_DETECTED", "NOT ENROLLMENT_TOKEN", "NOT ENROLLMENT_CODE", "NOT POLICY_TOKEN", "NOT CONFIG_EXISTS", 'AND OriginalDatabase >< "\SentinelGo-"') {
+    if (-not $ui.ConsoleDownloadDlg[1].Contains($term)) { $failed += "ConsoleDownloadDlg's condition lacks '$term': $($ui.ConsoleDownloadDlg[1])" }
+  }
+}
+$appSearch = foreach ($r in (Get-Rows "SELECT ``Property``, ``Signature_`` FROM ``AppSearch``" 2)) { $r[0] }
+if ($appSearch -notcontains "CONFIG_EXISTS") { $failed += "CONFIG_EXISTS must be found by AppSearch (an earlier install's config.json)" }
 $search = Get-Rows "SELECT ``Root``, ``Key``, ``Name``, ``Type`` FROM ``RegLocator`` WHERE ``Signature_`` = 'PolicyToken'" 4
 if ($search.Count -ne 1 -or $search[0][1] -ne 'SOFTWARE\Policies\SentinelGo' -or $search[0][2] -ne 'EnrollmentToken') {
   $failed += "POLICY_TOKEN must search HKLM\SOFTWARE\Policies\SentinelGo EnrollmentToken: $($search | ForEach-Object { $_ -join ' ' })"

@@ -74,6 +74,32 @@ func lineCount(s string) int {
 	return strings.Count(strings.TrimRight(s, "\r\n"), "\n") + 1
 }
 
+// requestContent is the body of a request's dialog: who asks, from which
+// console, why and when, then the description and the script link.
+func requestContent(a Ask, d *Details) string {
+	var b strings.Builder
+	if d.Phase == "confirm" {
+		fmt.Fprintf(&b, "You asked to run this command, and %s approved it. Run it now?", plain(who(d.ApprovedBy, "", "IT")))
+	} else {
+		fmt.Fprintf(&b, "%s asks to run this command on your device.", plain(who(d.RequestedBy, d.RequestedByEmail, "IT")))
+	}
+	b.WriteString("\n")
+	for _, f := range [][2]string{{"Console", d.Console}, {"Reason", d.Reason}, {"Requested", d.RequestedAt}} {
+		if f[1] != "" {
+			fmt.Fprintf(&b, "\n%s: %s", f[0], plain(f[1]))
+		}
+	}
+	if d.Description != "" {
+		fmt.Fprintf(&b, "\n\n%s", plain(d.Description))
+	}
+	if a.Script != "" {
+		b.WriteString("\n\n" + scriptLink(a.Script))
+	} else {
+		b.WriteString("\n\nThis is a built-in agent command, not a script.")
+	}
+	return b.String()
+}
+
 // taskDialogText lays out a request. Without Details (a service that
 // predates them) it shows Title and Message as they are.
 func taskDialogText(a Ask) tdText {
@@ -96,28 +122,7 @@ func taskDialogText(a Ask) tdText {
 	if t.Instruction == "" {
 		t.Instruction = plain(a.Title)
 	}
-	var b strings.Builder
-	if d.Phase == "confirm" {
-		fmt.Fprintf(&b, "You asked to run this command, and %s approved it. Run it now?", plain(who(d.ApprovedBy, "", "IT")))
-	} else {
-		fmt.Fprintf(&b, "%s asks to run this command on your device.", plain(who(d.RequestedBy, d.RequestedByEmail, "IT")))
-	}
-	b.WriteString("\n")
-	if d.Reason != "" {
-		fmt.Fprintf(&b, "\nReason: %s", plain(d.Reason))
-	}
-	if d.RequestedAt != "" {
-		fmt.Fprintf(&b, "\nRequested: %s", plain(d.RequestedAt))
-	}
-	if d.Description != "" {
-		fmt.Fprintf(&b, "\n\n%s", plain(d.Description))
-	}
-	if a.Script != "" {
-		b.WriteString("\n\n" + scriptLink(a.Script))
-	} else {
-		b.WriteString("\n\nThis is a built-in agent command, not a script.")
-	}
-	t.Content = b.String()
+	t.Content = requestContent(a, d)
 
 	if d.GraceMinutes > 0 {
 		t.Allow = fmt.Sprintf("Allow\nRuns in about %d minutes with full administrator rights.", d.GraceMinutes)

@@ -129,3 +129,17 @@ func TestConsentAsker_Badge(t *testing.T) {
 	}
 	mi.consentTrayOpened("1") // no runner: nothing to do, no panic
 }
+
+// The consent prompts name the console the agent enrolled through, else its
+// API server.
+func TestConsentConsoleHost(t *testing.T) {
+	for _, c := range []struct{ console, server, want string }{
+		{"https://console.example.com/tenants/blue", "https://api.example.com", "console.example.com"},
+		{"", "https://abc.supabase.co", "abc.supabase.co"},
+		{"", "", ""},
+	} {
+		if got := consentConsoleHost(c.console, c.server); got != c.want {
+			t.Errorf("consentConsoleHost(%q, %q) = %q, want %q", c.console, c.server, got, c.want)
+		}
+	}
+}
