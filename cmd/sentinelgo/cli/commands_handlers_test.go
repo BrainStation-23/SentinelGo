@@ -207,8 +207,9 @@ func TestHandleEnableAutoUpdate_LoadErrorIsFatal(t *testing.T) {
 	}
 }
 
-// A config missing required fields fails validation on save; the file on disk
-// must be left as it was.
+// An agent that isn't enrolled can't save its config (it doesn't validate
+// without a backend). With auto-update off, that is fatal, and the file on
+// disk must be left as it was.
 func TestHandleEnableAutoUpdate_SaveErrorIsFatal(t *testing.T) {
 	msgs := recordFatal(t)
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
@@ -219,7 +220,7 @@ func TestHandleEnableAutoUpdate_SaveErrorIsFatal(t *testing.T) {
 
 	out := captureStdout(func() { HandleEnableAutoUpdate(cfgPath) })
 
-	if len(*msgs) != 1 || !strings.Contains((*msgs)[0], "Failed to save config") {
+	if len(*msgs) != 1 || !strings.Contains((*msgs)[0], "before the agent enrolls") {
 		t.Errorf("fatal messages = %q", *msgs)
 	}
 	if strings.Contains(out, "Auto-update enabled") {
@@ -227,6 +228,27 @@ func TestHandleEnableAutoUpdate_SaveErrorIsFatal(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(cfgPath); string(got) != string(orig) {
 		t.Errorf("config file changed: %s", got)
+	}
+}
+
+// An agent installed with a token hasn't enrolled when install.sh enables
+// auto-update (#639): it is on by default, so this succeeds and writes
+// nothing.
+func TestHandleEnableAutoUpdate_NotEnrolledYet(t *testing.T) {
+	msgs := recordFatal(t)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+
+	out := captureStdout(func() { HandleEnableAutoUpdate(cfgPath) })
+
+	if len(*msgs) != 0 {
+		t.Errorf("fatal messages = %q", *msgs)
+	}
+	if !strings.Contains(out, "on by default") {
+		t.Errorf("output = %q", out)
+	}
+	if _, err := os.Stat(config.StatePath(cfgPath)); err == nil {
+		t.Error("an unenrolled agent's state was written")
 	}
 }
 
