@@ -20,6 +20,7 @@
 package enrollment
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -217,6 +218,33 @@ type tokenFile struct {
 	AnonKey    string `json:"anon_key,omitempty"`
 	ConsoleURL string `json:"console_url,omitempty"`
 	Via        string `json:"enrolled_via,omitempty"`
+}
+
+// ParseTokenFile parses a token file an administrator wrote: the Linux
+// admin file, or one an install script passes to `sentinelgo enroll
+// -from-file` (#639). It is enrollment.json's JSON: the token, and either
+// the API URL and key or the console to discover them from. enrolled_via
+// isn't a setting and unknown fields are refused, so a typo fails instead
+// of being ignored. A file without a token is ErrNoToken. The source is
+// an admin's (via), so a console it names needs no broker attestation.
+func ParseTokenFile(b []byte, via, origin string) (Source, error) {
+	var f tokenFile
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil {
+		return Source{}, fmt.Errorf("%s: %w", origin, err)
+	}
+	if dec.More() {
+		return Source{}, fmt.Errorf("%s: more than one JSON value", origin)
+	}
+	if f.Via != "" {
+		return Source{}, fmt.Errorf("%s: enrolled_via isn't a setting", origin)
+	}
+	if strings.TrimSpace(f.Token) == "" {
+		return Source{}, ErrNoToken
+	}
+	return validate(Source{Token: f.Token, ServerURL: f.ServerURL, AnonKey: f.AnonKey, ConsoleURL: f.ConsoleURL,
+		Via: via, Origin: origin})
 }
 
 // validate checks a token source: a token, and either the API URL (https)

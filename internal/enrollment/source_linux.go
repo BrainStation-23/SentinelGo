@@ -3,13 +3,10 @@
 package enrollment
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"syscall"
 )
 
@@ -41,20 +38,7 @@ func platformSource() (Source, error) {
 	if err != nil {
 		return Source{}, err
 	}
-	var f tokenFile
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&f); err != nil {
-		return Source{}, fmt.Errorf("%s: %w", adminFile, err)
-	}
-	if f.Via != "" {
-		return Source{}, fmt.Errorf("%s: enrolled_via isn't a setting", adminFile)
-	}
-	if strings.TrimSpace(f.Token) == "" {
-		return Source{}, ErrNoToken
-	}
-	return validate(Source{Token: f.Token, ServerURL: f.ServerURL, AnonKey: f.AnonKey, ConsoleURL: f.ConsoleURL,
-		Via: ViaAdminFile, Origin: adminFile})
+	return ParseTokenFile(b, ViaAdminFile, adminFile)
 }
 
 // readAdminFile reads path only when it is a regular file that root owns

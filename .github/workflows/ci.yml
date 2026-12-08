@@ -649,6 +649,42 @@ jobs:
           rpmx -e sentinelgo
           if systemctl cat sentinelgo >/dev/null 2>&1; then echo "the unit is still there"; exit 1; fi
 
+      # install.sh with a console download's files (#639): an enrollment
+      # token next to it is saved sealed and deleted, and a config.json is
+      # installed root-only for the agent to import, also over an existing
+      # install (each download rotates the secret, so the newest file wins).
+      - name: Install with install.sh
+        run: |
+          set -euo pipefail
+          sudo rm -rf /opt/sentinelgo
+          d="$RUNNER_TEMP/script"
+          mkdir -p "$d"
+          cp installation-doc/install.sh dist/sentinelgo-linux-amd64 "$d/"
+          cd "$d"
+          sha256sum sentinelgo-linux-amd64 > SHA256SUMS
+          printf '%s' '{"enrollment_token":"ci-script-token","console_url":"https://console.example.com"}' > enrollment.json
+          sudo bash ./install.sh install
+          systemctl is-active sentinelgo
+          test ! -e enrollment.json || { echo "the token file next to install.sh was kept"; exit 1; }
+          tok=/opt/sentinelgo/.sentinelgo/enrollment.json
+          [[ "$(sudo head -c 9 "$tok" | od -An -tx1 | tr -d ' \n')" == 53475345414c000102 ]] ||
+            { echo "the saved token isn't sealed with systemd-creds"; exit 1; }
+          plain="$(sudo tail -c +10 "$tok" | sudo systemd-creds decrypt --name=sentinelgo - -)"
+          grep -q '"enrollment_token":"ci-script-token"' <<<"$plain"
+          grep -q '"enrolled_via":"properties"' <<<"$plain"
+
+          # A reinstall with a config.json, over the state the agent has:
+          # root's and mode 0600. The agent can't become healthy here (no
+          # real console), so it keeps the import instead of deleting it.
+          printf '%s' '{"heartbeat_interval":"7m0s"}' > config.json
+          sudo bash ./install.sh install
+          systemctl is-active sentinelgo
+          cfg=/opt/sentinelgo/.sentinelgo/config.json
+          [[ "$(sudo stat -c '%U %a' "$cfg")" == "root 600" ]] || { sudo stat -c '%U %a' "$cfg"; echo "config.json isn't root-only"; exit 1; }
+          sudo test -s /opt/sentinelgo/.sentinelgo/agent.state
+          echo y | sudo bash ./install.sh uninstall
+          if systemctl cat sentinelgo >/dev/null 2>&1; then echo "the unit is still there"; exit 1; fi
+
   sonarqube:
     name: SonarQube
     runs-on: ubuntu-latest

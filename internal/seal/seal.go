@@ -25,6 +25,24 @@ var magic = []byte("SGSEAL\x00")
 
 const formatVersion = 1
 
+// headerLen is the magic, the format version and the backend.
+const headerLen = 7 + 2
+
+// Size limits. What the agent seals is small (its state, a token, a key),
+// so anything near these is a bug or a tampered file, and the bounds keep
+// every size computation far from overflow. MaxBlob leaves room for each
+// backend's overhead (DPAPI's header, systemd-creds' envelope, the GCM
+// nonce and tag). MaxPlain is systemd-creds' own limit (1 MiB), so it is
+// the same on every OS. Readers of sealed files must accept at least
+// MaxBlob.
+const (
+	MaxPlain = 1 << 20
+	MaxBlob  = MaxPlain + 64<<10
+)
+
+// ErrTooLarge means data is over MaxPlain, or a blob over MaxBlob.
+var ErrTooLarge = errors.New("seal: data too large")
+
 // Backend identifies how a blob was sealed.
 type Backend byte
 
@@ -58,6 +76,9 @@ var ErrNotSealed = errors.New("not sealed")
 // Seal encrypts plain with this OS's backend, falling back to Plain when
 // the backend isn't available here (logged once).
 func Seal(plain []byte) ([]byte, error) {
+	if len(plain) > MaxPlain {
+		return nil, ErrTooLarge
+	}
 	backend, payload, err := sealPlatform(plain)
 	if errors.Is(err, errUnavailable) {
 		fallbackOnce.Do(func() { log.Printf("seal: %v; secrets are stored unencrypted in admin-only files", err) })
@@ -66,7 +87,10 @@ func Seal(plain []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("seal (%s): %w", backend, err)
 	}
-	out := make([]byte, 0, len(magic)+2+len(payload))
+	if len(payload) > MaxBlob-headerLen {
+		return nil, fmt.Errorf("seal (%s): %w", backend, ErrTooLarge)
+	}
+	out := make([]byte, 0, headerLen+len(payload))
 	out = append(out, magic...)
 	out = append(out, formatVersion, byte(backend))
 	return append(out, payload...), nil
@@ -77,6 +101,9 @@ func Seal(plain []byte) ([]byte, error) {
 func Open(blob []byte) ([]byte, error) {
 	if !bytes.HasPrefix(blob, magic) {
 		return blob, ErrNotSealed
+	}
+	if len(blob) > MaxBlob {
+		return nil, ErrTooLarge
 	}
 	rest := blob[len(magic):]
 	if len(rest) < 2 {
@@ -98,7 +125,7 @@ func Open(blob []byte) ([]byte, error) {
 
 // BackendOf reports how blob was sealed; false when it isn't sealed.
 func BackendOf(blob []byte) (Backend, bool) {
-	if !bytes.HasPrefix(blob, magic) || len(blob) < len(magic)+2 {
+	if !bytes.HasPrefix(blob, magic) || len(blob) < headerLen {
 		return Plain, false
 	}
 	return Backend(blob[len(magic)+1]), true
