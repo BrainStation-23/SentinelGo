@@ -1,8 +1,9 @@
 # SentinelGo — Config Module (`internal/config`)
 
-Single JSON file that holds every tunable the agent reads at startup.
-Loaded by `config.Load(path)`, persisted by `Config.Save` /
-`Config.SaveAtomic`, validated by `Config.ValidateConfiguration`.
+Every tunable the agent reads at startup, plus its identity and
+credentials. Loaded by `config.Load(path)`, persisted by
+`Config.SaveAtomic` into the sealed state file `agent.state`, validated by
+`Config.ValidateConfiguration`.
 
 > **See also:** the runtime flow that consumes this config in
 > [`docs/08-project-overview.md`](08-project-overview.md). The CLI flag
@@ -11,16 +12,46 @@ Loaded by `config.Load(path)`, persisted by `Config.Save` /
 
 ## File location
 
-| OS            | Default path                                       |
-| ------------- | -------------------------------------------------- |
-| Windows       | `C:\SentinelGo\.sentinelgo\config.json`            |
-| Linux         | `/opt/sentinelgo/.sentinelgo/config.json`          |
-| macOS         | `/opt/sentinelgo/.sentinelgo/config.json`          |
-| (fallback)    | `$HOME/.sentinelgo/config.json`                    |
+| OS            | Default config path                                       |
+| ------------- | --------------------------------------------------------- |
+| Windows       | `C:\Program Files\SentinelGo\.sentinelgo\config.json`     |
+| Linux         | `/opt/sentinelgo/.sentinelgo/config.json`                 |
+| macOS         | `/opt/sentinelgo/.sentinelgo/config.json`                 |
+| (fallback)    | `$HOME/.sentinelgo/config.json`                           |
 
-Override with `-config <path>` on any subcommand. The file is written
-with `0600` permissions (read/write for owner only). The parent
-directory is created with `0750`.
+Override with `-config <path>` on any subcommand. The config path names
+the data folder; the agent itself reads and writes `agent.state` next to it.
+
+## Sealed state and imports (#636)
+
+- **`agent.state`** holds everything the agent persists. `SaveAtomic`
+  marshals the config to JSON and seals it with `internal/seal`:
+  DPAPI (machine scope) on Windows, `systemd-creds --with-key=host` on
+  Linux when it is available (root, systemd 250+), AES-256-GCM with a key
+  kept in the System keychain on macOS. Where no backend is available the
+  blob is stored with the `Plain` marker, logged once. The file is created
+  admin-only (`WriteSecretFile`: a fresh temporary file with the ACL set at
+  creation, then a rename) and read only when SYSTEM, root or an
+  administrator owns it and no one else can write it.
+- **`config.json`** is an import. When one exists at the config path (or
+  in the pre-#636 Windows folder) and its SHA-256 differs from the
+  `import_hash` stored in the state, `Load` merges it over the state. The
+  fields it lists win; the rest stay. After the agent has signed in and its
+  agent info was accepted, the scheduler calls `RetireImports`, which
+  deletes an import the saved state holds. Until then a rollback to the
+  previous version still finds it.
+- **Changing a setting by hand:** write a `config.json` with just that
+  field (for example `{"dlp_enabled": false}`) as an administrator or
+  root, then restart the service.
+- **Windows folder move:** the data folder moved from
+  `C:\SentinelGo\.sentinelgo` to `C:\Program Files\SentinelGo\.sentinelgo`.
+  A `-config` naming the old path (services registered by older installers)
+  maps to the new one. On first start the agent copies the old folder's
+  trusted files that are not there yet (not `config.json`, which is
+  imported, nor locks, temporary files or a pending self-update's files).
+  While the old folder exists the updater keeps its marker and health
+  files there, where the previous version's watchdog looks. `RetireImports`
+  removes the old folder once no self-update is pending.
 
 ## On-disk file format
 
@@ -145,7 +176,7 @@ The console can change some agent behaviour on enrolled devices
 replies carry a `config` block (see
 [supabase-api-contract.md](supabase-api-contract.md#server-sent-agent-settings)).
 The agent applies a block only when its `version` is newer than the one
-it applied last, saves it in `config.json` as `server_config` (so a
+it applied last, saves it in the state as `server_config` (so a
 restart keeps it) and logs one line per changed value. Running
 components follow within one task poll; nothing restarts.
 
@@ -160,24 +191,17 @@ components follow within one task poll; nothing restarts.
 The local fields are never rewritten: the getters (`GetTaskPollingInterval`,
 `GetAuditLogsEnabled`, ..., `Effective`) return the server's value when it
 sent one, else the local one. A local `audit_logs_enabled: false` is a
-kill switch the server cannot turn back on (like `dlp_enabled`). Delete
-`server_config` from `config.json` and restart to fall back to the local
-values until the next block arrives. One-shot CLI commands never apply a
+kill switch the server cannot turn back on (like `dlp_enabled`). Import a
+`config.json` of `{"server_config": null}` and restart to fall back to the
+local values until the next block arrives. One-shot CLI commands never apply a
 block; only the running service does.
 
 ## Persistence
 
-Two methods:
-
-- `Config.Save()` — writes the marshalled JSON directly with
-  `os.WriteFile`. Simpler, but not crash-safe.
-- `Config.SaveAtomic()` — writes to `<path>.tmp` and `os.Rename`s into
-  place. This is what the rest of the codebase calls.
-
-Both use `0600` permissions and `0750` for the parent directory. A
-manual `os.Chmod` to `0600` is also exposed as
-`Config.SecureConfigFile()` for callers that copied a file by other
-means.
+`Config.Save()` and `Config.SaveAtomic()` do the same thing: marshal,
+seal, and write `agent.state` through `WriteSecretFile` (a new temporary
+file created admin-only, synced, then renamed over the state). They never
+write `config.json`.
 
 ## What this doc does not cover
 

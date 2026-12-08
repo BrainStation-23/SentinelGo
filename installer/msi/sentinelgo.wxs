@@ -23,9 +23,11 @@
 
   - The binary goes to Program Files\SentinelGo, whose inherited ACL lets
     users run it (the per-user DLP helpers are this binary) but not change it.
-  - The config stays at the agent's standard path, C:\SentinelGo\.sentinelgo,
-    as with the script installer: the lock file and the agent's state are
-    there too (config.WindowsConfigPath). It is SYSTEM and Administrators only.
+  - The agent's data folder is Program Files\SentinelGo\.sentinelgo
+    (config.WindowsConfigPath, #636), as with the script installer: the
+    sealed state (agent.state), the lock file and the rest are there. It is
+    SYSTEM and Administrators only. Agents before #636 kept it in
+    C:\SentinelGo\.sentinelgo; the agent moves it.
   - The MSI owns the service (no `sentinelgo -install`).
   - With the three properties, `sentinelgo enroll` saves the token before the
     service first starts. Without them (a manual install, an upgrade) nothing
@@ -103,10 +105,19 @@
       <RegistrySearch Id="PolicyToken" Root="HKLM" Key="SOFTWARE\Policies\SentinelGo"
                       Name="EnrollmentToken" Type="raw" Bitness="always64" />
     </Property>
-    <!-- An agent config left by an earlier install (uninstalling keeps
-         C:\SentinelGo\.sentinelgo). The agent then keeps its enrollment and
-         ignores any new code, so the dialogs don't ask for one. -->
+    <!-- An agent state or config left by an earlier install (uninstalling
+         keeps the data folder): the sealed agent.state in Program Files
+         (#636), or config.json there or in C:\SentinelGo\.sentinelgo,
+         where agents before #636 kept it. The agent then keeps its
+         enrollment and ignores any new code, so the dialogs don't ask for
+         one. Any search that finds its file sets the property. -->
     <Property Id="CONFIG_EXISTS">
+      <DirectorySearch Id="AgentStateDir" Path="[ProgramFiles64Folder]SentinelGo\.sentinelgo" Depth="0">
+        <FileSearch Id="AgentStateFile" Name="agent.state" />
+      </DirectorySearch>
+      <DirectorySearch Id="AgentImportDir" Path="[ProgramFiles64Folder]SentinelGo\.sentinelgo" Depth="0">
+        <FileSearch Id="AgentImportFile" Name="config.json" />
+      </DirectorySearch>
       <DirectorySearch Id="AgentConfigDir" Path="C:\SentinelGo\.sentinelgo" Depth="0">
         <FileSearch Id="AgentConfigFile" Name="config.json" />
       </DirectorySearch>
@@ -135,16 +146,16 @@
     <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT OTHER_SERVICE"
             Message="SentinelGo is already installed on this computer by another installer. Uninstall it first (as administrator: sentinelgo.exe -uninstall, or from Installed apps)." />
 
+    <!-- The data folder is config.WindowsConfigPath's directory,
+         %ProgramFiles%\SentinelGo\.sentinelgo (#636): only administrators
+         can create anything there. It used to be C:\SentinelGo\.sentinelgo,
+         which any user can create before the install; the agent moves an
+         old folder's data here and removes it once it is healthy. -->
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="SentinelGo" />
-    </StandardDirectory>
-    <StandardDirectory Id="TARGETDIR">
-      <Directory Id="AGENTROOT" Name="SentinelGo">
+      <Directory Id="INSTALLFOLDER" Name="SentinelGo">
         <Directory Id="CONFIGFOLDER" Name=".sentinelgo" />
       </Directory>
     </StandardDirectory>
-    <!-- config.WindowsConfigPath's directory, wherever TARGETDIR points. -->
-    <SetDirectory Id="AGENTROOT" Value="C:\SentinelGo\" Sequence="both" />
 
     <ComponentGroup Id="Agent">
       <Component Id="AgentExe" Directory="INSTALLFOLDER" Bitness="always64" Guid="{5B0B6A63-3A0B-4E33-9E48-3C0F2F6C1B21}">
@@ -176,13 +187,9 @@
       </Component>
 
       <!-- SYSTEM and Administrators only, owned by Administrators, as
-           winsec.SecurePath sets it for the script installer. -->
-      <Component Id="AgentRoot" Directory="AGENTROOT" Bitness="always64" Guid="{2E1D7C4B-8A5F-4C0E-B0E7-6F8C2B9D4A13}">
-        <CreateFolder>
-          <PermissionEx Sddl="O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
-        </CreateFolder>
-      </Component>
-      <Component Id="ConfigFolder" Directory="CONFIGFOLDER" Bitness="always64" Guid="{9C4E2A71-0D3B-4F6A-8E15-7B2C9D0E3F48}">
+           winsec.SecurePath sets it for the script installer. A new
+           component id: the folder moved (#636). -->
+      <Component Id="ConfigFolder" Directory="CONFIGFOLDER" Bitness="always64" Guid="{0C2D1F27-5798-4196-A719-C689ADC9198B}">
         <CreateFolder>
           <PermissionEx Sddl="O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
         </CreateFolder>

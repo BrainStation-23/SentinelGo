@@ -160,6 +160,17 @@ if (-not ($ui.ContainsKey("ConsoleDownloadDlg") -and $ui.ConsoleDownloadDlg[0] -
 }
 $appSearch = foreach ($r in (Get-Rows "SELECT ``Property``, ``Signature_`` FROM ``AppSearch``" 2)) { $r[0] }
 if ($appSearch -notcontains "CONFIG_EXISTS") { $failed += "CONFIG_EXISTS must be found by AppSearch (an earlier install's config.json)" }
+# The data folder is under Program Files (#636), never C:\SentinelGo, which
+# any user can create: the service and every custom action pass it.
+$dirs = @{}
+foreach ($r in (Get-Rows "SELECT ``Directory``, ``Directory_Parent``, ``DefaultDir`` FROM ``Directory``" 3)) { $dirs[$r[0]] = @($r[1], $r[2]) }
+if (-not ($dirs.ContainsKey("CONFIGFOLDER") -and $dirs.CONFIGFOLDER[0] -eq "INSTALLFOLDER" -and $dirs.INSTALLFOLDER[0] -eq "ProgramFiles64Folder")) {
+  $failed += "CONFIGFOLDER must be INSTALLFOLDER\.sentinelgo under ProgramFiles64Folder"
+}
+$svcArgs = Get-Rows "SELECT ``Arguments`` FROM ``ServiceInstall``" 1
+if (-not ($svcArgs.Count -eq 1 -and $svcArgs[0][0] -eq '-config "[CONFIGFOLDER]config.json"')) { $failed += "the service must run with -config [CONFIGFOLDER]config.json: $svcArgs" }
+$setDirs = Get-Rows "SELECT ``Action``, ``Target`` FROM ``CustomAction``" 2 | Where-Object { $_[1] -like '*C:\SentinelGo*' }
+if ($setDirs) { $failed += "a custom action still uses C:\SentinelGo: $($setDirs | ForEach-Object { $_ -join ' ' })" }
 $search = Get-Rows "SELECT ``Root``, ``Key``, ``Name``, ``Type`` FROM ``RegLocator`` WHERE ``Signature_`` = 'PolicyToken'" 4
 if ($search.Count -ne 1 -or $search[0][1] -ne 'SOFTWARE\Policies\SentinelGo' -or $search[0][2] -ne 'EnrollmentToken') {
   $failed += "POLICY_TOKEN must search HKLM\SOFTWARE\Policies\SentinelGo EnrollmentToken: $($search | ForEach-Object { $_ -join ' ' })"

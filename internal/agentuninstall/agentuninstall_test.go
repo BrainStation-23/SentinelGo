@@ -105,6 +105,11 @@ func TestAgentDirs_OnlySentinelGoFolders(t *testing.T) {
 	if !slices.Equal(got, []string{`C:\SentinelGo`}) {
 		t.Errorf("dedupe: %v", got)
 	}
+	// Since #636 the data is under Program Files; the old folder goes too.
+	got = AgentDirs("windows", `C:\Program Files\SentinelGo\sentinelgo.exe`, `C:\Program Files\SentinelGo\.sentinelgo\config.json`)
+	if !slices.Equal(got, []string{`C:\Program Files\SentinelGo`, `C:\SentinelGo`}) {
+		t.Errorf("Program Files install: %v", got)
+	}
 }
 
 func TestPackGUID(t *testing.T) {

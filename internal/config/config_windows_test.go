@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 
 	"sentinelgo/internal/config"
 )
@@ -154,6 +157,16 @@ func TestConfigLoadMissingAccessToken(t *testing.T) {
 
 // TestConfigLoadDefaultPath tests default path resolution
 func TestConfigLoadDefaultPath(t *testing.T) {
+	// The default folder is under %ProgramFiles%: only an administrator
+	// can create it. A machine with the agent installed isn't touched.
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("needs an elevated test run to create the default folder under Program Files")
+	}
+	for _, p := range []string{config.WindowsConfigPath, config.LegacyWindowsDir} {
+		if _, err := os.Stat(filepath.Dir(p)); err == nil {
+			t.Skipf("%s exists: the agent is installed here", filepath.Dir(p))
+		}
+	}
 	// Test loading with empty path (should use default)
 	cfg, err := config.Load("")
 	if err != nil {
@@ -165,10 +178,11 @@ func TestConfigLoadDefaultPath(t *testing.T) {
 		t.Error("Expected config path to be set, got empty string")
 	}
 
-	// Path should include .sentinelgo directory
-	if filepath.Base(filepath.Dir(cfg.Path)) != ".sentinelgo" {
-		t.Errorf("Expected config path to include .sentinelgo directory, got '%s'", cfg.Path)
+	// The data folder is %ProgramFiles%\SentinelGo\.sentinelgo (#636).
+	if !strings.EqualFold(cfg.Path, config.WindowsConfigPath) || !strings.HasSuffix(strings.ToLower(cfg.Path), `\sentinelgo\.sentinelgo\config.json`) {
+		t.Errorf("config path %q, want %q", cfg.Path, config.WindowsConfigPath)
 	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(filepath.Dir(cfg.Path))) })
 }
 
 // TestConfigSave tests saving configuration
@@ -197,9 +211,9 @@ func TestConfigSave(t *testing.T) {
 		t.Fatalf("Failed to save config: %v", err)
 	}
 
-	// Verify file exists
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		t.Error("Config file was not created")
+	// Verify the sealed state exists
+	if _, err := os.Stat(config.StatePath(configPath)); err != nil {
+		t.Errorf("the state file was not created: %v", err)
 	}
 
 	// Load and verify

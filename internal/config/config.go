@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -14,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"sentinelgo/internal/emergencylog"
+	"sentinelgo/internal/seal"
 )
 
 // Duration is a wrapper around time.Duration for JSON marshaling
@@ -47,15 +46,18 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 	return json.Marshal(time.Duration(d).String())
 }
 
-// Platform-specific config paths
+// Platform-specific config paths. The data folder is the config path's
+// directory; config.json itself is only an import (see StateFileName).
 const (
-	// Windows: ProgramData folder for system-wide configuration
-	WindowsConfigPath = `C:\SentinelGo\.sentinelgo\config.json`
-	// Linux: /etc/opt for system-wide configuration
+	// Linux and macOS: /opt/sentinelgo, which only root can create.
 	LinuxConfigPath = `/opt/sentinelgo/.sentinelgo/config.json`
-	// macOS: /Library/Application Support for system-wide configuration
-	MacConfigPath = `/opt/sentinelgo/.sentinelgo/config.json`
+	MacConfigPath   = `/opt/sentinelgo/.sentinelgo/config.json`
 )
+
+// WindowsConfigPath is %ProgramFiles%\SentinelGo\.sentinelgo\config.json
+// (#636), set from the known folder on Windows. It used to be under
+// C:\SentinelGo, which any user can create (LegacyWindowsDir).
+var WindowsConfigPath = `C:\Program Files\SentinelGo\.sentinelgo\config.json`
 
 // GetDefaultConfigPath returns the platform-specific default config path
 func GetDefaultConfigPath() string {
@@ -158,6 +160,16 @@ type Config struct {
 	// than SYSTEM or an administrator wrote (Windows), so the service can
 	// report it; empty otherwise.
 	UntrustedMovedTo string `json:"-"`
+
+	// ImportHash is the SHA-256 of the config.json last merged into the
+	// state, so the same file isn't imported again and is deleted once
+	// the state holds it (RetireImports).
+	ImportHash string `json:"import_hash,omitempty"`
+
+	// legacyDir is the old Windows data folder until it is retired
+	// (LegacyDir); legacyMu guards it.
+	legacyMu  sync.Mutex
+	legacyDir string
 
 	// tokenMu guards concurrent token writes (SetTokens) and serialises
 	// SaveAtomic. Token refresh runs in its own goroutine while heartbeat,
@@ -313,31 +325,7 @@ func Load(path string) (*Config, error) {
 		cfg.Path = cleanPath
 	}
 
-	data, err := ReadSecretFile(cfg.Path, maxConfigFile)
-	switch {
-	case err == nil:
-		if err := json.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("parse config: %w", err)
-		}
-	case errors.Is(err, os.ErrNotExist):
-	case errors.Is(err, ErrUntrusted):
-		// A config.json a standard user made (before the install, in a
-		// folder they created) could point the agent at their server. It
-		// is moved aside, not deleted, so an administrator can look at it,
-		// and the agent starts unconfigured: the installer's token or code
-		// enrolls it. One the agent can't move stops it instead.
-		moved := cfg.Path + ".untrusted-" + time.Now().UTC().Format("20060102T150405Z")
-		if rerr := os.Rename(cfg.Path, moved); rerr != nil {
-			return nil, fmt.Errorf("refusing %w; moving it aside failed: %v", err, rerr)
-		}
-		// Recorded here, not by the caller: the MSI's enroll step loads
-		// the config before the service does, and its output isn't kept.
-		if ierr := emergencylog.Init(filepath.Dir(cfg.Path)); ierr != nil {
-			log.Printf("warning: %v", ierr)
-		}
-		emergencylog.Record("config", "ignored %v; moved it to %s", err, moved)
-		cfg.UntrustedMovedTo = moved
-	default:
+	if err := cfg.loadPersisted(); err != nil {
 		return nil, err
 	}
 
@@ -379,11 +367,14 @@ func generateDeviceID() string {
 // as SaveAtomic does.
 func (c *Config) Save() error { return c.SaveAtomic() }
 
-// SaveAtomic saves config atomically to prevent corruption. It serialises with
+// SaveAtomic saves the state, sealed (StatePath), atomically to prevent corruption. It serialises with
 // token writes, and WriteSecretFile uses a new temp file per call, created
 // admin-only, so concurrent saves cannot persist a torn config and no one
 // else can hold the file open while it is written.
 func (c *Config) SaveAtomic() error {
+	if c.Path == "" {
+		return fmt.Errorf("no config path")
+	}
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
 
@@ -397,12 +388,16 @@ func (c *Config) SaveAtomic() error {
 		return fmt.Errorf("config validation failed: %w", err)
 	}
 
-	// #nosec G117 - Config includes AccessToken for persistence, saved with secure permissions
-	data, err := json.MarshalIndent(c, "", "  ")
+	// #nosec G117 - Config includes AccessToken for persistence, sealed and admin-only
+	data, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-	return WriteSecretFile(c.Path, data)
+	sealed, err := seal.Seal(data)
+	if err != nil {
+		return err
+	}
+	return WriteSecretFile(StatePath(c.Path), sealed)
 }
 
 // validateConfig performs comprehensive validation
@@ -485,10 +480,4 @@ func isLoopback(host string) bool {
 // ValidateConfiguration performs comprehensive validation
 func (c *Config) ValidateConfiguration() error {
 	return c.validateConfig()
-}
-
-// SecureConfigFile sets secure permissions on config file
-func (c *Config) SecureConfigFile() error {
-	// Set file permissions to 0600 (read/write for owner only)
-	return os.Chmod(c.Path, 0600)
 }

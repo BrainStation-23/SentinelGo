@@ -133,12 +133,12 @@ Concrete startup ordering lives in `internal/main_integration.go::Start`. Each n
 
 ## 5. Configuration
 
-Single JSON file. Default locations:
+Persisted as `agent.state`, encrypted by the OS (`internal/seal`), in the data folder:
 
-- Linux / macOS: `/opt/sentinelgo/.sentinelgo/config.json`
-- Windows: `C:\sentinelgo\.sentinelgo\config.json`
+- Linux / macOS: `/opt/sentinelgo/.sentinelgo/`
+- Windows: `C:\Program Files\SentinelGo\.sentinelgo\`
 
-Env-var overrides use the form `SENTINELGO_<FIELD>` (see `docs/02-config-module.md`). The file is the source of truth; env vars are an install-time convenience.
+A `config.json` there is imported once and deleted when the agent is healthy (#636). Env-var overrides use the form `SENTINELGO_<FIELD>` (see `docs/02-config-module.md`). The state is the source of truth; env vars and imports are install-time conveniences.
 
 ## 6. Build and test
 

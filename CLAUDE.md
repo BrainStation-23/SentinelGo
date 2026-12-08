@@ -65,7 +65,7 @@ release/               Compiled binaries (never edit directly)
 - Go module: `sentinelgo`, requires Go 1.25+
 - Standard Go layout: `cmd/` for entrypoints, `internal/` for private packages
 - Config format is JSON only (not YAML, not TOML)
-- Config paths: `/opt/sentinelgo/.sentinelgo/config.json` (Linux/macOS), `C:\sentinelgo\.sentinelgo\config.json` (Windows)
+- Data folder: `/opt/sentinelgo/.sentinelgo/` (Linux/macOS), `C:\Program Files\SentinelGo\.sentinelgo\` (Windows; `C:\SentinelGo\.sentinelgo` is the pre-#636 folder, migrated and then removed). The agent persists its config only as `agent.state`, sealed by `internal/seal` (DPAPI / `systemd-creds` / keychain AES-GCM). `config.json` is a one-time import, deleted once the agent is healthy (#636). Never write secrets to disk unsealed
 - Never hardcode Supabase credentials or API keys
 - **All Supabase access goes through `internal/supabase`.** No direct HTTP calls to `/rest/v1`, `/storage/v1`, `/auth/v1` or `/functions/v1` elsewhere, and no `supabase-community` SDKs. Classify errors with `supabase.IsUnauthorized` / `IsForbidden` / `IsNotFound` (typed `*supabase.APIError`), never by matching error strings
 - Read and write tokens only via `cfg.GetAccessToken` / `GetRefreshToken` / `SetTokens` (enforced by `internal/config/tokenaccess_test.go`)

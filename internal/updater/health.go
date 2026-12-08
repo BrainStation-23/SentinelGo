@@ -135,8 +135,15 @@ var (
 )
 
 // healthDir is where the marker and rollback record live: next to the config,
-// or next to the binary when there is no config path.
+// or next to the binary when there is no config path. While the old Windows
+// data folder is still there (#636), it is that folder: the previous
+// version's watchdog watches the marker it wrote there, so this version
+// confirms (or the watchdog rolls back) the update in the same place. The
+// folder is retired only once no update is pending in it (PendingIn).
 func healthDir(cfg *config.Config) string {
+	if cfg != nil && cfg.LegacyDir() != "" {
+		return cfg.LegacyDir()
+	}
 	if cfg != nil && cfg.Path != "" {
 		return filepath.Dir(cfg.Path)
 	}
@@ -147,6 +154,13 @@ func healthDir(cfg *config.Config) string {
 }
 
 func markerPathFor(cfg *config.Config) string { return filepath.Join(healthDir(cfg), markerFileName) }
+
+// PendingIn reports whether a self-update in dir still waits to be
+// confirmed or rolled back: its marker is there.
+func PendingIn(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, markerFileName))
+	return err == nil
+}
 func recordPathFor(cfg *config.Config) string { return filepath.Join(healthDir(cfg), rollbackFileName) }
 
 // watchdogLockPath is the lock a running watchdog holds, next to its marker.

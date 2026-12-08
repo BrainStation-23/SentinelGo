@@ -35,6 +35,7 @@ import (
 
 	"sentinelgo/internal/buildflavor"
 	"sentinelgo/internal/config"
+	"sentinelgo/internal/seal"
 	"sentinelgo/internal/supabase"
 )
 
@@ -183,9 +184,15 @@ func tokenFilePath(cfg *config.Config) string {
 }
 
 func readFile(path string) (Source, error) {
-	b, err := config.ReadSecretFile(path, maxTokenFile)
+	blob, err := config.ReadSecretFile(path, maxTokenFile)
 	if err != nil {
 		return Source{}, err
+	}
+	// Sealed since #636; a plaintext file an older installer saved is
+	// still read, and nothing rewrites it before the agent deletes it.
+	b, err := seal.Open(blob)
+	if err != nil && !errors.Is(err, seal.ErrNotSealed) {
+		return Source{}, fmt.Errorf("%s: %w", path, err)
 	}
 	var f tokenFile
 	if err := json.Unmarshal(b, &f); err != nil {
@@ -441,8 +448,13 @@ func writeSource(cfg *config.Config, src Source) (string, error) {
 	// Admin-only from the moment it exists, under a new name: a
 	// "enrollment.json.tmp" a standard user left open before the install
 	// isn't reused (#623 review).
+	// Sealed by the OS (#636): the token enrolls a device until it is used.
+	sealed, err := seal.Seal(b)
+	if err != nil {
+		return "", err
+	}
 	path := tokenFilePath(cfg)
-	if err := config.WriteSecretFile(path, b); err != nil {
+	if err := config.WriteSecretFile(path, sealed); err != nil {
 		return "", err
 	}
 	return path, nil

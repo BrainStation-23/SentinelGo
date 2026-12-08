@@ -44,7 +44,7 @@ Print the queue (number, title, why it's in that order) before starting.
    for os in linux windows; do GOOS=$os gosec -quiet -exclude-dir=scripts ./...; done
    ```
    SonarCloud flags SQL built by string concatenation (S2077) even from constants; write queries as literals.
-   `TestConfigLoadDefaultPath` in `internal/config` fails locally because the installed agent owns `C:\SentinelGo`; that one is environmental. Any other failure must be fixed.
+   `TestConfigLoadDefaultPath` in `internal/config` skips unless the shell is elevated and the agent isn't installed (it writes under `C:\Program Files\SentinelGo`). Any failure must be fixed.
 6. **Commit and push:** descriptive message ending with `Fixes #<n>`. Then `git push -u origin <branch>`.
 7. **Open the PR into `dev` and enable auto-merge** (the `dev` ruleset only allows merge commits):
    ```bash

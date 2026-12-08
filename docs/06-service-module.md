@@ -287,14 +287,14 @@ main integration. When it fails, the Windows service handler writes the error
 to the Event Log (source `SentinelGo`) and stops with a service-specific exit
 code, which `sc query SentinelGo` shows as `SERVICE_EXIT_CODE`
 (`WIN32_EXIT_CODE` is 1066, `ERROR_SERVICE_SPECIFIC_ERROR`). Lock failures are
-also written to the emergency log next to `config.json`. On Linux and macOS
+also written to the emergency log in the data folder. On Linux and macOS
 the error goes to the service log (journald / launchd).
 
 | Code | Meaning | What to check |
 | ---- | ------- | ------------- |
 | 2 | Another agent holds the process lock | A `sentinelgo -run` or a second service is running; stop it with `sentinelgo -stop` |
-| 3 | The lock file couldn't be opened or locked | Permissions on `C:\SentinelGo\.sentinelgo` (or `/opt/sentinelgo/.sentinelgo`); run elevated |
-| 4 | Config failed to load or validate | `config.json`: `supabase_url`, `supabase_key`, `device_id` |
+| 3 | The lock file couldn't be opened or locked | Permissions on `C:\Program Files\SentinelGo\.sentinelgo` (or `/opt/sentinelgo/.sentinelgo`); run elevated |
+| 4 | Config failed to load or validate | `agent.state` (or an imported `config.json`): `supabase_url`, `supabase_key`, `device_id`. A state that can't be decrypted (copied from another device) must be deleted and the agent enrolled again |
 | 5 | Any other startup failure | The Event Log / service log entry (scheduler, audit-log service, ...) |
 
 `StartExitCode` maps a `Program.Start` error to these codes. `sentinelgo -run`
