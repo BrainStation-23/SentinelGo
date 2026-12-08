@@ -15,8 +15,16 @@ cd /d "%~dp0"
 REM Configuration
 set SERVICE_NAME=SentinelGo
 set BINARY_NAME=sentinelgo.exe
-set INSTALL_DIR=C:\SentinelGo
+REM Program Files, where only administrators can create anything (#636). It
+REM used to be C:\SentinelGo, which any user can create before the install;
+REM the agent moves LEGACY_DIR's data and removes it once it is healthy.
+REM The 64-bit Program Files (the agent is amd64), also from a 32-bit cmd,
+REM where %ProgramFiles% is "Program Files (x86)".
+set "PROGRAM_FILES=%ProgramFiles%"
+if defined ProgramW6432 set "PROGRAM_FILES=%ProgramW6432%"
+set "INSTALL_DIR=%PROGRAM_FILES%\SentinelGo"
 set CONFIG_DIR=%INSTALL_DIR%\.sentinelgo
+set LEGACY_DIR=C:\SentinelGo
 set REQUIRED_BINARY=sentinelgo-windows-amd64.exe
 
 REM Arguments: the command (default install) and options, in any order.
@@ -89,22 +97,14 @@ if errorlevel 1 (
 )
 echo.
 
-REM Step 2: Uninstall existing installation (if present)
+REM Step 2: Remove the existing service (if present). The agent's data
+REM folder stays: its sealed state (agent.state) keeps the device's
+REM identity across the reinstall, and an older install's data in
+REM %LEGACY_DIR%\.sentinelgo is moved by the agent itself.
 echo [STEP 2] Checking for existing installation...
-set EXISTING_CONFIG_BACKUP=%TEMP%\sentinelgo_config_backup.json
 sc query "%SERVICE_NAME%" >nul 2>&1
 if %errorLevel% equ 0 (
-    echo [INFO] Existing installation detected - performing clean uninstall first...
-
-    REM Preserve config to TEMP before wiping install directory
-    if exist "%CONFIG_DIR%\config.json" (
-        copy "%CONFIG_DIR%\config.json" "%EXISTING_CONFIG_BACKUP%" /Y >nul 2>&1
-        if !errorLevel! equ 0 (
-            echo [SUCCESS] Preserved existing config to %EXISTING_CONFIG_BACKUP%
-        ) else (
-            echo [WARNING] Failed to preserve existing config - agent identity may be lost
-        )
-    )
+    echo [INFO] Existing installation detected - replacing it...
 
     echo [INFO] Stopping existing service...
     sc stop "%SERVICE_NAME%" >nul 2>&1
@@ -114,20 +114,15 @@ if %errorLevel% equ 0 (
     sc delete "%SERVICE_NAME%" >nul 2>&1
     timeout /t 2 /nobreak >nul
 
-    echo [INFO] Removing installation directory...
-    if exist "%INSTALL_DIR%" (
-        rmdir /S /Q "%INSTALL_DIR%" >nul 2>&1
-        if !errorLevel! equ 0 (
-            echo [SUCCESS] Installation directory removed
-        ) else (
-            echo [WARNING] Failed to fully remove installation directory
-        )
-    )
-
-    echo [SUCCESS] Existing installation removed
+    echo [SUCCESS] Existing service removed
 ) else (
     echo [INFO] No existing installation found - clean install
-    if exist "%EXISTING_CONFIG_BACKUP%" del "%EXISTING_CONFIG_BACKUP%" >nul 2>&1
+)
+REM An older install's binary and icon in %LEGACY_DIR%: the agent runs from
+REM %INSTALL_DIR% now. Its data folder stays until the agent has moved it.
+if exist "%LEGACY_DIR%\%BINARY_NAME%" (
+    del /F /Q "%LEGACY_DIR%\%BINARY_NAME%" "%LEGACY_DIR%\%BINARY_NAME%.backup" "%LEGACY_DIR%\sentinelgo.png" >nul 2>&1
+    echo [INFO] Removed the old binary from %LEGACY_DIR%; the agent moves its data to %CONFIG_DIR%
 )
 echo.
 
@@ -142,60 +137,44 @@ if not exist "%CONFIG_DIR%" (
     echo [SUCCESS] Created %CONFIG_DIR%
 )
 
-REM Harden directory permissions: remove inherited ACEs, grant SYSTEM and
-REM Administrators full control only. This prevents low-privilege users from
-REM replacing sentinelgo.exe (binary planting / local privilege escalation).
-echo [INFO] Hardening directory permissions...
-icacls "%INSTALL_DIR%" /inheritance:r /grant:r "NT AUTHORITY\SYSTEM:(OI)(CI)F" /grant:r "BUILTIN\Administrators:(OI)(CI)F" >nul 2>&1
-if %errorLevel% equ 0 (
-    echo [SUCCESS] Directory permissions hardened - standard users cannot modify %INSTALL_DIR%
+REM Permissions, as the MSI sets them. %INSTALL_DIR% keeps what it inherits
+REM from Program Files: users may run sentinelgo.exe (the per-user DLP
+REM helpers are this binary) but not change it. The data folder is SYSTEM
+REM and Administrators only, owned by Administrators.
+echo [INFO] Hardening the data folder's permissions...
+icacls "%CONFIG_DIR%" /inheritance:r /grant:r "NT AUTHORITY\SYSTEM:(OI)(CI)F" /grant:r "BUILTIN\Administrators:(OI)(CI)F" >nul 2>&1
+set ACL_ERR=%errorLevel%
+icacls "%CONFIG_DIR%" /setowner "*S-1-5-32-544" >nul 2>&1
+if %ACL_ERR% equ 0 (
+    echo [SUCCESS] Data folder permissions hardened - only SYSTEM and Administrators can use %CONFIG_DIR%
 ) else (
-    echo [WARNING] Failed to harden directory permissions - installation may be vulnerable to binary replacement
-    echo [INFO] Manually run: icacls "%INSTALL_DIR%" /inheritance:r /grant:r "NT AUTHORITY\SYSTEM:(OI)(CI)F" /grant:r "BUILTIN\Administrators:(OI)(CI)F"
+    echo [WARNING] Failed to harden the data folder's permissions
+    echo [INFO] Manually run: icacls "%CONFIG_DIR%" /inheritance:r /grant:r "NT AUTHORITY\SYSTEM:(OI)(CI)F" /grant:r "BUILTIN\Administrators:(OI)(CI)F"
 )
 echo.
 
-REM Step 4: Deploy Configuration File
+REM Step 4: Deploy the bundled config.json, only for a new device. The
+REM agent imports it into its sealed state and deletes it once it is
+REM healthy. A device that already has state (or an older install's
+REM config, which the agent moves) keeps its identity.
 echo [STEP 4] Deploying configuration file...
-if exist "%EXISTING_CONFIG_BACKUP%" (
-    REM Restore preserved config from previous installation (keeps agent identity)
-    copy "%EXISTING_CONFIG_BACKUP%" "%CONFIG_DIR%\config.json" /Y >nul 2>&1
+set HAS_STATE=
+if exist "%CONFIG_DIR%\agent.state" set HAS_STATE=1
+if exist "%LEGACY_DIR%\.sentinelgo\config.json" set HAS_STATE=1
+if defined HAS_STATE (
+    echo [SUCCESS] Existing agent configuration kept ^(identity preserved^)
+) else if exist "config.json" (
+    copy "config.json" "%CONFIG_DIR%\config.json" /Y >nul 2>&1
     if !errorLevel! equ 0 (
-        echo [SUCCESS] Restored existing agent configuration (identity preserved)
-        del "%EXISTING_CONFIG_BACKUP%" >nul 2>&1
+        echo [SUCCESS] Configuration deployed to %CONFIG_DIR%\config.json
     ) else (
-        echo [WARNING] Failed to restore existing config - falling back to bundled config
-        goto deploy_bundled_config
+        echo [ERROR] Failed to deploy configuration
+        pause
+        exit /b 1
     )
 ) else (
-    :deploy_bundled_config
-    if exist "config.json" (
-        copy "config.json" "%CONFIG_DIR%\config.json" /Y >nul 2>&1
-        if !errorLevel! equ 0 (
-            echo [SUCCESS] Configuration deployed to %CONFIG_DIR%\config.json
-        ) else (
-            echo [ERROR] Failed to deploy configuration
-            pause
-            exit /b 1
-        )
-    ) else (
-        echo [WARNING] No config.json found in current directory
-        echo [INFO] Creating default configuration...
-        (
-            echo {
-            echo   "heartbeat_interval": "5m0s",
-            echo   "auto_update": true,
-            echo   "supabase_url": "https://tvoszjyryzlfdampkozd.supabase.co",
-            echo   "device_id": "",
-            echo   "agent_uuid": "",
-            echo   "agent_secret": "",
-            echo   "agent_id": "",
-            echo   "access_token": "",
-            echo   "refresh_token": ""
-            echo }
-        ) > "%CONFIG_DIR%\config.json"
-        echo [SUCCESS] Default configuration created
-    )
+    echo [INFO] No config.json next to install.bat: the agent waits for an enrollment token.
+    echo [INFO] As administrator: "%INSTALL_DIR%\%BINARY_NAME%" enroll -token ^<token^> -console ^<console address^>
 )
 echo.
 
@@ -210,14 +189,13 @@ if %errorLevel% equ 0 (
     exit /b 1
 )
 
-REM Explicitly lock the binary itself in case it was written before the
-REM directory ACL was applied (e.g. re-install over an existing directory
-REM whose permissions had drifted).
-icacls "%INSTALL_DIR%\%BINARY_NAME%" /inheritance:r /grant:r "NT AUTHORITY\SYSTEM:F" /grant:r "BUILTIN\Administrators:F" >nul 2>&1
+REM The binary takes Program Files' permissions (/reset), whatever an earlier
+REM copy had: only administrators can change it, users can run it.
+icacls "%INSTALL_DIR%\%BINARY_NAME%" /reset >nul 2>&1
 if %errorLevel% equ 0 (
-    echo [SUCCESS] Binary permissions hardened
+    echo [SUCCESS] Binary permissions set
 ) else (
-    echo [WARNING] Failed to harden binary permissions
+    echo [WARNING] Failed to reset the binary's permissions
 )
 
 REM Deploy notification icon so the SentinelGo brand appears in Windows
@@ -373,16 +351,16 @@ if %errorLevel% equ 0 (
 )
 
 echo [INFO] Removing files...
-if exist "%INSTALL_DIR%" (
-    rmdir /S /Q "%INSTALL_DIR%" >nul 2>&1
-    if %errorLevel% equ 0 (
-        echo [SUCCESS] Installation directory removed
-    ) else (
-        echo [WARNING] Failed to remove installation directory
-        echo [INFO] You may need to manually delete: %INSTALL_DIR%
+for %%D in ("%INSTALL_DIR%" "%LEGACY_DIR%") do (
+    if exist "%%~D" (
+        rmdir /S /Q "%%~D" >nul 2>&1
+        if exist "%%~D" (
+            echo [WARNING] Failed to remove %%~D
+            echo [INFO] You may need to manually delete: %%~D
+        ) else (
+            echo [SUCCESS] Removed %%~D
+        )
     )
-) else (
-    echo [INFO] Installation directory not found
 )
 
 echo.
@@ -409,6 +387,13 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM An install from before #636 runs from %LEGACY_DIR%: reinstall it into
+REM %INSTALL_DIR%, which keeps its data, instead of updating it in place.
+if exist "%LEGACY_DIR%\%BINARY_NAME%" (
+    echo [INFO] This install is in %LEGACY_DIR%; moving it to %INSTALL_DIR%...
+    goto install
+)
+
 echo [INFO] Stopping service...
 sc stop "%SERVICE_NAME%" >nul 2>&1
 timeout /t 3 /nobreak >nul
@@ -423,12 +408,12 @@ if %errorLevel% equ 0 (
     exit /b 1
 )
 
-REM Re-apply hardened permissions after binary replacement.
-icacls "%INSTALL_DIR%\%BINARY_NAME%" /inheritance:r /grant:r "NT AUTHORITY\SYSTEM:F" /grant:r "BUILTIN\Administrators:F" >nul 2>&1
+REM Program Files' permissions after replacing the binary.
+icacls "%INSTALL_DIR%\%BINARY_NAME%" /reset >nul 2>&1
 if %errorLevel% equ 0 (
-    echo [SUCCESS] Binary permissions hardened
+    echo [SUCCESS] Binary permissions set
 ) else (
-    echo [WARNING] Failed to harden binary permissions after update
+    echo [WARNING] Failed to reset the binary's permissions after update
 )
 
 echo [INFO] Starting service...
@@ -464,10 +449,10 @@ if exist "%INSTALL_DIR%\%BINARY_NAME%" (
     echo Binary: [MISSING] %INSTALL_DIR%\%BINARY_NAME%
 )
 
-if exist "%CONFIG_DIR%\config.json" (
-    echo Config: [EXISTS] %CONFIG_DIR%\config.json
+if exist "%CONFIG_DIR%\agent.state" (
+    echo State: [EXISTS] %CONFIG_DIR%\agent.state
 ) else (
-    echo Config: [MISSING] %CONFIG_DIR%\config.json
+    echo State: [MISSING] %CONFIG_DIR%\agent.state
 )
 echo.
 goto end
@@ -554,7 +539,7 @@ echo   install.bat disable-autostart  # Manual start only
 echo.
 echo Paths:
 echo   Installation: %INSTALL_DIR%
-echo   Configuration: %CONFIG_DIR%\config.json
+echo   Agent state: %CONFIG_DIR%\agent.state (sealed; config.json is imported once)
 echo   Service Name: %SERVICE_NAME%
 echo.
 echo Auto-Start Configuration:

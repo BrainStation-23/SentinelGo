@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"sentinelgo/internal/seal"
 )
 
 // Duration is a wrapper around time.Duration for JSON marshaling
@@ -44,15 +46,18 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 	return json.Marshal(time.Duration(d).String())
 }
 
-// Platform-specific config paths
+// Platform-specific config paths. The data folder is the config path's
+// directory; config.json itself is only an import (see StateFileName).
 const (
-	// Windows: ProgramData folder for system-wide configuration
-	WindowsConfigPath = `C:\SentinelGo\.sentinelgo\config.json`
-	// Linux: /etc/opt for system-wide configuration
+	// Linux and macOS: /opt/sentinelgo, which only root can create.
 	LinuxConfigPath = `/opt/sentinelgo/.sentinelgo/config.json`
-	// macOS: /Library/Application Support for system-wide configuration
-	MacConfigPath = `/opt/sentinelgo/.sentinelgo/config.json`
+	MacConfigPath   = `/opt/sentinelgo/.sentinelgo/config.json`
 )
+
+// WindowsConfigPath is %ProgramFiles%\SentinelGo\.sentinelgo\config.json
+// (#636), set from the known folder on Windows. It used to be under
+// C:\SentinelGo, which any user can create (LegacyWindowsDir).
+var WindowsConfigPath = `C:\Program Files\SentinelGo\.sentinelgo\config.json`
 
 // GetDefaultConfigPath returns the platform-specific default config path
 func GetDefaultConfigPath() string {
@@ -150,6 +155,21 @@ type Config struct {
 	// (GetTaskPollingInterval, GetAuditLogsEnabled, Effective, ...), never
 	// directly: it changes at runtime under serverMu.
 	ServerConfig *ServerConfig `json:"server_config,omitempty"`
+
+	// UntrustedMovedTo is where Load moved a config.json someone other
+	// than SYSTEM or an administrator wrote (Windows), so the service can
+	// report it; empty otherwise.
+	UntrustedMovedTo string `json:"-"`
+
+	// ImportHash is the SHA-256 of the config.json last merged into the
+	// state, so the same file isn't imported again and is deleted once
+	// the state holds it (RetireImports).
+	ImportHash string `json:"import_hash,omitempty"`
+
+	// legacyDir is the old Windows data folder until it is retired
+	// (LegacyDir); legacyMu guards it.
+	legacyMu  sync.Mutex
+	legacyDir string
 
 	// tokenMu guards concurrent token writes (SetTokens) and serialises
 	// SaveAtomic. Token refresh runs in its own goroutine while heartbeat,
@@ -305,14 +325,8 @@ func Load(path string) (*Config, error) {
 		cfg.Path = cleanPath
 	}
 
-	if _, err := os.Stat(cfg.Path); err == nil {
-		data, err := os.ReadFile(cfg.Path)
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("parse config: %w", err)
-		}
+	if err := cfg.loadPersisted(); err != nil {
+		return nil, err
 	}
 
 	// Reconcile the reported version with the version actually running. The
@@ -337,6 +351,9 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
+// maxConfigFile caps config.json, which is a few kilobytes.
+const maxConfigFile = 16 << 20
+
 func generateDeviceID() string {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
@@ -346,32 +363,18 @@ func generateDeviceID() string {
 	return hex.EncodeToString(b)
 }
 
-// Save persists the current configuration to disk at the configured path.
-func (c *Config) Save() error {
-	dir := filepath.Dir(c.Path)
-	if err := os.MkdirAll(dir, 0750); err != nil {
-		return err
-	}
+// Save persists the current configuration to disk at the configured path,
+// as SaveAtomic does.
+func (c *Config) Save() error { return c.SaveAtomic() }
 
-	// Validate config before saving
-	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("config validation failed: %w", err)
-	}
-
-	// #nosec G117 - Config includes AccessToken for persistence, saved with secure permissions
-	data, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	// Save with secure permissions (0600 for sensitive config)
-	return os.WriteFile(c.Path, data, 0600)
-}
-
-// SaveAtomic saves config atomically to prevent corruption. It serialises with
-// token writes and uses a unique temp file per call so concurrent saves cannot
-// collide on a fixed ".tmp" path and persist a torn/interleaved config.
+// SaveAtomic saves the state, sealed (StatePath), atomically to prevent corruption. It serialises with
+// token writes, and WriteSecretFile uses a new temp file per call, created
+// admin-only, so concurrent saves cannot persist a torn config and no one
+// else can hold the file open while it is written.
 func (c *Config) SaveAtomic() error {
+	if c.Path == "" {
+		return fmt.Errorf("no config path")
+	}
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
 
@@ -385,55 +388,16 @@ func (c *Config) SaveAtomic() error {
 		return fmt.Errorf("config validation failed: %w", err)
 	}
 
-	// #nosec G117 - Config includes AccessToken for persistence, saved with secure permissions
-	data, err := json.MarshalIndent(c, "", "  ")
+	// #nosec G117 - Config includes AccessToken for persistence, sealed and admin-only
+	data, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-
-	// Unique temp file in the same directory (so the rename stays on one device).
-	tmp, err := os.CreateTemp(dir, "config-*.tmp")
+	sealed, err := seal.Seal(data)
 	if err != nil {
 		return err
 	}
-	tempPath := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		if removeErr := os.Remove(tempPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			log.Printf("failed to remove temp file %s: %v", tempPath, removeErr)
-		}
-	}
-
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	// Restrict to owner read/write (effective on Unix; Windows ACLs are applied
-	// to the final file via secureConfigFile below).
-	if err := tmp.Chmod(0600); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tempPath)
-		return err
-	}
-
-	// Atomic rename
-	if err := os.Rename(tempPath, c.Path); err != nil {
-		if removeErr := os.Remove(tempPath); removeErr != nil {
-			log.Printf("failed to remove temp file %s: %v", tempPath, removeErr)
-		}
-		return err
-	}
-
-	// Harden on-disk permissions for the secrets file (no-op on Unix where the
-	// 0600 mode already applies; sets an explicit DACL on Windows).
-	if err := secureConfigFile(c.Path); err != nil {
-		log.Printf("warning: failed to secure config file permissions: %v", err)
-	}
-
-	return nil
+	return WriteSecretFile(StatePath(c.Path), sealed)
 }
 
 // validateConfig performs comprehensive validation
@@ -516,10 +480,4 @@ func isLoopback(host string) bool {
 // ValidateConfiguration performs comprehensive validation
 func (c *Config) ValidateConfiguration() error {
 	return c.validateConfig()
-}
-
-// SecureConfigFile sets secure permissions on config file
-func (c *Config) SecureConfigFile() error {
-	// Set file permissions to 0600 (read/write for owner only)
-	return os.Chmod(c.Path, 0600)
 }

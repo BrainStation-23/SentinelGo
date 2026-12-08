@@ -141,23 +141,36 @@ foreach ($r in (Get-Rows "SELECT ``Action``, ``Sequence``, ``Condition`` FROM ``
 if (-not ($ui.ContainsKey("EnrollCodeDlg") -and $ui.ContainsKey("ProgressDlg") -and $ui.EnrollCodeDlg[0] -lt $ui.ProgressDlg[0])) {
   $failed += "EnrollCodeDlg must be shown before ProgressDlg"
 } else {
-  foreach ($term in "UILevel = 5", "NOT Installed", "NOT WIX_UPGRADE_DETECTED", "NOT ENROLLMENT_TOKEN", "NOT ENROLLMENT_CODE", "NOT POLICY_TOKEN", "NOT CONFIG_EXISTS", 'OriginalDatabase ~>< "\SentinelGo-"') {
+  foreach ($term in "UILevel = 5", "NOT Installed", "NOT WIX_UPGRADE_DETECTED", "NOT ENROLLMENT_TOKEN", "NOT ENROLLMENT_CODE", "NOT POLICY_TOKEN", "NOT CONFIG_EXISTS", 'NOT (OriginalDatabase >< "\SentinelGo-"') {
     if (-not $ui.EnrollCodeDlg[1].Contains($term)) { $failed += "EnrollCodeDlg's condition lacks '$term': $($ui.EnrollCodeDlg[1])" }
   }
 }
 # A file named like a console download shows its name, with the console in
 # it, before installing (#623 review): the name isn't covered by the
 # signature. Same conditions as the code dialog, for the other kind of file.
-# The name is compared without case (~><), as the agent matches it.
+# "\SentinelGo-" is matched with its case (><), as the agent matches the
+# name: a case-insensitive match would take sentinelgo-windows-amd64.msi under
+# any folder with a "_" for a console download (#623 review).
 if (-not ($ui.ContainsKey("ConsoleDownloadDlg") -and $ui.ConsoleDownloadDlg[0] -lt $ui.ProgressDlg[0])) {
   $failed += "ConsoleDownloadDlg must be shown before ProgressDlg"
 } else {
-  foreach ($term in "UILevel = 5", "NOT Installed", "NOT WIX_UPGRADE_DETECTED", "NOT ENROLLMENT_TOKEN", "NOT ENROLLMENT_CODE", "NOT POLICY_TOKEN", "NOT CONFIG_EXISTS", 'AND OriginalDatabase ~>< "\SentinelGo-"') {
+  foreach ($term in "UILevel = 5", "NOT Installed", "NOT WIX_UPGRADE_DETECTED", "NOT ENROLLMENT_TOKEN", "NOT ENROLLMENT_CODE", "NOT POLICY_TOKEN", "NOT CONFIG_EXISTS", 'AND OriginalDatabase >< "\SentinelGo-"') {
     if (-not $ui.ConsoleDownloadDlg[1].Contains($term)) { $failed += "ConsoleDownloadDlg's condition lacks '$term': $($ui.ConsoleDownloadDlg[1])" }
   }
 }
 $appSearch = foreach ($r in (Get-Rows "SELECT ``Property``, ``Signature_`` FROM ``AppSearch``" 2)) { $r[0] }
 if ($appSearch -notcontains "CONFIG_EXISTS") { $failed += "CONFIG_EXISTS must be found by AppSearch (an earlier install's config.json)" }
+# The data folder is under Program Files (#636), never C:\SentinelGo, which
+# any user can create: the service and every custom action pass it.
+$dirs = @{}
+foreach ($r in (Get-Rows "SELECT ``Directory``, ``Directory_Parent``, ``DefaultDir`` FROM ``Directory``" 3)) { $dirs[$r[0]] = @($r[1], $r[2]) }
+if (-not ($dirs.ContainsKey("CONFIGFOLDER") -and $dirs.CONFIGFOLDER[0] -eq "INSTALLFOLDER" -and $dirs.INSTALLFOLDER[0] -eq "ProgramFiles64Folder")) {
+  $failed += "CONFIGFOLDER must be INSTALLFOLDER\.sentinelgo under ProgramFiles64Folder"
+}
+$svcArgs = Get-Rows "SELECT ``Arguments`` FROM ``ServiceInstall``" 1
+if (-not ($svcArgs.Count -eq 1 -and $svcArgs[0][0] -eq '-config "[CONFIGFOLDER]config.json"')) { $failed += "the service must run with -config [CONFIGFOLDER]config.json: $svcArgs" }
+$setDirs = Get-Rows "SELECT ``Action``, ``Target`` FROM ``CustomAction``" 2 | Where-Object { $_[1] -like '*C:\SentinelGo*' }
+if ($setDirs) { $failed += "a custom action still uses C:\SentinelGo: $($setDirs | ForEach-Object { $_ -join ' ' })" }
 $search = Get-Rows "SELECT ``Root``, ``Key``, ``Name``, ``Type`` FROM ``RegLocator`` WHERE ``Signature_`` = 'PolicyToken'" 4
 if ($search.Count -ne 1 -or $search[0][1] -ne 'SOFTWARE\Policies\SentinelGo' -or $search[0][2] -ne 'EnrollmentToken') {
   $failed += "POLICY_TOKEN must search HKLM\SOFTWARE\Policies\SentinelGo EnrollmentToken: $($search | ForEach-Object { $_ -join ' ' })"

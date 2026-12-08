@@ -3,7 +3,10 @@ package lockfile
 import (
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+
+	"sentinelgo/internal/config"
 )
 
 // TestNewLockFile_Path checks the lock lives in one fixed directory per OS,
@@ -13,7 +16,11 @@ func TestNewLockFile_Path(t *testing.T) {
 	var want string
 	switch runtime.GOOS {
 	case "windows":
-		want = `C:\SentinelGo\.sentinelgo\sentinelgo.lock`
+		// The data folder under Program Files (#636), not C:\SentinelGo.
+		want = filepath.Join(filepath.Dir(config.WindowsConfigPath), "sentinelgo.lock")
+		if !strings.Contains(want, `\SentinelGo\.sentinelgo\`) || strings.HasPrefix(strings.ToLower(want), `c:\sentinelgo\`) {
+			t.Fatalf("lock path %q", want)
+		}
 	case "linux", "darwin":
 		want = "/opt/sentinelgo/.sentinelgo/sentinelgo.lock"
 	default:

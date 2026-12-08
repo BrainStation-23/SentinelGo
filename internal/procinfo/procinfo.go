@@ -45,7 +45,7 @@ type ProcessInfo struct {
 func GetCheckpointPath() string {
 	switch runtime.GOOS {
 	case "windows":
-		return `C:\SentinelGo\.sentinelgo\audit_checkpoint.json`
+		return filepath.Join(filepath.Dir(config.WindowsConfigPath), "audit_checkpoint.json")
 	case "linux", "darwin":
 		return "/opt/sentinelgo/.sentinelgo/audit_checkpoint.json"
 	default:
@@ -67,8 +67,8 @@ func InstallPaths() []string {
 			pf = `C:\Program Files`
 		}
 		return []string{
-			filepath.Join(pf, "SentinelGo", "sentinelgo.exe"), // MSI
-			`C:\SentinelGo\sentinelgo.exe`,                    // install.bat
+			filepath.Join(pf, "SentinelGo", "sentinelgo.exe"), // MSI, install.bat since #636
+			`C:\SentinelGo\sentinelgo.exe`,                    // install.bat before #636
 		}
 	case "linux", "darwin":
 		return []string{"/opt/sentinelgo/sentinelgo"}

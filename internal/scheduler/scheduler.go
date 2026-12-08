@@ -800,6 +800,15 @@ func handleAgentInfoUpdate(ctx context.Context, cfg *config.Config, authSvc *aut
 // confirmHealthyFn is updater.ConfirmHealthy, swapped in tests.
 var confirmHealthyFn = updater.ConfirmHealthy
 
+// retireImportsFn deletes the imported config.json and the old Windows data
+// folder once the agent is healthy (#636); swapped in tests.
+var retireImportsFn = func(cfg *config.Config) error {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.RetireImports(updater.PendingIn)
+}
+
 // afterAgentInfoSend handles the agent-info upload's result. Accepted: the
 // agent is signed in and an inventory RPC succeeded, so a fresh self-update
 // is healthy and its backup can go (#503). Rejected by the server (4xx): it
@@ -810,6 +819,12 @@ func afterAgentInfoSend(cfg *config.Config, sendErr error) error {
 	switch {
 	case sendErr == nil:
 		confirmHealthyFn(cfg)
+		// After the update is confirmed: a rollback still finds the
+		// previous version's config until then. A failure is retried on
+		// the next accepted upload.
+		if err := retireImportsFn(cfg); err != nil {
+			log.Printf("Scheduler: retiring the imported config: %v", err)
+		}
 		return nil
 	case errors.Is(sendErr, rpcutil.ErrPayloadDropped):
 		log.Printf("Scheduler: the server rejected the agent info; it doesn't count for the update health check")

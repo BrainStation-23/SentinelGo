@@ -65,14 +65,16 @@ That's it! SentinelGo will be installed and configured to start automatically on
 
 All installation scripts support automatic configuration handling:
 
-- **If config.json exists** in the same directory as the installation script, it will be automatically copied to the proper config location
-- **Original config.json** is preserved in the current directory  
-- **If no config.json found**, a default configuration will be created
+- **If config.json exists** in the same directory as the installation script and the agent has no saved state yet, it is copied to the data folder. The copy in the current directory is kept.
+- **The agent imports it once.** On its next start it merges `config.json` into its own state file, `agent.state`, which the OS encrypts (DPAPI on Windows, `systemd-creds` on Linux, a key in the System keychain on macOS). Once the agent has signed in and reported, it deletes the imported `config.json`, so the backend key and credentials don't stay on disk in plain text (#636).
+- **If no config.json is found**, the agent starts unconfigured and waits to be enrolled (`sentinelgo enroll -token <token> -console <console address>`, or a code from the console).
 
-#### Config Locations by Platform:
-- **Linux**: `/opt/sentinelgo/.sentinelgo/config.json`
-- **macOS**: `/opt/sentinelgo/.sentinelgo/config.json`
-- **Windows**: `C:\SentinelGo\.sentinelgo\config.json`
+#### Data folder by platform:
+- **Linux**: `/opt/sentinelgo/.sentinelgo/`
+- **macOS**: `/opt/sentinelgo/.sentinelgo/`
+- **Windows**: `C:\Program Files\SentinelGo\.sentinelgo\` (older versions used `C:\SentinelGo\.sentinelgo\`; the agent moves what it needs and removes the old folder after a successful start)
+
+To change a setting later, put a `config.json` holding just that setting in the data folder (as an administrator or root) and restart the service; it is imported the same way.
 
 ---
 
@@ -412,31 +414,26 @@ install.bat help            # Show help
 
 #### Option 2: Manual Windows Installation
 ```cmd
-# 1. Create directory
-mkdir C:\opt\sentinelgo
+# Run as Administrator
+# 1. Create the program folder
+mkdir "C:\Program Files\SentinelGo"
 
 # 2. Copy binary (choose your architecture)
-copy sentinelgo-windows-amd64.exe C:\opt\sentinelgo\sentinelgo.exe
+copy sentinelgo-windows-amd64.exe "C:\Program Files\SentinelGo\sentinelgo.exe"
 
-# 3. Create config directory
-mkdir C:\opt\sentinelgo\.sentinelgo
+# 3. Enroll with a token from the console (creates the data folder and the encrypted agent.state)
+"C:\Program Files\SentinelGo\sentinelgo.exe" enroll -token <token> -console <console address>
 
-# 4. Create config file (optional: copy your custom config.json)
-# copy config.json C:\opt\sentinelgo\.sentinelgo\config.json
-
-# Or create default config
-echo {"heartbeat_interval":"5m0s","auto_update":false} > C:\opt\sentinelgo\.sentinelgo\config.json
-
-# 5. Install as service (Run as Administrator)
-sc.exe create sentinelgo binPath= "C:\opt\sentinelgo\sentinelgo.exe -run" start= auto
+# 4. Install as service
+sc.exe create sentinelgo binPath= "\"C:\Program Files\SentinelGo\sentinelgo.exe\" -run" start= auto
 sc.exe description sentinelgo "SentinelGo Agent - Cross-platform monitoring service"
 sc.exe start sentinelgo
 ```
 
 **Windows Service Management:**
 - Uses **Windows Service** for service management
-- Binary location: `C:\opt\sentinelgo\sentinelgo.exe`
-- Config location: `C:\opt\sentinelgo\.sentinelgo\`
+- Binary location: `C:\Program Files\SentinelGo\sentinelgo.exe`
+- Data folder: `C:\Program Files\SentinelGo\.sentinelgo\` (readable only by SYSTEM and Administrators)
 - Service name: `sentinelgo`
 
 #### Service Management (Run as Administrator):
@@ -463,10 +460,12 @@ install.bat help           # Show help
 msiexec /i sentinelgo-windows-amd64.msi /qn SERVER_URL=https://<project>.supabase.co ANON_KEY=<anon key> ENROLLMENT_TOKEN=<token>
 ```
 
-- The agent goes to `C:\Program Files\SentinelGo\sentinelgo.exe` and runs as the `SentinelGo` service. Its config stays at `C:\SentinelGo\.sentinelgo\config.json`, readable only by SYSTEM and Administrators.
+- The agent goes to `C:\Program Files\SentinelGo\sentinelgo.exe` and runs as the `SentinelGo` service. Its data folder is `C:\Program Files\SentinelGo\.sentinelgo`, readable only by SYSTEM and Administrators. Its state (`agent.state`: identity, credentials, backend) is encrypted with DPAPI for the machine, so a copy of the file is useless on another device (#636).
+- Versions before #636 kept their data in `C:\SentinelGo\.sentinelgo`. The new version copies what it needs into the new folder on its first start, and deletes the old folder once it has signed in and reported (not while a self-update still waits for its health check, so a rollback still works).
+- Standard users can't create files under `Program Files`. The agent still reads `config.json` and the saved token (`enrollment.json`) only if SYSTEM, the Administrators group or an administrator's account owns them and no one else can write them, and creates its own files that way. It moves a `config.json` that fails this check to `config.json.untrusted-<time>`, starts unconfigured, and records this in the emergency log in the data folder.
 - Before the service first starts, the installer saves the token next to the config; the agent exchanges it for its own credentials and deletes it. The three properties are hidden from the installer log.
-- Without the properties, an existing config is kept, and only a code from the package or the dialog (below) is saved; an upgrade saves nothing. A device installed without a token runs the service, which waits for one: from the policy key below, or a code. The emergency log next to the config (`C:\SentinelGo\.sentinelgo\emergency-<date>.log`) says what it is waiting for.
-- A newer MSI upgrades in place and keeps the agent's identity. Installed apps shows no Uninstall button for SentinelGo, so it isn't removed casually. The MDM or an administrator removes it with `msiexec /x sentinelgo-windows-amd64.msi /qn` (or `msiexec /x {ProductCode} /qn`; the code is in `sentinelgo-installers.json`). That removes the service and the program and leaves `C:\SentinelGo\.sentinelgo`.
+- Without the properties, an existing config is kept, and only a code from the package or the dialog (below) is saved; an upgrade saves nothing. A device installed without a token runs the service, which waits for one: from the policy key below, or a code. The emergency log in the data folder (`C:\Program Files\SentinelGo\.sentinelgo\emergency-<date>.log`) says what it is waiting for.
+- A newer MSI upgrades in place and keeps the agent's identity. Installed apps shows no Uninstall button for SentinelGo, so it isn't removed casually. The MDM or an administrator removes it with `msiexec /x sentinelgo-windows-amd64.msi /qn` (or `msiexec /x {ProductCode} /qn`; the code is in `sentinelgo-installers.json`). That removes the service and the program and leaves the data folder `C:\Program Files\SentinelGo\.sentinelgo`.
 - **Uninstall protection.** With uninstall protection switched on in the console (Settings → Agent), removing the agent needs the device's uninstall token, shown on the device's Management tab: `msiexec /x {ProductCode} /qn UNINSTALL_TOKEN=XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`, or for a script install `sentinelgo.exe -uninstall -uninstall-token -` with the token on stdin. Case, dashes and spaces don't matter. Without the right token the uninstall fails (1603 for the MSI) and the service keeps running. The agent syncs the token's hash every 15 minutes, so a rotated token stops working after the next sync; until a device's first sync, it lets the uninstall through. Installing a newer MSI over it never needs the token. This is a deterrent, not tamper protection: an administrator can still stop and delete the service by hand (`sc stop`, `sc delete`).
 - On a device without an interactive owner (a server, a kiosk), add `CONSENT_MODE=custodian`: its custodian approves commands in the portal instead of an owner on the device. Without it the device keeps its mode (`owner` on a new install).
 - It doesn't install over an agent installed by `install.bat` or a per-agent package: uninstall that first.
@@ -481,13 +480,13 @@ A person who downloads the agent from the console and double-clicks it can't pas
 - **MSI:** the file is named `SentinelGo-<console host>_<code>.msi`. The MSI isn't Authenticode-signed yet (above), so for now the file name is how a download carries its code. Once it is signed (#358), a tag in its signature will carry the console's address and a single-use code as well. The signature doesn't cover the tag, so the package still verifies (`Get-AuthenticodeSignature`), and the agent reads the tag first.
 - **pkg:** the file is named `SentinelGo-<console host>_<code>.pkg`. A pkg has no tag.
 
-A copy suffix that a browser adds to the file name, such as ` (1)`, is fine. Any other renaming loses the file-name code; a double-clicked MSI then asks for one (above), and leaving that blank still uses a tag.
+A copy suffix that a browser adds to the file name, such as ` (1)`, is fine. Any other renaming loses the file-name code, including a change to the case of `SentinelGo-`; a double-clicked MSI then asks for one (above), and leaving that blank still uses a tag.
 
 At install time, `sentinelgo enroll -from-installer <package>` reads the code and the console from the tag, then from the file name, and saves them next to the config. On first start the agent asks that console for its API address and key (`https://<console>/.well-known/sentinelgo-enroll`), then exchanges the code for its credentials. The console and the API must both be `https`. If the console can't be reached yet, the agent keeps retrying.
 
 - **Precedence.** MSI properties (or a Linux package's environment) come first, then macOS managed preferences, the Windows policy key or the Linux `/etc/sentinelgo/enrollment.json`, then a code typed into the MSI, then the tag, then the file name. An MSI installed with `ENROLLMENT_TOKEN` never reads its tag.
-- **Server identity.** The tag and the file name aren't covered by the signature, so they don't vouch for the server. No source changes the server of an agent that already has a config: MSI properties, managed preferences, the policy key and the Linux admin file are read only until the agent first enrolls, and a tag or file name never is afterwards. After enrolling, `config.json` records where the token came from (`enrolled_via`: `properties`, `managed_prefs`, `policy`, `admin_file`, `code_entry`, `tag` or `file_name`) and the console (`console_url`). The agent also writes the server and console to the system log (on Windows, the Application event log, source `SentinelGo`), and every command approval prompt names the console that asks.
-- **Only consoles verified by a broker (#632).** The tag, the file name and a typed code aren't covered by the signature, so on their own anyone could rename our genuine installer to point a device at a console they run. The agent therefore enrolls through them only with a console a broker has verified. The broker (our main Compliance-OS server, for official builds) approves our clients' consoles and signs a short-lived attestation for each. The console serves it in its discovery document, and the agent checks it against the broker root keys compiled into the build. The attestation names the console's exact address, so it can't be reused anywhere else. A console without one gets no self-service enrollments: the agent logs why (`emergency-<date>.log` next to the config) and keeps retrying, so a console approved later still works. `config.json` records the verified organization (`console_org`), and the system log shows it.
+- **Server identity.** The tag and the file name aren't covered by the signature, so they don't vouch for the server. No source changes the server of an agent that already has a config: MSI properties, managed preferences, the policy key and the Linux admin file are read only until the agent first enrolls, and a tag or file name never is afterwards. After enrolling, the agent's state records where the token came from (`enrolled_via`: `properties`, `managed_prefs`, `policy`, `admin_file`, `code_entry`, `tag` or `file_name`) and the console (`console_url`). The agent also writes the server and console to the system log (on Windows, the Application event log, source `SentinelGo`), and every command approval prompt names the console that asks.
+- **Only consoles verified by a broker (#632).** The tag, the file name and a typed code aren't covered by the signature, so on their own anyone could rename our genuine installer to point a device at a console they run. The agent therefore enrolls through them only with a console a broker has verified. The broker (our main Compliance-OS server, for official builds) approves our clients' consoles and signs a short-lived attestation for each. The console serves it in its discovery document, and the agent checks it against the broker root keys compiled into the build. The attestation names the console's exact address, so it can't be reused anywhere else. A console without one gets no self-service enrollments: the agent logs why (`emergency-<date>.log` next to the config) and keeps retrying, so a console approved later still works. The state records the verified organization (`console_org`), and the system log shows it.
   - Admin channels (MSI properties, the policy key, managed preferences, a Linux package's environment or `/etc/sentinelgo/enrollment.json`) never need a broker: the device's administrator chose the server.
   - A build from source trusts no broker, so it does no self-service enrollment. To run your own broker, set it up on your Compliance-OS (see its `docs/sentinelgo-broker.md`) and build the agent with your root key: `go run ./scripts/broker roots -keys <your root public key> -out internal/enrollment/brokerroots.go`, then build. The same tool makes the keys (`gen-root`, `gen-intermediate`).
   - The agent checks the attestation only when it enrolls. If a console is later suspended, or the broker is unreachable, devices already enrolled are unaffected.
@@ -526,16 +525,18 @@ At install time, `sentinelgo enroll -from-installer <package>` reads the code an
 /opt/sentinelgo/
 ├── sentinelgo              # Main binary
 └── .sentinelgo/
-    └── config.json         # Configuration file
+    └── agent.state         # Encrypted state (identity, credentials, settings)
 ```
 
 ### Windows
 ```
-C:\SentinelGo\
+C:\Program Files\SentinelGo\
 ├── sentinelgo.exe          # Main binary
 └── .sentinelgo\
-    └── config.json         # Configuration file
+    └── agent.state         # Encrypted state (identity, credentials, settings)
 ```
+
+A `config.json` in `.sentinelgo` is only there between an install (or an administrator's change) and the agent's next healthy start, which imports and deletes it.
 ## 🗑️ Complete Removal
 
 To completely remove SentinelGo:

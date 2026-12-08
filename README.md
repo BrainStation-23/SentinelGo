@@ -132,12 +132,12 @@ That's it. The agent starts reporting right away and keeps running across reboot
 <summary><b id="configuration">⚙️ Configuration</b></summary>
 <br/>
 
-The agent reads one JSON file:
+The agent imports one JSON file, once: it merges it into its encrypted state (`agent.state`, next to it) and deletes it after a successful start:
 
 | OS | Path |
 |---|---|
 | Linux / macOS | `/opt/sentinelgo/.sentinelgo/config.json` |
-| Windows | `C:\sentinelgo\.sentinelgo\config.json` |
+| Windows | `C:\Program Files\SentinelGo\.sentinelgo\config.json` |
 
 ```json
 {

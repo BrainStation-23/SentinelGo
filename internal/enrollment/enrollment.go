@@ -35,6 +35,7 @@ import (
 
 	"sentinelgo/internal/buildflavor"
 	"sentinelgo/internal/config"
+	"sentinelgo/internal/seal"
 	"sentinelgo/internal/supabase"
 )
 
@@ -168,8 +169,8 @@ func Find(cfg *config.Config) (Source, error) {
 
 // ErrUntrustedFile means enrollment.json is there but someone other than
 // SYSTEM or an administrator could have written it (Windows), so it is
-// ignored: it could name any server.
-var ErrUntrustedFile = errors.New("the token file is ignored")
+// ignored: it could name any server. See config.ReadSecretFile.
+var ErrUntrustedFile = config.ErrUntrusted
 
 // maxTokenFile caps enrollment.json; it is a few hundred bytes.
 const maxTokenFile = 64 << 10
@@ -183,9 +184,15 @@ func tokenFilePath(cfg *config.Config) string {
 }
 
 func readFile(path string) (Source, error) {
-	b, err := readTokenFile(path)
+	blob, err := config.ReadSecretFile(path, maxTokenFile)
 	if err != nil {
 		return Source{}, err
+	}
+	// Sealed since #636; a plaintext file an older installer saved is
+	// still read, and nothing rewrites it before the agent deletes it.
+	b, err := seal.Open(blob)
+	if err != nil && !errors.Is(err, seal.ErrNotSealed) {
+		return Source{}, fmt.Errorf("%s: %w", path, err)
 	}
 	var f tokenFile
 	if err := json.Unmarshal(b, &f); err != nil {
@@ -438,17 +445,16 @@ func writeSource(cfg *config.Config, src Source) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := tokenFilePath(cfg)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// Admin-only from the moment it exists, under a new name: a
+	// "enrollment.json.tmp" a standard user left open before the install
+	// isn't reused (#623 review).
+	// Sealed by the OS (#636): the token enrolls a device until it is used.
+	sealed, err := seal.Seal(b)
+	if err != nil {
 		return "", err
 	}
-	if err := secureTokenFile(tmp); err != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("securing the token file: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	path := tokenFilePath(cfg)
+	if err := config.WriteSecretFile(path, sealed); err != nil {
 		return "", err
 	}
 	return path, nil

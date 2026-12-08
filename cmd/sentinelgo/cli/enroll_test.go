@@ -10,7 +10,18 @@ import (
 
 	"sentinelgo/internal/config"
 	"sentinelgo/internal/enrollment"
+	"sentinelgo/internal/seal"
 )
+
+// readTokenFile returns the decrypted content of a token file, which the
+// command writes sealed (#636).
+func readTokenFile(path string) ([]byte, error) {
+	b, err := os.ReadFile(path) // #nosec G304 -- a test's temp file
+	if err != nil {
+		return nil, err
+	}
+	return seal.Open(b)
+}
 
 // enrollConfig runs the command against cfg.
 func enrollConfig(t *testing.T, cfg *config.Config) {
@@ -32,7 +43,7 @@ func TestRunEnroll_WritesTokenFile(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
-	b, err := os.ReadFile(filepath.Join(dir, enrollment.FileName))
+	b, err := readTokenFile(filepath.Join(dir, enrollment.FileName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +136,7 @@ func TestRunEnroll_FromInstaller(t *testing.T) {
 	if code := RunEnroll([]string{"-from-installer", pkg}, nil, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
-	b, err := os.ReadFile(filepath.Join(dir, enrollment.FileName))
+	b, err := readTokenFile(filepath.Join(dir, enrollment.FileName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +200,7 @@ func TestRunEnroll_Code(t *testing.T) {
 		if code := RunEnroll(args, strings.NewReader("typed-1\n"), &out, &errOut); code != 0 {
 			t.Fatalf("%v: exit %d: %s", args, code, errOut.String())
 		}
-		b, err := os.ReadFile(filepath.Join(dir, enrollment.FileName))
+		b, err := readTokenFile(filepath.Join(dir, enrollment.FileName))
 		if err != nil {
 			t.Fatal(err)
 		}

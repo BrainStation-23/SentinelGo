@@ -8,6 +8,7 @@ import (
 
 	"github.com/shirou/gopsutil/v4/host"
 
+	"sentinelgo/internal/config"
 	"sentinelgo/internal/osinfo/shared"
 )
 
@@ -16,7 +17,7 @@ import (
 func GetConfigDir() string {
 	switch runtime.GOOS {
 	case "windows":
-		return `C:\SentinelGo\.sentinelgo`
+		return filepath.Dir(config.WindowsConfigPath) // %ProgramFiles%\SentinelGo\.sentinelgo (#636)
 	case "linux", "darwin":
 		return `/opt/sentinelgo/.sentinelgo`
 	default:

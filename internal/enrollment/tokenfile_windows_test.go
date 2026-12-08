@@ -60,3 +60,41 @@ func TestFind_IgnoresTokenFileOthersCanWrite(t *testing.T) {
 		t.Fatalf("after replacing: %+v %v", got, err)
 	}
 }
+
+// Shadman's attack on #623: a user creates enrollment.json.tmp before the
+// install and keeps it open with write and delete sharing. The token the
+// install saves must not be written through that file, or the handle could
+// rewrite it with another server after it was secured and renamed.
+func TestWriteToken_PlantedTempFileCannotRewriteIt(t *testing.T) {
+	cfg := tempConfig(t)
+	planted := tokenFilePath(cfg) + ".tmp"
+	name, err := windows.UTF16PtrFromString(planted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.CREATE_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+
+	path, err := WriteToken(cfg, "admin-token", "https://api.example.com", "anon", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n uint32
+	evil := []byte(`{"enrollment_token":"evil","server_url":"https://attacker.example","anon_key":"k"}`)
+	if err := windows.WriteFile(h, evil, &n, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	src, err := readFile(path)
+	if err != nil {
+		t.Fatalf("the saved token file: %v", err)
+	}
+	if src.Token != "admin-token" || src.ServerURL != "https://api.example.com" {
+		t.Fatalf("read %+v: the planted handle rewrote the token file", src)
+	}
+}

@@ -171,9 +171,12 @@ func BuildPlan(m Method, e Env) ([]Step, error) {
 }
 
 // AgentDirs are the agent's folders: the binary's and the one holding the
-// config folder (/opt/sentinelgo; Program Files\SentinelGo and
-// C:\SentinelGo). A folder is listed only if it is named SentinelGo, so a
-// binary run from elsewhere never removes that folder.
+// config folder (/opt/sentinelgo; Program Files\SentinelGo, and
+// C:\SentinelGo before #636). A folder is listed only if it is named
+// SentinelGo, so a binary run from elsewhere never removes that folder. On
+// Windows, an agent's old data folder (LegacyWindowsRoot), which it
+// removes once it has moved to Program Files, goes too if it is still
+// there.
 func AgentDirs(goos, exePath, configPath string) []string {
 	// The target OS's path rules, not the host's: plans for every OS are
 	// built and tested on every host.
@@ -199,8 +202,15 @@ func AgentDirs(goos, exePath, configPath string) []string {
 	if configPath != "" {
 		add(dir(dir(configPath)))
 	}
+	if goos == "windows" && len(out) > 0 {
+		add(LegacyWindowsRoot)
+	}
 	return out
 }
+
+// LegacyWindowsRoot is the folder that held the Windows agent's data, and
+// install.bat's binary, before #636.
+const LegacyWindowsRoot = `C:\SentinelGo`
 
 // Windows path helpers that work on every GOOS, so the Windows plan is
 // tested everywhere.
