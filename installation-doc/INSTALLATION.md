@@ -65,9 +65,17 @@ That's it! SentinelGo will be installed and configured to start automatically on
 
 All installation scripts support automatic configuration handling:
 
-- **If config.json exists** in the same directory as the installation script and the agent has no saved state yet, it is copied to the data folder. The copy in the current directory is kept.
-- **The agent imports it once.** On its next start it merges `config.json` into its own state file, `agent.state`, which the OS encrypts (DPAPI on Windows, `systemd-creds` on Linux, a key in the System keychain on macOS). Once the agent has signed in and reported, it deletes the imported `config.json`, so the backend key and credentials don't stay on disk in plain text (#636).
-- **If no config.json is found**, the agent starts unconfigured and waits to be enrolled (`sentinelgo enroll -token <token> -console <console address>`, or a code from the console).
+- **If enrollment.json exists** in the same directory as the installation script, the script hands it to the agent (`sentinelgo enroll -from-file`) and then deletes it (#639).
+  - It holds a single-use enrollment token in the same format as the agent's own `enrollment.json`: `enrollment_token`, plus either `server_url` and `anon_key` or `console_url`.
+  - The agent saves the token sealed and enrolls when its service starts. The token never appears on a command line or on screen.
+- **If config.json exists** in the same directory, it is installed to the data folder, readable only by root or administrators. The copy in the current directory is kept.
+  - It replaces a `config.json` the agent hasn't imported yet, also on a reinstall. Each console download rotates the agent's secret, so the newest file must win (#639).
+  - On Windows, while an older install's `C:\SentinelGo\.sentinelgo\config.json` still exists, the new file goes there, because the agent imports from that folder first.
+- **The agent imports it once.** On its next start it merges `config.json` into its own state file, `agent.state`, which the OS encrypts (DPAPI on Windows, `systemd-creds` on Linux, a key in the System keychain on macOS).
+  - The fields in the file win; the device's identity and its other settings stay.
+  - Once the agent has signed in and reported, it deletes the imported `config.json`, so the backend key and credentials don't stay on disk in plain text (#636).
+  - Running the same file again changes nothing.
+- **With neither file**, the agent starts unconfigured and waits to be enrolled: `sentinelgo enroll -token - -console <console address>` with the token on stdin, or a code from the console.
 
 #### Data folder by platform:
 - **Linux**: `/opt/sentinelgo/.sentinelgo/`

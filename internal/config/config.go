@@ -351,8 +351,14 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// maxConfigFile caps config.json, which is a few kilobytes.
+// maxConfigFile caps config.json and agent.state, which are a few
+// kilobytes.
 const maxConfigFile = 16 << 20
+
+// The state is a sealed blob: reading it must accept any blob Seal writes.
+// A negative constant doesn't convert to uint, so this fails to compile
+// if maxConfigFile drops below seal.MaxBlob.
+const _ = uint(maxConfigFile - seal.MaxBlob)
 
 func generateDeviceID() string {
 	b := make([]byte, 8)

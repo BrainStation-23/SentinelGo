@@ -153,25 +153,34 @@ if %ACL_ERR% equ 0 (
 )
 echo.
 
-REM Step 4: Deploy the bundled config.json, only for a new device. The
-REM agent imports it into its sealed state and deletes it once it is
-REM healthy. A device that already has state (or an older install's
-REM config, which the agent moves) keeps its identity.
+REM Step 4: Deploy the bundled config.json, if there is one (#639). It is an
+REM import: the agent merges it over its sealed state (its identity and
+REM other settings stay) and deletes it once it is healthy. A console
+REM download rotates the agent's secret, so the bundled file must win over
+REM what the device has. Re-running the same file changes nothing: the agent
+REM skips an import it has already merged.
+REM While an older install's %LEGACY_DIR%\.sentinelgo\config.json exists,
+REM the agent imports from there first, so the new file goes there;
+REM otherwise the first start would use the old, revoked secret and never
+REM become healthy. The target is deleted first, so the new file is
+REM created by this administrator and passes the agent's owner check.
 echo [STEP 4] Deploying configuration file...
-set HAS_STATE=
-if exist "%CONFIG_DIR%\agent.state" set HAS_STATE=1
-if exist "%LEGACY_DIR%\.sentinelgo\config.json" set HAS_STATE=1
-if defined HAS_STATE (
-    echo [SUCCESS] Existing agent configuration kept ^(identity preserved^)
-) else if exist "config.json" (
-    copy "config.json" "%CONFIG_DIR%\config.json" /Y >nul 2>&1
+if exist "config.json" (
+    set "CONFIG_TARGET=%CONFIG_DIR%\config.json"
+    if exist "%LEGACY_DIR%\.sentinelgo\config.json" set "CONFIG_TARGET=%LEGACY_DIR%\.sentinelgo\config.json"
+    del /F /Q "!CONFIG_TARGET!" >nul 2>&1
+    copy "config.json" "!CONFIG_TARGET!" /Y >nul 2>&1
     if !errorLevel! equ 0 (
-        echo [SUCCESS] Configuration deployed to %CONFIG_DIR%\config.json
+        echo [SUCCESS] Configuration deployed to !CONFIG_TARGET!; the agent imports it on start
     ) else (
-        echo [ERROR] Failed to deploy configuration
+        echo [ERROR] Failed to deploy configuration to !CONFIG_TARGET!
         pause
         exit /b 1
     )
+) else if exist "%CONFIG_DIR%\agent.state" (
+    echo [SUCCESS] Existing agent configuration kept ^(identity preserved^)
+) else if exist "%LEGACY_DIR%\.sentinelgo\config.json" (
+    echo [SUCCESS] Existing agent configuration kept ^(the agent moves it from %LEGACY_DIR%^)
 ) else (
     echo [INFO] No config.json next to install.bat: the agent waits for an enrollment token.
     echo [INFO] As administrator: "%INSTALL_DIR%\%BINARY_NAME%" enroll -token ^<token^> -console ^<console address^>
@@ -212,6 +221,26 @@ if exist "sentinelgo.png" (
     echo [INFO] Download sentinelgo.png from https://github.com/BrainStation-23/SentinelGo/releases and place it in %INSTALL_DIR%
 )
 echo.
+
+REM Step 5b: An enrollment token next to install.bat (#639), as a console
+REM download carries it instead of credentials: enrollment.json's JSON
+REM (enrollment_token, and server_url and anon_key or console_url). The
+REM agent saves it sealed and enrolls when its service starts; it is never
+REM on a command line or on screen. The file is single-use, so it is deleted
+REM once saved, or when the agent is already configured and doesn't need it.
+if exist "enrollment.json" (
+    echo [STEP 5b] Saving the enrollment token...
+    "%INSTALL_DIR%\%BINARY_NAME%" enroll -from-file "%CD%\enrollment.json" -config "%CONFIG_DIR%\config.json"
+    if !errorLevel! equ 0 (
+        del /F /Q "enrollment.json" >nul 2>&1
+        echo [SUCCESS] Enrollment token saved; enrollment.json next to install.bat was deleted
+    ) else (
+        echo [ERROR] The enrollment token in enrollment.json could not be saved ^(see above^); fix the file and run install.bat again
+        pause
+        exit /b 1
+    )
+    echo.
+)
 
 REM Step 6: Install New Service with Auto-Start and Recovery
 echo [STEP 6] Installing Windows service with auto-start...
@@ -279,24 +308,17 @@ echo [STEP 7] Runtime update configuration...
 echo [INFO] Agent configured with auto-update capability
 echo [INFO] Update endpoint: GitHub Releases API
 
-REM Read current version from config.json
+REM The version, from the binary: the agent's settings are sealed in
+REM agent.state, and config.json is gone once imported (#636).
 set CURRENT_VERSION=
-if exist "%CONFIG_DIR%\config.json" (
-    for /f "usebackq tokens=*" %%a in ("%CONFIG_DIR%\config.json") do (
-        set line=%%a
-        echo !line! | find "current_version" >nul
-        if !errorLevel! equ 0 (
-            set CURRENT_VERSION=!line:*"current_version": "=!
-            set CURRENT_VERSION=!CURRENT_VERSION:",=!
-            set CURRENT_VERSION=!CURRENT_VERSION: =!
-        )
+if exist "%INSTALL_DIR%\%BINARY_NAME%" (
+    for /f "tokens=1,* delims=:" %%a in ('""%INSTALL_DIR%\%BINARY_NAME%" -version 2^>nul"') do (
+        if "%%a"=="SentinelGo version" set "CURRENT_VERSION=%%b"
     )
 )
-if "%CURRENT_VERSION%"=="" (
-    set CURRENT_VERSION=Unknown
-)
-echo [INFO] Current version: %CURRENT_VERSION%
-echo [INFO] Auto-update enabled in config.json
+if not defined CURRENT_VERSION set "CURRENT_VERSION= Unknown"
+echo [INFO] Current version:%CURRENT_VERSION%
+echo [INFO] Auto-update enabled
 echo.
 
 echo ========================================
@@ -305,7 +327,7 @@ echo ========================================
 echo.
 echo Service Name: %SERVICE_NAME%
 echo Install Path: %INSTALL_DIR%
-echo Config Path:  %CONFIG_DIR%\config.json
+echo Agent State:  %CONFIG_DIR%\agent.state
 echo.
 echo Useful commands:
 echo   install.bat status              - Check service status
@@ -526,7 +548,9 @@ echo Installation Requirements:
 echo   - Administrator privileges
 echo   - sentinelgo-windows-amd64.exe (or sentinelgo-readonly-windows-amd64.exe
 echo     with --readonly) in current directory
-echo   - config.json (optional, will create default)
+echo   - optional, next to install.bat: enrollment.json (a single-use
+echo     enrollment token; saved sealed, then deleted) or config.json
+echo     (imported once by the agent; the newest one wins)
 echo.
 echo Examples:
 echo   install.bat                    # Install service

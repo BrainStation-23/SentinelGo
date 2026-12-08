@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"sentinelgo/internal/config"
@@ -21,17 +22,20 @@ import (
 // typed into the MSI's dialog, with its console in the pasted
 // https://<console>#<code> or in -console. The Linux packages (#627) run
 // -token with -console or -server-url and -anon-key from their environment.
+// With -from-file (#639), the token is in a file next to an install script
+// (a console download), in enrollment.json's JSON.
 const EnrollCommand = "enroll"
 
 // enrollFlags are `sentinelgo enroll`'s flags.
 type enrollFlags struct {
-	token, serverURL, anonKey, fromInstaller, code, console, cfgPath string
+	token, serverURL, anonKey, fromInstaller, fromFile, code, console, cfgPath string
 }
 
 // RunEnroll runs `sentinelgo enroll -token TOKEN|- (-server-url URL
 // -anon-key KEY | -console URL) [-config PATH]`, `sentinelgo enroll
 // -from-installer PATH [-config PATH]` or `sentinelgo enroll -code CODE|-
-// [-console URL] [-config PATH]` and returns the exit code. With -token -
+// [-console URL] [-config PATH]` or `sentinelgo enroll -from-file PATH
+// [-config PATH]` and returns the exit code. With -token -
 // or -code -, the secret is read from stdin, so it doesn't show in the
 // process list.
 func RunEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -42,6 +46,7 @@ func RunEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.StringVar(&f.serverURL, "server-url", "", "the API URL (https)")
 	fs.StringVar(&f.anonKey, "anon-key", "", "the API's public (anon) key")
 	fs.StringVar(&f.fromInstaller, "from-installer", "", "the installer package (.msi or .pkg) whose signature tag or file name carries the enrollment code")
+	fs.StringVar(&f.fromFile, "from-file", "", "a token file in enrollment.json's format (enrollment_token, and server_url and anon_key or console_url), as an install script finds it next to itself")
 	fs.StringVar(&f.code, "code", "", "an enrollment code from the console: https://<console>#<code>, or a bare code with -console; - to read it from stdin")
 	fs.StringVar(&f.console, "console", "", "the console's address, for a bare -code or a -token without -server-url")
 	fs.StringVar(&f.cfgPath, "config", "", "config.json of the install (default: the standard path)")
@@ -49,6 +54,12 @@ func RunEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	switch {
+	case f.fromFile != "":
+		if f.token != "" || f.serverURL != "" || f.anonKey != "" || f.fromInstaller != "" || f.code != "" || f.console != "" {
+			_, _ = fmt.Fprintln(stderr, "enroll: -from-file takes only -config")
+			return 2
+		}
+		return enrollFromFile(f.fromFile, f.cfgPath, stdout, stderr)
 	case f.code != "" || (f.console != "" && f.token == ""):
 		return enrollWithCode(f, stdin, stdout, stderr)
 	case f.fromInstaller != "":
@@ -113,6 +124,67 @@ func enrollWithToken(f enrollFlags, stdin io.Reader, stdout, stderr io.Writer) i
 	}
 	_, _ = fmt.Fprintf(stdout, "Saved the enrollment token to %s; the agent enrolls when its service starts.\n", path)
 	return 0
+}
+
+// maxTokenArg caps a -from-file token file; it is a few hundred bytes.
+const maxTokenArg = 64 << 10
+
+// enrollFromFile saves the token in a file an install script found next to
+// itself (#639), such as a console download's. It ranks as an admin's
+// token, like -token: whoever runs the install as an administrator vouches
+// for the file. The file is only read; the script deletes it, and the
+// token is never printed.
+func enrollFromFile(path, cfgPath string, stdout, stderr io.Writer) int {
+	b, err := readTokenArg(path)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "enroll: %v\n", err)
+		return 1
+	}
+	src, err := enrollment.ParseTokenFile(b, enrollment.ViaProperties, path)
+	if errors.Is(err, enrollment.ErrNoToken) {
+		_, _ = fmt.Fprintf(stderr, "enroll: %s has no enrollment_token\n", path)
+		return 1
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "enroll: %v\n", err)
+		return 1
+	}
+	cfg, exit, ok := enrollTarget(cfgPath, "This agent is already configured; the token isn't needed and wasn't saved.", stdout, stderr)
+	if !ok {
+		return exit
+	}
+	saved, err := enrollment.WriteToken(cfg, src.Token, src.ServerURL, src.AnonKey, src.ConsoleURL)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "enroll: %v\n", err)
+		return 1
+	}
+	_, _ = fmt.Fprintf(stdout, "Saved the enrollment token from %s to %s; the agent enrolls when its service starts.\n", path, saved)
+	return 0
+}
+
+// readTokenArg reads a -from-file token file: a regular file of at most
+// maxTokenArg bytes.
+func readTokenArg(path string) ([]byte, error) {
+	f, err := os.Open(path) // #nosec G304 -- a path the administrator gives
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s isn't a regular file", path)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxTokenArg+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxTokenArg {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxTokenArg)
+	}
+	return b, nil
 }
 
 // readStdinLine reads one line from stdin: a secret kept off the command
