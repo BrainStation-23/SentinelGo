@@ -132,9 +132,9 @@ func readStdinLine(stdin io.Reader, stderr io.Writer, what string) (string, bool
 // A code that isn't valid (no console, an http console) fails, so the
 // install stops and can be run again.
 func enrollFromCode(code, console, cfgPath string, stdout, stderr io.Writer) int {
-	cfg, exit, ok := enrollTarget(cfgPath, "This agent is already configured; the enrollment code isn't used.", stdout, stderr)
+	cfg, ok := installerEnrollTarget(cfgPath, "This agent is already configured; the enrollment code isn't used.", stdout, stderr)
 	if !ok {
-		return exit
+		return 0
 	}
 	src, err := enrollment.FromCode(code, console)
 	if err != nil {
@@ -150,9 +150,9 @@ func enrollFromCode(code, console, cfgPath string, stdout, stderr io.Writer) int
 // another server), when the package carries no code, or when MSI
 // properties already saved a token, which wins.
 func enrollFromInstaller(pkg, cfgPath string, stdout, stderr io.Writer) int {
-	cfg, code, ok := enrollTarget(cfgPath, "This agent is already configured; the installer's enrollment code isn't used.", stdout, stderr)
+	cfg, ok := installerEnrollTarget(cfgPath, "This agent is already configured; the installer's enrollment code isn't used.", stdout, stderr)
 	if !ok {
-		return code
+		return 0
 	}
 	src, err := enrollment.FromInstaller(pkg)
 	if errors.Is(err, enrollment.ErrNoToken) {
@@ -180,6 +180,20 @@ func saveInstallerSource(cfg *config.Config, src enrollment.Source, stdout, stde
 	}
 	_, _ = fmt.Fprintf(stdout, "Saved the enrollment code for %s from %s to %s. The agent uses it when its service starts if a broker it trusts has verified that console, unless MSI properties, a policy key or managed preferences supply a token, which win.\n", src.ConsoleURL, src.Origin, path)
 	return 0
+}
+
+// installerEnrollTarget is enrollTarget for a code from the installer (its
+// tag, file name or dialog), which an upgrade or a reinstall runs too: a
+// config.json that is there but can't be read counts as configured (exit
+// 0), because a code never replaces a config, and the installer must not
+// fail, and an MSI upgrade roll back, over a code it wouldn't use (#623
+// review).
+func installerEnrollTarget(cfgPath, configured string, stdout, stderr io.Writer) (*config.Config, bool) {
+	cfg, code, ok := enrollTarget(cfgPath, configured, stdout, stderr)
+	if !ok && code != 0 {
+		_, _ = fmt.Fprintln(stdout, "The agent's config can't be read, so it is left as it is; the installer's enrollment code isn't used.")
+	}
+	return cfg, ok
 }
 
 // enrollTarget loads the install's config and checks that a token is

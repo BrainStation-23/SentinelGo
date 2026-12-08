@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -36,6 +37,7 @@ func platformSource() (Source, error) {
 		return Source{}, fmt.Errorf("reading %s: %w", policyOrigin, err)
 	}
 	defer func() { _ = k.Close() }()
+	hardenPolicyKey()
 
 	// The token first: without one the key is absent as far as enrollment
 	// goes, so a stray value next to it can't block a fallback source.
@@ -67,4 +69,46 @@ func platformSource() (Source, error) {
 	}
 	return validate(Source{Token: v.token, ServerURL: v.serverURL, AnonKey: v.anonKey, ConsoleURL: v.consoleURL,
 		Via: ViaPolicy, Origin: policyOrigin})
+}
+
+// policyKeySDDL lets only SYSTEM and administrators open the policy key.
+// Group Policy and the MDM client write it as SYSTEM.
+const policyKeySDDL = "D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)"
+
+// hardenPolicyKey takes the policy key away from standard users (#623
+// review): by default every user can read SOFTWARE\Policies, and the key's
+// token, often one a console accepts from many devices, would let any of
+// them enroll devices of their own into the organization. Only the
+// service (SYSTEM) does it; it is best effort, and a policy refresh that
+// recreates the key undoes it until the agent next reads the key, so the
+// docs ask for a short-lived token limited to the devices targeted.
+func hardenPolicyKey() {
+	if !runningAsSystem() {
+		return
+	}
+	k, err := registry.OpenKey(policyRoot, policyPath, windows.WRITE_DAC|windows.READ_CONTROL|registry.WOW64_64KEY)
+	if err != nil {
+		return
+	}
+	defer func() { _ = k.Close() }()
+	sd, err := windows.SecurityDescriptorFromString(policyKeySDDL)
+	if err != nil {
+		return
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return
+	}
+	_ = windows.SetSecurityInfo(windows.Handle(k), windows.SE_REGISTRY_KEY,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+}
+
+// runningAsSystem reports whether the process runs as LocalSystem (the
+// service).
+func runningAsSystem() bool {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return false
+	}
+	return user.User.Sid.IsWellKnown(windows.WinLocalSystemSid)
 }

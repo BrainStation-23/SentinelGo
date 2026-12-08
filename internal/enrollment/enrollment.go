@@ -139,6 +139,7 @@ func Needed(cfg *config.Config) bool {
 // an admin, win over it.
 func Find(cfg *config.Config) (Source, error) {
 	var fromFile *Source
+	var untrusted error
 	if cfg.Path != "" {
 		src, err := readFile(tokenFilePath(cfg))
 		switch {
@@ -146,16 +147,32 @@ func Find(cfg *config.Config) (Source, error) {
 			return src, nil
 		case err == nil:
 			fromFile = &src
+		case errors.Is(err, ErrUntrustedFile):
+			// Not the admin's: it mustn't block the platform's source.
+			untrusted = err
 		case !errors.Is(err, os.ErrNotExist):
 			return Source{}, err
 		}
 	}
 	src, err := findPlatformSource()
-	if fromFile != nil && errors.Is(err, ErrNoToken) {
-		return *fromFile, nil
+	if errors.Is(err, ErrNoToken) {
+		if fromFile != nil {
+			return *fromFile, nil
+		}
+		if untrusted != nil {
+			return Source{}, untrusted
+		}
 	}
 	return src, err
 }
+
+// ErrUntrustedFile means enrollment.json is there but someone other than
+// SYSTEM or an administrator could have written it (Windows), so it is
+// ignored: it could name any server.
+var ErrUntrustedFile = errors.New("the token file is ignored")
+
+// maxTokenFile caps enrollment.json; it is a few hundred bytes.
+const maxTokenFile = 64 << 10
 
 // findPlatformSource is platformSource; a var so tests can stand in for
 // another platform's managed settings.
@@ -166,7 +183,7 @@ func tokenFilePath(cfg *config.Config) string {
 }
 
 func readFile(path string) (Source, error) {
-	b, err := os.ReadFile(path) // #nosec G304 -- fixed file in the root/SYSTEM-only config directory
+	b, err := readTokenFile(path)
 	if err != nil {
 		return Source{}, err
 	}
@@ -426,7 +443,7 @@ func writeSource(cfg *config.Config, src Source) (string, error) {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return "", err
 	}
-	if err := config.SecureFile(tmp); err != nil {
+	if err := secureTokenFile(tmp); err != nil {
 		_ = os.Remove(tmp)
 		return "", fmt.Errorf("securing the token file: %w", err)
 	}

@@ -47,15 +47,33 @@ var hostLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 // FromInstaller reads the enrollment code and console from the installer
 // package at path: its signature tag (MSI), then its file name. ErrNoToken
 // means it carries neither. A tag that is there but invalid (not https, an
-// unknown version) is an error, not a fallback to the file name.
+// unknown version) is an error, not a fallback to the file name. So is a
+// tag whose console isn't the one the file name names: the MSI's dialog
+// shows the file name, and the device must not enroll with a console the
+// user wasn't shown.
 func FromInstaller(path string) (Source, error) {
-	if strings.EqualFold(filepath.Ext(path), ".msi") {
-		src, err := sourceFromTag(path)
-		if err == nil || !errors.Is(err, ErrNoToken) {
-			return src, err
-		}
+	if !strings.EqualFold(filepath.Ext(path), ".msi") {
+		return sourceFromFileName(path)
 	}
-	return sourceFromFileName(path)
+	src, err := sourceFromTag(path)
+	if errors.Is(err, ErrNoToken) {
+		return sourceFromFileName(path)
+	}
+	if err != nil {
+		return src, err
+	}
+	if named, err := sourceFromFileName(path); err == nil && !sameConsoleHost(src.ConsoleURL, named.ConsoleURL) {
+		return Source{}, errors.New("the installer's signature tag and its file name name different consoles; download the installer again from your console")
+	}
+	return src, nil
+}
+
+// sameConsoleHost compares two consoles' hosts. A file name carries only
+// the host, so a tag's path and port don't count.
+func sameConsoleHost(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	return errA == nil && errB == nil && strings.EqualFold(ua.Hostname(), ub.Hostname())
 }
 
 // sourceFromTag reads the MSI's signature tag. An unsigned package or one

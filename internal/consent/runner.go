@@ -524,7 +524,7 @@ func promptMessage(q *Request, grace int, console string) string {
 		fmt.Fprintf(&b, "Console: %s\n", console)
 	}
 	if t, err := time.Parse(time.RFC3339, q.RequestedAt); err == nil {
-		fmt.Fprintf(&b, "Requested:%s\n", t.Local().Format("2 Jan 2006 15:04"))
+		fmt.Fprintf(&b, "Requested: %s\n", t.Local().Format("2 Jan 2006 15:04"))
 	}
 	if q.Reason != "" {
 		fmt.Fprintf(&b, "Reason: %s\n", q.Reason)

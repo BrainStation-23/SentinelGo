@@ -609,8 +609,38 @@ jobs:
           if systemctl cat sentinelgo >/dev/null 2>&1; then echo "the unit is still there"; exit 1; fi
           test ! -e /opt/sentinelgo/sentinelgo
           sudo test -f /opt/sentinelgo/.sentinelgo/enrollment.json # kept for a reinstall
+          # Purging also deletes the admin token file (#623 review).
+          sudo install -d -m 700 /etc/sentinelgo
+          echo '{"enrollment_token":"t","console_url":"https://console.example.com"}' |
+            sudo install -m 600 /dev/stdin /etc/sentinelgo/enrollment.json
           sudo apt-get purge -y sentinelgo
           test ! -e /opt/sentinelgo
+          sudo test ! -e /etc/sentinelgo
+
+      # rpm switches builds in one transaction: the new package's
+      # postinstall runs before the old one's preremove, which then removes
+      # the service; the rpm's posttrans puts it back (#623 review).
+      # Ubuntu's rpm runs the scripts, with --nodeps for its empty database.
+      - name: Switch builds with the rpm packages
+        run: |
+          set -euo pipefail
+          command -v rpm >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq rpm; }
+          sudo rpmdb --initdb 2>/dev/null || true
+          rpmx() { sudo rpm --nodeps --nosignature "$@"; }
+          rpmx -i ./dist/sentinelgo-linux-amd64.rpm
+          systemctl is-active sentinelgo
+          for f in readonly full; do
+            p=./dist/sentinelgo-linux-amd64.rpm
+            [[ "$f" == full ]] || p=./dist/sentinelgo-$f-linux-amd64.rpm
+            rpmx -U "$p"
+            ver="$(/opt/sentinelgo/sentinelgo -version 2>&1)"
+            grep -qx "Build flavor: $f" <<<"$ver" || { echo "$ver"; echo "not the $f build"; exit 1; }
+            n="$(rpm -qa 'sentinelgo*' | wc -l)"
+            [[ "$n" == 1 ]] || { rpm -qa 'sentinelgo*'; echo "both builds are installed"; exit 1; }
+            systemctl is-active sentinelgo || { echo "no service after switching to the $f build"; exit 1; }
+          done
+          rpmx -e sentinelgo
+          if systemctl cat sentinelgo >/dev/null 2>&1; then echo "the unit is still there"; exit 1; fi
 
   sonarqube:
     name: SonarQube

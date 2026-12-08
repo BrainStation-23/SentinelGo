@@ -1,0 +1,5 @@
+- Windows: the agent ignores an `enrollment.json` that SYSTEM or the Administrators group doesn't own, or that anyone else can write. A standard user can create `C:\SentinelGo` before the install, and a token file they put there could have enrolled the agent with their own server, bypassing broker attestation. An ignored file no longer blocks the policy key, and an installer code replaces it (#623)
+- Windows: once installed, the agent restricts the policy key `HKLM\SOFTWARE\Policies\SentinelGo` to SYSTEM and administrators, so standard users can't copy its enrollment token. The ADMX help and INSTALLATION.md ask for a short-lived token limited to the targeted devices (#623)
+- MSI: an installer whose signature tag names a different console from its file name, which the setup dialog shows, fails instead of enrolling with the tag's console. The dialog now also shows for a lower-case `sentinelgo-…` file name (#623)
+- A scan worker that is being stopped can no longer be handed a file through a stale process handle (Windows) (#623)
+- URLs written without a scheme, such as `user:pass@host`, no longer log their credentials (#623)

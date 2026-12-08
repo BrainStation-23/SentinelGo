@@ -30,6 +30,16 @@ func URLForLog(raw string) string {
 		return "(invalid URL)"
 	}
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	if u.Opaque != "" || u.Host == "" {
+		// No "//": "user:pass@host" parses as scheme "user" with opaque
+		// "pass@host", and "host/x@y" as a path, so credentials can be
+		// anywhere before an "@". Keep only what follows the last one.
+		s := u.String()
+		if at := strings.LastIndexByte(s, '@'); at >= 0 {
+			s = "***@" + s[at+1:]
+		}
+		return ForLog(s)
+	}
 	return ForLog(u.String())
 }
 

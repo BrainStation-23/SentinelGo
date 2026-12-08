@@ -12,7 +12,7 @@
       <string id="Enrollment">Enroll the agent</string>
       <string id="Enrollment_Help">Enrolls a SentinelGo agent installed from the generic MSI (sentinelgo-windows-amd64.msi) with the organization's console.
 
-Enrollment token: an enrollment token from the console (Settings, Enrollment). Group Policy and Intune give every targeted device the same value, so target one device with a single-use token, or use a token the console accepts from several devices.
+Enrollment token: an enrollment token from the console (Settings, Enrollment). Group Policy and Intune give every targeted device the same value, so target one device with a single-use token, or use a token the console accepts from no more devices than you target, with a short expiry. Every local user can read this policy until the agent is installed (the agent then restricts it to SYSTEM and administrators), so anyone signed in to a targeted computer could copy the token: let it expire, or revoke it, when the rollout is done.
 
 Then fill in either:
 - Console address: the console's https address, for example https://console.example.com. The agent reads the API address and key from it.

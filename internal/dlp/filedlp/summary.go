@@ -61,9 +61,11 @@ func NewTally(next channel.EventSink, since time.Time) *Tally {
 	return &Tally{next: next, since: since.UTC(), channels: map[string]*ChannelSummary{}}
 }
 
-// Emit counts ev when it is a file channel's, then passes it on.
+// Emit counts ev when it is a file channel's, then passes it on. An
+// upload the proxy couldn't inspect isn't a file's outcome, so it isn't
+// counted (the proxy's status reports those on their own).
 func (t *Tally) Emit(ev events.Event) {
-	if policy.IsFileChannel(ev.Channel) {
+	if policy.IsFileChannel(ev.Channel) && !ev.Uninspectable() {
 		t.count(ev)
 	}
 	if t.next != nil {

@@ -54,7 +54,13 @@ func normalizeConsoleURL(raw string) (string, error) {
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return "", errors.New("the console address must be a plain https URL")
 	}
-	return "https://" + u.Host + strings.TrimSuffix(u.EscapedPath(), "/"), nil
+	host := u.Host
+	if u.Port() == "443" {
+		// The default port is the same console; the broker attests the
+		// origin without it, so keeping it would fail attestation.
+		host = strings.TrimSuffix(host, ":443")
+	}
+	return "https://" + host + strings.TrimSuffix(u.EscapedPath(), "/"), nil
 }
 
 // Discovery is what a console's discovery document says.
