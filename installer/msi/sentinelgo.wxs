@@ -252,7 +252,11 @@
            can rename our installer. Before anything is installed, say so
            and show the name, so the person sees which console it is and
            can stop. MSI conditions can't take the file name apart, so the
-           whole path is shown. -->
+           whole path is shown, and "\SentinelGo-" is matched with its case
+           (><), as the agent matches the name: any name the agent reads
+           has it, so it always shows this dialog, while the generic
+           sentinelgo-windows-amd64.msi saved under a folder with a "_" in
+           its path (C:\Users\first_last) doesn't. -->
       <Dialog Id="ConsoleDownloadDlg" Width="370" Height="270" Title="[ProductName] Setup">
         <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
         <Control Id="Title" Type="Text" X="15" Y="6" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Check where this computer will be enrolled" />
@@ -273,9 +277,9 @@
       </Dialog>
       <InstallUISequence>
         <Show Dialog="EnrollCodeDlg" Before="ProgressDlg"
-              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT CONFIG_EXISTS AND NOT (OriginalDatabase ~&gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;)" />
+              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT CONFIG_EXISTS AND NOT (OriginalDatabase &gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;)" />
         <Show Dialog="ConsoleDownloadDlg" Before="ProgressDlg"
-              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT CONFIG_EXISTS AND OriginalDatabase ~&gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;" />
+              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT CONFIG_EXISTS AND OriginalDatabase &gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;" />
       </InstallUISequence>
     </UI>
     <UIRef Id="WixUI_Common" />

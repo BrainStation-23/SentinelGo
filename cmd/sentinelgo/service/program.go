@@ -161,6 +161,15 @@ func (p *Program) Start(_ AgentService) error {
 	if err := emergencylog.Init(filepath.Dir(p.Cfg.Path)); err != nil {
 		log.Printf("Warning: emergency log init failed (events echo to log only): %v", err)
 	}
+	if moved := p.Cfg.UntrustedMovedTo; moved != "" {
+		// Windows has no service log file: the event log is where an
+		// administrator sees that the agent started unconfigured, and why.
+		// config.Load has written it to the emergency log already.
+		msg := fmt.Sprintf("config.json wasn't written by the agent or an administrator, so it was ignored and moved to %s; the agent starts unconfigured", moved)
+		if err := logger.Errorf("%s", msg); err != nil {
+			log.Printf("Warning: %s (event log: %v)", msg, err)
+		}
+	}
 
 	lf, err := acquireProcessLock()
 	if err != nil {

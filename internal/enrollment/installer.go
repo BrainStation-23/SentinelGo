@@ -38,8 +38,13 @@ const maxInstallerSize = 512 << 20
 
 // installerNameRe matches SentinelGo-<host>_<code>.msi|pkg, with a copy
 // suffix a browser may add (" (1)", "(2)"). A hostname has no "_", so the
-// first one ends it.
-var installerNameRe = regexp.MustCompile(`(?i)^SentinelGo-([a-z0-9.-]+)_([A-Za-z0-9~-][A-Za-z0-9._~-]*?)\s*(?:\(\d+\))?\.(?:msi|pkg)$`)
+// first one ends it. "SentinelGo-" is matched with its case, as the MSI's
+// ConsoleDownloadDlg condition matches "\SentinelGo-" in the package's
+// path: every name read here then shows that dialog, and the generic
+// sentinelgo-windows-amd64.msi doesn't, wherever it is saved (an MSI
+// condition can't take the name apart from a folder that has a "_").
+// The host and the extension are matched without case.
+var installerNameRe = regexp.MustCompile(`^SentinelGo-((?i:[a-z0-9.-]+))_([A-Za-z0-9~-][A-Za-z0-9._~-]*?)\s*(?:\(\d+\))?\.(?i:msi|pkg)$`)
 
 // hostLabelRe is one DNS label.
 var hostLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)

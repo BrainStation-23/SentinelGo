@@ -82,7 +82,7 @@ func TestFromInstaller_TagPrecedenceAndRefusals(t *testing.T) {
 	if src, err := FromInstaller(path); err != nil || src.Via != ViaTag || src.Token != "tagcode" {
 		t.Errorf("tag and name, same console: %+v %v", src, err)
 	}
-	path = taggedMSI(t, dir, "sentinelgo-name.example.com_namecode.msi", `{"v":1,"console":"https://tag.example.com","code":"tagcode"}`)
+	path = taggedMSI(t, dir, "SentinelGo-name.example.com_namecode.msi", `{"v":1,"console":"https://tag.example.com","code":"tagcode"}`)
 	if src, err := FromInstaller(path); err == nil {
 		t.Errorf("tag and name, different consoles: accepted %+v", src)
 	}
@@ -131,7 +131,12 @@ func TestParseInstallerName(t *testing.T) {
 	}{
 		{"SentinelGo-console.example.com_Xy9aB.msi", "console.example.com", "Xy9aB", true},
 		{"SentinelGo-console.example.com_Xy9aB.pkg", "console.example.com", "Xy9aB", true},
-		{"sentinelgo-Console.Example.COM_Xy9aB.MSI", "console.example.com", "Xy9aB", true},
+		{"SentinelGo-Console.Example.COM_Xy9aB.MSI", "console.example.com", "Xy9aB", true},
+		// The prefix is matched with its case, as the MSI's dialog condition
+		// matches it (#623 review): a name the agent reads always makes the
+		// dialog show it, and a generic sentinelgo-… name never does.
+		{"sentinelgo-console.example.com_Xy9aB.msi", "", "", false},
+		{"SENTINELGO-console.example.com_Xy9aB.msi", "", "", false},
 		{"SentinelGo-console.example.com_Xy9aB (1).msi", "console.example.com", "Xy9aB", true},
 		{"SentinelGo-console.example.com_Xy9aB(12).pkg", "console.example.com", "Xy9aB", true},
 		{"SentinelGo-c.example.com_a_b-c.d~e.msi", "c.example.com", "a_b-c.d~e", true},

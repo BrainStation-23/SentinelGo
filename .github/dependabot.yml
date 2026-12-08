@@ -45,6 +45,25 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
+  # nfpm, which builds the Linux packages (scripts/linux-packages.sh), is a
+  # tool dependency of its own module, so its bumps don't touch the agent's
+  # go.mod. Only nfpm itself is followed: its own dependencies move with it.
+  # Go marks a tool's requirement "// indirect", hence dependency-type all.
+  - package-ecosystem: "gomod"
+    directory: "/tools/nfpm"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Asia/Dhaka"
+    target-branch: "dev"
+    open-pull-requests-limit: 2
+    labels:
+      - "dependencies"
+    allow:
+      - dependency-name: "github.com/goreleaser/nfpm/v2"
+        dependency-type: "all"
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

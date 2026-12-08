@@ -17,11 +17,9 @@
 # The two builds' packages conflict (they install the same file); switching
 # replaces one with the other, like the macOS packages.
 #
-# nfpm is pure Go, so this runs on any host with Go. Pinned; bump by hand
-# (Dependabot can't see it).
+# nfpm is pure Go, so this runs on any host with Go. Its version is pinned
+# in tools/nfpm/go.mod, where Dependabot updates it.
 set -euo pipefail
-
-NFPM="github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0"
 
 if [[ $# -ne 2 ]]; then
     echo "usage: $0 <tag> <dir>" >&2
@@ -38,8 +36,8 @@ scripts="$root/installer/linux"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-GOBIN="$work/bin" go install "$NFPM"
 nfpm="$work/bin/nfpm"
+CGO_ENABLED=0 go -C "$root/tools/nfpm" build -o "$nfpm" github.com/goreleaser/nfpm/v2/cmd/nfpm
 
 for flavor in full readonly; do
     if [[ "$flavor" == full ]]; then

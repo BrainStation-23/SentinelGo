@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -12,6 +13,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"sentinelgo/internal/emergencylog"
 )
 
 // Duration is a wrapper around time.Duration for JSON marshaling
@@ -150,6 +153,11 @@ type Config struct {
 	// (GetTaskPollingInterval, GetAuditLogsEnabled, Effective, ...), never
 	// directly: it changes at runtime under serverMu.
 	ServerConfig *ServerConfig `json:"server_config,omitempty"`
+
+	// UntrustedMovedTo is where Load moved a config.json someone other
+	// than SYSTEM or an administrator wrote (Windows), so the service can
+	// report it; empty otherwise.
+	UntrustedMovedTo string `json:"-"`
 
 	// tokenMu guards concurrent token writes (SetTokens) and serialises
 	// SaveAtomic. Token refresh runs in its own goroutine while heartbeat,
@@ -305,14 +313,32 @@ func Load(path string) (*Config, error) {
 		cfg.Path = cleanPath
 	}
 
-	if _, err := os.Stat(cfg.Path); err == nil {
-		data, err := os.ReadFile(cfg.Path)
-		if err != nil {
-			return nil, err
-		}
+	data, err := ReadSecretFile(cfg.Path, maxConfigFile)
+	switch {
+	case err == nil:
 		if err := json.Unmarshal(data, cfg); err != nil {
 			return nil, fmt.Errorf("parse config: %w", err)
 		}
+	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, ErrUntrusted):
+		// A config.json a standard user made (before the install, in a
+		// folder they created) could point the agent at their server. It
+		// is moved aside, not deleted, so an administrator can look at it,
+		// and the agent starts unconfigured: the installer's token or code
+		// enrolls it. One the agent can't move stops it instead.
+		moved := cfg.Path + ".untrusted-" + time.Now().UTC().Format("20060102T150405Z")
+		if rerr := os.Rename(cfg.Path, moved); rerr != nil {
+			return nil, fmt.Errorf("refusing %w; moving it aside failed: %v", err, rerr)
+		}
+		// Recorded here, not by the caller: the MSI's enroll step loads
+		// the config before the service does, and its output isn't kept.
+		if ierr := emergencylog.Init(filepath.Dir(cfg.Path)); ierr != nil {
+			log.Printf("warning: %v", ierr)
+		}
+		emergencylog.Record("config", "ignored %v; moved it to %s", err, moved)
+		cfg.UntrustedMovedTo = moved
+	default:
+		return nil, err
 	}
 
 	// Reconcile the reported version with the version actually running. The
@@ -337,6 +363,9 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
+// maxConfigFile caps config.json, which is a few kilobytes.
+const maxConfigFile = 16 << 20
+
 func generateDeviceID() string {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
@@ -346,31 +375,14 @@ func generateDeviceID() string {
 	return hex.EncodeToString(b)
 }
 
-// Save persists the current configuration to disk at the configured path.
-func (c *Config) Save() error {
-	dir := filepath.Dir(c.Path)
-	if err := os.MkdirAll(dir, 0750); err != nil {
-		return err
-	}
-
-	// Validate config before saving
-	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("config validation failed: %w", err)
-	}
-
-	// #nosec G117 - Config includes AccessToken for persistence, saved with secure permissions
-	data, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	// Save with secure permissions (0600 for sensitive config)
-	return os.WriteFile(c.Path, data, 0600)
-}
+// Save persists the current configuration to disk at the configured path,
+// as SaveAtomic does.
+func (c *Config) Save() error { return c.SaveAtomic() }
 
 // SaveAtomic saves config atomically to prevent corruption. It serialises with
-// token writes and uses a unique temp file per call so concurrent saves cannot
-// collide on a fixed ".tmp" path and persist a torn/interleaved config.
+// token writes, and WriteSecretFile uses a new temp file per call, created
+// admin-only, so concurrent saves cannot persist a torn config and no one
+// else can hold the file open while it is written.
 func (c *Config) SaveAtomic() error {
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
@@ -390,50 +402,7 @@ func (c *Config) SaveAtomic() error {
 	if err != nil {
 		return err
 	}
-
-	// Unique temp file in the same directory (so the rename stays on one device).
-	tmp, err := os.CreateTemp(dir, "config-*.tmp")
-	if err != nil {
-		return err
-	}
-	tempPath := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		if removeErr := os.Remove(tempPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			log.Printf("failed to remove temp file %s: %v", tempPath, removeErr)
-		}
-	}
-
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	// Restrict to owner read/write (effective on Unix; Windows ACLs are applied
-	// to the final file via secureConfigFile below).
-	if err := tmp.Chmod(0600); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tempPath)
-		return err
-	}
-
-	// Atomic rename
-	if err := os.Rename(tempPath, c.Path); err != nil {
-		if removeErr := os.Remove(tempPath); removeErr != nil {
-			log.Printf("failed to remove temp file %s: %v", tempPath, removeErr)
-		}
-		return err
-	}
-
-	// Harden on-disk permissions for the secrets file (no-op on Unix where the
-	// 0600 mode already applies; sets an explicit DACL on Windows).
-	if err := secureConfigFile(c.Path); err != nil {
-		log.Printf("warning: failed to secure config file permissions: %v", err)
-	}
-
-	return nil
+	return WriteSecretFile(c.Path, data)
 }
 
 // validateConfig performs comprehensive validation

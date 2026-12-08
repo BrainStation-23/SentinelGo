@@ -168,8 +168,8 @@ func Find(cfg *config.Config) (Source, error) {
 
 // ErrUntrustedFile means enrollment.json is there but someone other than
 // SYSTEM or an administrator could have written it (Windows), so it is
-// ignored: it could name any server.
-var ErrUntrustedFile = errors.New("the token file is ignored")
+// ignored: it could name any server. See config.ReadSecretFile.
+var ErrUntrustedFile = config.ErrUntrusted
 
 // maxTokenFile caps enrollment.json; it is a few hundred bytes.
 const maxTokenFile = 64 << 10
@@ -183,7 +183,7 @@ func tokenFilePath(cfg *config.Config) string {
 }
 
 func readFile(path string) (Source, error) {
-	b, err := readTokenFile(path)
+	b, err := config.ReadSecretFile(path, maxTokenFile)
 	if err != nil {
 		return Source{}, err
 	}
@@ -438,17 +438,11 @@ func writeSource(cfg *config.Config, src Source) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Admin-only from the moment it exists, under a new name: a
+	// "enrollment.json.tmp" a standard user left open before the install
+	// isn't reused (#623 review).
 	path := tokenFilePath(cfg)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return "", err
-	}
-	if err := secureTokenFile(tmp); err != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("securing the token file: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := config.WriteSecretFile(path, b); err != nil {
 		return "", err
 	}
 	return path, nil
