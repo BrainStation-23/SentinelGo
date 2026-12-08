@@ -328,7 +328,7 @@ func UninspectableEvent(version, host, reason string, n uint64, at time.Time) ev
 
 // ScanStatusUninspectable prefixes the reason in an uninspectable upload's
 // scan.status.
-const ScanStatusUninspectable = "uninspectable:"
+const ScanStatusUninspectable = events.ScanStatusUninspectable
 
 // Stop stops the proxy and removes the redirect. The CA stays trusted: Stop
 // is also the agent shutting down, and inspection comes back with it.

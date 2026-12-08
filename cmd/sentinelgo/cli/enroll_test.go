@@ -236,3 +236,34 @@ func TestRunEnroll_CodeRefusals(t *testing.T) {
 		t.Errorf("configured agent: exit %d %q", code, out.String())
 	}
 }
+
+// A config.json that can't be read doesn't fail an installer's code: an
+// upgrade must not roll back over a code it wouldn't use (#623 review).
+// An admin's token still fails, as before.
+func TestRunEnroll_InstallerCodeWithUnreadableConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pkg := filepath.Join(dir, "SentinelGo-console.example.com_code-1.pkg")
+	if err := os.WriteFile(pkg, []byte("xar!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"-from-installer", pkg, "-config", cfgPath},
+		{"-code", "https://console.example.com#code-1", "-config", cfgPath},
+	} {
+		var out, errOut bytes.Buffer
+		if code := RunEnroll(args, nil, &out, &errOut); code != 0 || !strings.Contains(out.String(), "can't be read") {
+			t.Errorf("%v: exit %d, %q %q", args[0], code, out.String(), errOut.String())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, enrollment.FileName)); err == nil {
+		t.Error("a token file was written")
+	}
+	var out, errOut bytes.Buffer
+	if code := RunEnroll([]string{"-token", "t", "-console", "https://console.example.com", "-config", cfgPath}, nil, &out, &errOut); code != 1 {
+		t.Errorf("an admin's token with an unreadable config: exit %d, want 1", code)
+	}
+}

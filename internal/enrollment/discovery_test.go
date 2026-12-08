@@ -208,3 +208,20 @@ func TestEnroll_ConsoleUnreachable(t *testing.T) {
 		t.Errorf("Enroll = %v, want a retryable error", err)
 	}
 }
+
+// The default port is dropped: the broker attests the origin without it
+// (#623 review). Another port is kept.
+func TestNormalizeConsoleURL_DefaultPort(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://console.example.com:443/":     "https://console.example.com",
+		"https://console.example.com:443/t/":   "https://console.example.com/t",
+		"https://console.example.com:8443":     "https://console.example.com:8443",
+		"https://[2001:db8::1]:443/":           "https://[2001:db8::1]",
+		"https://console.example.com/tenants/": "https://console.example.com/tenants",
+	} {
+		got, err := normalizeConsoleURL(in)
+		if err != nil || got != want {
+			t.Errorf("normalizeConsoleURL(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}

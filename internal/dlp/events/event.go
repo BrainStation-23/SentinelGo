@@ -122,6 +122,16 @@ type Process struct {
 }
 
 // Scan describes how the verdict was reached.
+// ScanStatusUninspectable prefixes the reason in scan.status of an upload
+// the upload proxy couldn't inspect (#527): it says nothing about a file,
+// so file tallies leave it out.
+const ScanStatusUninspectable = "uninspectable:"
+
+// Uninspectable reports whether ev is an uninspectable upload's event.
+func (ev Event) Uninspectable() bool {
+	return ev.Scan != nil && strings.HasPrefix(ev.Scan.Status, ScanStatusUninspectable)
+}
+
 type Scan struct {
 	Status        string `json:"status"`         // scanned, truncated, unscannable:<reason>, timeout
 	VerdictSource string `json:"verdict_source"` // scan, cache, correlation

@@ -64,6 +64,23 @@ func TestTally_CountsPerChannelAndPassesOn(t *testing.T) {
 	}
 }
 
+// An upload the proxy couldn't inspect is passed on but not counted as a
+// monitored upload (#623 review).
+func TestTally_SkipsUninspectableUploads(t *testing.T) {
+	next := &tallyNext{}
+	tl := NewTally(next, time.Now())
+	tl.Emit(events.Event{Channel: policy.ChannelFileUpload, Action: events.ActionMonitored, RepeatCount: 4,
+		Scan: &events.Scan{Status: events.ScanStatusUninspectable + "pinned"}})
+	tl.Emit(events.Event{Channel: policy.ChannelFileUpload, Action: events.ActionMonitored,
+		Scan: &events.Scan{Status: "scanned"}})
+	if len(next.got) != 2 {
+		t.Fatalf("passed on %d events, want 2", len(next.got))
+	}
+	if up := tl.Summary().Channels[policy.ChannelFileUpload]; up.Events != 1 || up.Actions[events.ActionMonitored] != 1 {
+		t.Errorf("upload tally %+v, want only the scanned upload", up)
+	}
+}
+
 func TestTally_SummaryIsACopy(t *testing.T) {
 	tl := NewTally(nil, time.Now())
 	tl.Emit(events.Event{Channel: policy.ChannelFileRemovable, Action: events.ActionMonitored})

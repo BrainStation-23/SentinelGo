@@ -24,6 +24,7 @@ package scanworker
 // process: it never opens a path.
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -488,14 +489,31 @@ func closeHandles(hs ...windows.Handle) {
 // sendScan duplicates f into the worker as a read-only handle and sends the
 // request naming it. The worker closes it after the scan; if it dies first,
 // the handle goes with its process.
+// The process handle is used under proc.mu: a kill running at the same time
+// (Stop, say) may close it, and the value may then name another process
+// that the file would be handed to.
 func (w *worker) sendScan(m message, f *os.File) error {
-	var dup windows.Handle
-	if err := windows.DuplicateHandle(windows.CurrentProcess(), windows.Handle(f.Fd()), w.proc.process, &dup,
-		fileGenericRead, false, 0); err != nil {
-		return fmt.Errorf("hand the file to the scan worker: %w", err)
+	dup, err := w.dupIntoWorker(f)
+	if err != nil {
+		return err
 	}
 	m.Handle = uint64(dup)
 	return w.c.writeMsg(m, -1)
+}
+
+// dupIntoWorker duplicates f into the worker process, read-only.
+func (w *worker) dupIntoWorker(f *os.File) (windows.Handle, error) {
+	w.proc.mu.Lock()
+	defer w.proc.mu.Unlock()
+	if w.proc.closed {
+		return 0, errors.New("hand the file to the scan worker: the worker has stopped")
+	}
+	var dup windows.Handle
+	if err := windows.DuplicateHandle(windows.CurrentProcess(), windows.Handle(f.Fd()), w.proc.process, &dup,
+		fileGenericRead, false, 0); err != nil {
+		return 0, fmt.Errorf("hand the file to the scan worker: %w", err)
+	}
+	return dup, nil
 }
 
 // kill ends the worker and closes its handles. It is safe to call more

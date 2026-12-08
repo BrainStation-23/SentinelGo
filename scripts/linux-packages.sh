@@ -102,6 +102,9 @@ scripts:
   postinstall: $scripts/postinstall.sh
   preremove: $scripts/preremove.sh
   postremove: $scripts/postremove.sh
+rpm:
+  scripts:
+    posttrans: $scripts/posttrans.sh
 EOF
         for packager in deb rpm; do
             out="$dir/$name-linux-$arch.$packager"

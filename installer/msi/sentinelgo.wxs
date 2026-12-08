@@ -273,9 +273,9 @@
       </Dialog>
       <InstallUISequence>
         <Show Dialog="EnrollCodeDlg" Before="ProgressDlg"
-              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT CONFIG_EXISTS AND NOT (OriginalDatabase &gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;)" />
+              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT CONFIG_EXISTS AND NOT (OriginalDatabase ~&gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;)" />
         <Show Dialog="ConsoleDownloadDlg" Before="ProgressDlg"
-              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT CONFIG_EXISTS AND OriginalDatabase &gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;" />
+              Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT CONFIG_EXISTS AND OriginalDatabase ~&gt;&lt; &quot;\SentinelGo-&quot; AND OriginalDatabase &gt;&lt; &quot;_&quot;" />
       </InstallUISequence>
     </UI>
     <UIRef Id="WixUI_Common" />

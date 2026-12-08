@@ -73,12 +73,18 @@ func TestFromInstaller_SignatureTag(t *testing.T) {
 	}
 }
 
-// The tag wins over the file name; a bad tag is an error, not a fallback.
+// The tag wins over a file name naming the same console; a bad tag is an
+// error, not a fallback, and so is a tag naming another console than the
+// file name, which is what the MSI's dialog shows (#623 review).
 func TestFromInstaller_TagPrecedenceAndRefusals(t *testing.T) {
 	dir := t.TempDir()
-	path := taggedMSI(t, dir, "SentinelGo-name.example.com_namecode.msi", `{"v":1,"console":"https://tag.example.com","code":"tagcode"}`)
+	path := taggedMSI(t, dir, "SentinelGo-Console.example.com_namecode.msi", `{"v":1,"console":"https://console.example.com:8443/t","code":"tagcode"}`)
 	if src, err := FromInstaller(path); err != nil || src.Via != ViaTag || src.Token != "tagcode" {
-		t.Errorf("tag and name: %+v %v", src, err)
+		t.Errorf("tag and name, same console: %+v %v", src, err)
+	}
+	path = taggedMSI(t, dir, "sentinelgo-name.example.com_namecode.msi", `{"v":1,"console":"https://tag.example.com","code":"tagcode"}`)
+	if src, err := FromInstaller(path); err == nil {
+		t.Errorf("tag and name, different consoles: accepted %+v", src)
 	}
 	for name, tag := range map[string]string{
 		"http console":  `{"v":1,"console":"http://console.example.com","code":"c"}`,

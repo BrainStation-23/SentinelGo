@@ -1,0 +1,6 @@
+- Switching between the full and read-only `.rpm` packages (`dnf swap`, `rpm -U`) no longer leaves the device without the agent's service (#623)
+- An MSI upgrade or a macOS pkg no longer fails when the existing `config.json` can't be read: the installer's enrollment code is skipped, as it is for a configured agent (#623)
+- A console address with the default port (`https://console:443`) now passes broker attestation (#623)
+- `apt purge` also removes `/etc/sentinelgo` and its enrollment token file (#623)
+- DLP: uploads the proxy couldn't inspect are no longer counted as monitored uploads in the file channels' summary (#623)
+- The consent prompt shows "Requested: <time>" with its space again (#623)
