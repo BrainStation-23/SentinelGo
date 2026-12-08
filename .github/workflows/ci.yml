@@ -673,15 +673,16 @@ jobs:
           grep -q '"enrollment_token":"ci-script-token"' <<<"$plain"
           grep -q '"enrolled_via":"properties"' <<<"$plain"
 
-          # A reinstall with a config.json, over the state the agent has:
-          # root's and mode 0600. The agent can't become healthy here (no
-          # real console), so it keeps the import instead of deleting it.
+          # A reinstall with a config.json: installed root-only (mode
+          # 0600) for the agent to import. The agent can't enroll here (no
+          # real console), so it has no agent.state yet and keeps the import
+          # instead of deleting it; the saved token stays for its retries.
           printf '%s' '{"heartbeat_interval":"7m0s"}' > config.json
           sudo bash ./install.sh install
           systemctl is-active sentinelgo
           cfg=/opt/sentinelgo/.sentinelgo/config.json
           [[ "$(sudo stat -c '%U %a' "$cfg")" == "root 600" ]] || { sudo stat -c '%U %a' "$cfg"; echo "config.json isn't root-only"; exit 1; }
-          sudo test -s /opt/sentinelgo/.sentinelgo/agent.state
+          sudo test -s "$tok" || { echo "the reinstall lost the saved token"; exit 1; }
           echo y | sudo bash ./install.sh uninstall
           if systemctl cat sentinelgo >/dev/null 2>&1; then echo "the unit is still there"; exit 1; fi
 
