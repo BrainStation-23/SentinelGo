@@ -581,8 +581,15 @@ jobs:
           # document) instead of exiting.
           tok=/opt/sentinelgo/.sentinelgo/enrollment.json
           [[ "$(sudo stat -c %a "$tok")" == 600 ]]
-          sudo grep -q '"console_url":"https://console.example.com"' "$tok"
-          sudo grep -q '"enrolled_via":"properties"' "$tok"
+          # Sealed with systemd-creds (#636): the header is "SGSEAL\0",
+          # the format version (1) and the backend (2 = systemd-creds), and
+          # nothing of it is readable as is.
+          [[ "$(sudo head -c 9 "$tok" | od -An -tx1 | tr -d ' \n')" == 53475345414c000102 ]] ||
+            { echo "enrollment.json is not sealed with systemd-creds"; sudo head -c 9 "$tok" | od -An -c; exit 1; }
+          if sudo grep -q 'console.example.com' "$tok"; then echo "enrollment.json holds plain text"; exit 1; fi
+          plain="$(sudo tail -c +10 "$tok" | sudo systemd-creds decrypt --name=sentinelgo - -)"
+          grep -q '"console_url":"https://console.example.com"' <<<"$plain"
+          grep -q '"enrolled_via":"properties"' <<<"$plain"
           sleep 5
           systemctl is-active sentinelgo
           # A reinstall (an upgrade) restarts it.
