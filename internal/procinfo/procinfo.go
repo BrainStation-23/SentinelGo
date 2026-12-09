@@ -66,10 +66,13 @@ func InstallPaths() []string {
 		if pf == "" {
 			pf = `C:\Program Files`
 		}
-		return []string{
-			filepath.Join(pf, "SentinelGo", "sentinelgo.exe"), // MSI, install.bat since #636
-			`C:\SentinelGo\sentinelgo.exe`,                    // install.bat before #636
-		}
+		// Not C:\SentinelGo\sentinelgo.exe, where install.bat put the agent
+		// before #636: nothing keeps that folder admin-only any more (a fresh
+		// install never creates it and the migration removes it), so any user
+		// can plant a binary there, and -status would run it elevated. An old
+		// agent still running from there is found as this binary when it is
+		// the one run, and moves to Program Files when it's reinstalled.
+		return []string{filepath.Join(pf, "SentinelGo", "sentinelgo.exe")} // MSI, install.bat
 	case "linux", "darwin":
 		return []string{"/opt/sentinelgo/sentinelgo"}
 	default:
