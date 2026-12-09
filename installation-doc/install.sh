@@ -567,6 +567,7 @@ update_service() {
     sleep 3
 
     setup_directories
+    enroll_from_file
 
     case "$os" in
         ubuntu|centos|fedora|linux)
@@ -799,7 +800,11 @@ enroll_from_file() {
     print_status "Saving the enrollment token from $file..."
     if "$INSTALL_DIR/$BINARY_NAME" enroll -from-file "$file" -config "$CONFIG_DIR/config.json"; then
         rm -f "$file"
-        print_success "Enrollment token saved; $file was deleted"
+        print_success "Enrollment token handled (see above); $file was deleted"
+    elif [[ -f "$CONFIG_DIR/agent.state" ]]; then
+        # An enrolled agent keeps working without it: don't leave it
+        # stopped over a bad file.
+        print_warning "The enrollment token in $file could not be saved (see above); the agent keeps its current enrollment"
     else
         print_error "The enrollment token in $file could not be saved (see above); fix the file and run the install again"
         exit 1

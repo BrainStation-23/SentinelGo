@@ -189,8 +189,18 @@ jobs:
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
+      # tools/nfpm is its own module, which ./... doesn't reach; its
+      # exception in .trivyignore.yaml rests on this finding nothing.
+      - name: Run govulncheck on tools/nfpm
+        working-directory: tools/nfpm
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 github.com/goreleaser/nfpm/v2/cmd/nfpm
+
       - name: Run Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Path-scoped exceptions: one in tools/nfpm doesn't hide the same
+          # finding anywhere else.
+          TRIVY_IGNOREFILE: .trivyignore.yaml
         with:
           scan-type: fs
           scan-ref: .
@@ -608,6 +618,29 @@ jobs:
             grep -qx "Build flavor: $f" <<<"$ver" || { echo "$ver"; echo "not the $f build"; exit 1; }
             systemctl is-active sentinelgo
           done
+
+      # With uninstall protection on, removing the package needs the
+      # device's token, as the MSI does (#623 review): without it the
+      # package and the running agent stay.
+      - name: Removal honours uninstall protection
+        run: |
+          set -euo pipefail
+          state=/opt/sentinelgo/.sentinelgo/uninstall_protection.json
+          salt=00112233445566778899aabbccddeeff
+          hash="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(bytes.fromhex(sys.argv[1]) + b"ABCDE12345").hexdigest())' "$salt")"
+          printf '{"enabled":true,"version":1,"salt":"%s","token_hash":"%s"}\n' "$salt" "$hash" |
+            sudo install -m 600 /dev/stdin "$state"
+          if sudo apt-get remove -y sentinelgo; then echo "removed without the uninstall token"; exit 1; fi
+          test -x /opt/sentinelgo/sentinelgo
+          systemctl is-active sentinelgo
+          if sudo SENTINELGO_UNINSTALL_TOKEN=wrong-token apt-get remove -y sentinelgo; then echo "removed with a wrong token"; exit 1; fi
+          test -x /opt/sentinelgo/sentinelgo
+          sudo SENTINELGO_UNINSTALL_TOKEN=abcde-12345 apt-get remove -y sentinelgo
+          test ! -e /opt/sentinelgo/sentinelgo
+          if systemctl cat sentinelgo >/dev/null 2>&1; then echo "the unit is still there"; exit 1; fi
+          sudo rm -f "$state"
+          sudo apt-get install -y ./dist/sentinelgo-linux-amd64.deb
+          systemctl is-active sentinelgo
 
       - name: Remove and purge it
         run: |

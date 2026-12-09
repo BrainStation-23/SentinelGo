@@ -16,7 +16,7 @@ const syncInventoryTimeout = 90 * time.Second
 
 // collectSysInfoFn and updateAgentInfoFn are the real production implementations;
 // replaced in tests to avoid network calls and OS-level collection.
-var collectSysInfoFn = func() *shared.SystemInfo { return osinfo.Collect() }
+var collectSysInfoFn = func(cfg *config.Config) *shared.SystemInfo { return osinfo.CollectFor(cfg) }
 var updateAgentInfoFn = func(ctx context.Context, cfg *config.Config, info *shared.SystemInfo) error {
 	return agentsvc.NewAgentService().UpdateAgentInfo(ctx, cfg, info)
 }
@@ -38,7 +38,7 @@ func (h *syncInventoryHandler) Run(ctx context.Context, cfg *config.Config, _ ta
 	// Read the hook before starting the goroutine: on timeout the goroutine
 	// outlives Run, and must not pick up a hook swapped in afterwards.
 	collect := collectSysInfoFn
-	go func() { ch <- collectResult{collect()} }()
+	go func() { ch <- collectResult{collect(cfg)} }()
 
 	var sysInfo *shared.SystemInfo
 	select {

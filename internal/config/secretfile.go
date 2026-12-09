@@ -57,6 +57,9 @@ func WriteSecretFile(path string, data []byte) error {
 		_ = os.Remove(tmp)
 		return err
 	}
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("saving %s: %w", path, err)
+	}
 	return nil
 }
 

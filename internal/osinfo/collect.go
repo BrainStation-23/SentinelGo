@@ -27,10 +27,23 @@ import (
 	userspkg "sentinelgo/internal/osinfo/users"
 )
 
-// Collect gathers comprehensive system information including OS, CPU, memory, disk, and network details.
+// Collect gathers comprehensive system information including OS, CPU,
+// memory, disk, and network details, for a CLI command: it loads the
+// system-wide config. The service uses CollectFor with its own.
 func Collect() *shared.SystemInfo {
 	cfg, err := config.Load("")
 	if err != nil {
+		cfg = &config.Config{}
+	}
+	return CollectFor(cfg)
+}
+
+// CollectFor is Collect with the config the agent already has. Loading it
+// again on every inventory run repeated the load's side effects: the
+// migration and owner checks, a systemd-creds decrypt, its log lines (#623
+// review).
+func CollectFor(cfg *config.Config) *shared.SystemInfo {
+	if cfg == nil {
 		cfg = &config.Config{}
 	}
 

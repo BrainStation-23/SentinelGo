@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -132,5 +133,19 @@ func TestLengthAsn1(t *testing.T) {
 func TestReadTag_Recovers(t *testing.T) {
 	if _, err := ReadTag([]byte("MZ not really a PE file")); err == nil {
 		t.Error("garbage accepted")
+	}
+}
+
+// DIFAT entries that all name the same sector can't make the FAT list
+// longer than the file has sectors (#623 review: 1 MiB allocated ~5 GB).
+func TestNewMSIBinary_RepeatedFatSector(t *testing.T) {
+	c := append([]byte(nil), signedMSI(t)[:5*4096]...) // the header sector and four more (4 KiB sectors)
+	binary.LittleEndian.PutUint32(c[0x48:], 0)         // no DIFAT sectors beyond the header
+	for i := 0; i < numDifatHeaderEntries; i++ {
+		binary.LittleEndian.PutUint32(c[numHeaderContentBytes+i*4:], 0)
+	}
+	err := parse(t, "repeated FAT sector", c)
+	if err == nil || !strings.Contains(err.Error(), "more FAT sectors than the file holds") {
+		t.Errorf("a DIFAT naming the same FAT sector 109 times: %v", err)
 	}
 }

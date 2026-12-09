@@ -124,3 +124,24 @@ func TestRunEnroll_FromFileConfigured(t *testing.T) {
 		t.Error("a token file was written")
 	}
 }
+
+// On a configured agent a stale or malformed token file doesn't fail the
+// install (#623 review): the scripts run this after stopping the service.
+func TestRunEnroll_FromFileConfiguredIgnoresABadFile(t *testing.T) {
+	dir := t.TempDir()
+	enrollConfig(t, &config.Config{Path: filepath.Join(dir, "config.json"), SupabaseURL: "https://api.example.com"})
+	for name, body := range map[string]string{
+		"unknown field": `{"enrollment_token":"t","console_url":"https://console.example.com","extra":1}`,
+		"BOM":           string([]byte{0xEF, 0xBB, 0xBF}) + `{"enrollment_token":"t","console_url":"https://console.example.com"}`,
+		"no token":      `{"console_url":"https://console.example.com"}`,
+	} {
+		src := filepath.Join(t.TempDir(), "enrollment.json")
+		if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		if code := RunEnroll([]string{"-from-file", src}, nil, &out, &errOut); code != 0 || !strings.Contains(out.String(), "already configured") {
+			t.Errorf("%s: exit %d, %q %q", name, code, out.String(), errOut.String())
+		}
+	}
+}

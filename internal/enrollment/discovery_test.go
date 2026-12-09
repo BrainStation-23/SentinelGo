@@ -225,3 +225,37 @@ func TestNormalizeConsoleURL_DefaultPort(t *testing.T) {
 		}
 	}
 }
+
+// A token file that can't be decrypted or parsed (the OS's key was reset,
+// say) doesn't block the platform's managed settings (#623 review); with
+// none, its error is what Find reports.
+func TestFind_UnreadableTokenFileDoesNotBlockPlatform(t *testing.T) {
+	prefs := Source{Token: "prefs", ServerURL: "https://api.example.com", AnonKey: "k", Via: ViaManagedPrefs}
+	cfg := tempConfig(t)
+	if err := config.WriteSecretFile(tokenFilePath(cfg), []byte("not json and not sealed")); err != nil {
+		t.Fatal(err)
+	}
+	stubPlatform(t, prefs, nil)
+	if got, err := Find(cfg); err != nil || got.Token != "prefs" {
+		t.Fatalf("Find = %+v, %v; want the managed settings", got, err)
+	}
+	stubPlatform(t, Source{}, ErrNoToken)
+	if _, err := Find(cfg); err == nil || errors.Is(err, ErrNoToken) {
+		t.Fatalf("Find = %v; want the token file's error", err)
+	}
+}
+
+// A self-service source that names an API address is refused before any
+// request: it may reach an API only through an attested console.
+func TestResolve_RefusesInstallerSourceWithServerURL(t *testing.T) {
+	for _, via := range []string{ViaTag, ViaFileName, ViaCodeEntry} {
+		src := Source{Token: "t", ServerURL: "https://attacker.example", AnonKey: "k", ConsoleURL: "https://console.example.com", Via: via, Origin: "test"}
+		if _, err := Resolve(context.Background(), src); !errors.Is(err, ErrNotAttested) {
+			t.Errorf("%s: Resolve = %v, want ErrNotAttested", via, err)
+		}
+	}
+	admin := Source{Token: "t", ServerURL: "https://api.example.com", AnonKey: "k", Via: ViaProperties}
+	if got, err := Resolve(context.Background(), admin); err != nil || got.ServerURL != admin.ServerURL {
+		t.Errorf("an admin's source: %+v %v", got, err)
+	}
+}

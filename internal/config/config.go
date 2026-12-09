@@ -166,17 +166,31 @@ type Config struct {
 	// the state holds it (RetireImports).
 	ImportHash string `json:"import_hash,omitempty"`
 
+	// LegacyRetired records that the old Windows data folder
+	// (C:\SentinelGo\.sentinelgo) has been migrated and removed, or that
+	// there was none: from then on the agent never reads that folder, so
+	// one a standard user creates later isn't taken for its own (#623
+	// review). Unused on Linux and macOS.
+	LegacyRetired bool `json:"legacy_retired,omitempty"`
+
 	// legacyDir is the old Windows data folder until it is retired
 	// (LegacyDir); legacyMu guards it.
 	legacyMu  sync.Mutex
 	legacyDir string
 
-	// tokenMu guards concurrent token writes (SetTokens) and serialises
-	// SaveAtomic. Token refresh runs in its own goroutine while heartbeat,
-	// software-sync, and upload tasks read the tokens; without this they race,
-	// and two concurrent SaveAtomic calls could collide on the temp file and
-	// persist a torn config. Unexported, so it is ignored by JSON (un)marshal.
+	// tokenMu guards concurrent token writes (SetTokens) and the snapshot
+	// SaveAtomic takes. Token refresh runs in its own goroutine while
+	// heartbeat, software-sync, and upload tasks read the tokens; without
+	// this they race. Unexported, so it is ignored by JSON (un)marshal.
 	tokenMu sync.Mutex
+	// saveSeq numbers SaveAtomic's snapshots (under tokenMu). saveMu
+	// serialises sealing and writing them, outside tokenMu: sealing can
+	// start systemd-creds or security, which may take seconds, and every
+	// RPC reads the tokens (#623 review). savedSeq is the snapshot on disk
+	// (under saveMu), so an older one never replaces a newer one.
+	saveSeq  uint64
+	saveMu   sync.Mutex
+	savedSeq uint64
 	// serverMu guards ServerConfig. Writers hold tokenMu first (SaveAtomic
 	// marshals ServerConfig under tokenMu), then serverMu.
 	serverMu sync.RWMutex
@@ -373,37 +387,56 @@ func generateDeviceID() string {
 // as SaveAtomic does.
 func (c *Config) Save() error { return c.SaveAtomic() }
 
-// SaveAtomic saves the state, sealed (StatePath), atomically to prevent corruption. It serialises with
-// token writes, and WriteSecretFile uses a new temp file per call, created
-// admin-only, so concurrent saves cannot persist a torn config and no one
-// else can hold the file open while it is written.
+// SaveAtomic saves the state, sealed (StatePath), atomically to prevent
+// corruption. The snapshot is taken under tokenMu, and sealed and written
+// outside it, one save at a time, never replacing a newer snapshot; and
+// WriteSecretFile uses a new temp file per call, created admin-only, so
+// concurrent saves cannot persist a torn config and no one else can hold
+// the file open while it is written.
 func (c *Config) SaveAtomic() error {
 	if c.Path == "" {
 		return fmt.Errorf("no config path")
 	}
-	c.tokenMu.Lock()
-	defer c.tokenMu.Unlock()
-
-	dir := filepath.Dir(c.Path)
-	if err := os.MkdirAll(dir, 0750); err != nil {
+	data, seq, err := c.snapshot()
+	if err != nil {
 		return err
 	}
 
-	// Validate config before saving
-	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("config validation failed: %w", err)
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	if seq < c.savedSeq {
+		return nil // a newer snapshot is already saved
 	}
-
-	// #nosec G117 - Config includes AccessToken for persistence, sealed and admin-only
-	data, err := json.Marshal(c)
-	if err != nil {
+	dir := filepath.Dir(c.Path)
+	if err := os.MkdirAll(dir, 0750); err != nil {
 		return err
 	}
 	sealed, err := seal.Seal(data)
 	if err != nil {
 		return err
 	}
-	return WriteSecretFile(StatePath(c.Path), sealed)
+	if err := WriteSecretFile(StatePath(c.Path), sealed); err != nil {
+		return err
+	}
+	c.savedSeq = seq
+	return nil
+}
+
+// snapshot validates and marshals the config under tokenMu, and numbers
+// the result.
+func (c *Config) snapshot() ([]byte, uint64, error) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	if err := c.validateConfig(); err != nil {
+		return nil, 0, fmt.Errorf("config validation failed: %w", err)
+	}
+	// #nosec G117 - Config includes AccessToken for persistence, sealed and admin-only
+	data, err := json.Marshal(c)
+	if err != nil {
+		return nil, 0, err
+	}
+	c.saveSeq++
+	return data, c.saveSeq, nil
 }
 
 // validateConfig performs comprehensive validation

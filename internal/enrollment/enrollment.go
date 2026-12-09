@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -141,9 +142,10 @@ func Needed(cfg *config.Config) bool {
 // an admin, win over it.
 func Find(cfg *config.Config) (Source, error) {
 	var fromFile *Source
-	var untrusted error
+	var ignored error
 	if cfg.Path != "" {
-		src, err := readFile(tokenFilePath(cfg))
+		path := tokenFilePath(cfg)
+		src, err := readFile(path)
 		switch {
 		case err == nil && !src.fromInstaller():
 			return src, nil
@@ -151,9 +153,15 @@ func Find(cfg *config.Config) (Source, error) {
 			fromFile = &src
 		case errors.Is(err, ErrUntrustedFile):
 			// Not the admin's: it mustn't block the platform's source.
-			untrusted = err
+			ignored = err
 		case !errors.Is(err, os.ErrNotExist):
-			return Source{}, err
+			// One that can't be decrypted (the OS's key was lost or
+			// reset: a re-image, a cloned image) or parsed mustn't
+			// block it either, or the device could never enroll from
+			// the policy key, managed preferences or the admin file
+			// (#623 review).
+			log.Printf("enrollment: ignoring %s: %v", path, err)
+			ignored = err
 		}
 	}
 	src, err := findPlatformSource()
@@ -161,8 +169,8 @@ func Find(cfg *config.Config) (Source, error) {
 		if fromFile != nil {
 			return *fromFile, nil
 		}
-		if untrusted != nil {
-			return Source{}, untrusted
+		if ignored != nil {
+			return Source{}, ignored
 		}
 	}
 	return src, err

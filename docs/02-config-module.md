@@ -31,15 +31,26 @@ the data folder; the agent itself reads and writes `agent.state` next to it.
   kept in the System keychain on macOS. Where no backend is available the
   blob is stored with the `Plain` marker, logged once. The file is created
   admin-only (`WriteSecretFile`: a fresh temporary file with the ACL set at
-  creation, then a rename) and read only when SYSTEM, root or an
-  administrator owns it and no one else can write it.
-- **`config.json`** is an import. When one exists at the config path (or
-  in the pre-#636 Windows folder) and its SHA-256 differs from the
+  creation, then a rename, and on Linux and macOS a sync of the folder).
+  On Windows it is read only when SYSTEM or an administrator owns it and
+  no one else can write it; on Linux and macOS the data folder is root's,
+  under `/opt/sentinelgo`, and the file isn't checked.
+- **`config.json`** is an import. When one exists at the config path (or,
+  when there is none, in the pre-#636 Windows folder) and its SHA-256 differs from the
   `import_hash` stored in the state, `Load` merges it over the state. The
   fields it lists win; the rest stay. After the agent has signed in and its
   agent info was accepted, the scheduler calls `RetireImports`, which
-  deletes an import the saved state holds. Until then a rollback to the
-  previous version still finds it.
+  deletes an import the saved state holds, except in a folder where a
+  self-update still waits for its health check. Until then a rollback to
+  the previous version still finds it.
+- **The pre-#636 Windows folder** (`C:\SentinelGo\.sentinelgo`) is used
+  only while the migration is due (`legacy_retired` unset in the state)
+  and only if it and `C:\SentinelGo` are plain folders, not junctions, that
+  SYSTEM or an administrator owns and no one else can write. Any user can
+  create that folder once the agent no longer keeps it, and the updater
+  trusts the marker it finds there. With no old folder, or once
+  `RetireImports` removed it, `legacy_retired` is set and the folder is
+  never read again.
 - **Changing a setting by hand:** write a `config.json` with just that
   field (for example `{"dlp_enabled": false}`) as an administrator or
   root, then restart the service.
