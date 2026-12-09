@@ -38,6 +38,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -245,8 +246,16 @@ func writeJSONAtomic(path string, v any) error {
 	return nil
 }
 
+// maxStateFile caps the updater's JSON files, which are a few hundred
+// bytes.
+const maxStateFile = 1 << 20
+
+// readJSON reads one of the updater's files: the marker, the health state,
+// the rollback records. They decide what runs as SYSTEM or root and what
+// is deleted, so on Windows one that isn't the agent's or an
+// administrator's (config.ReadSecretFile) is refused (#623 review).
 func readJSON(path string, v any) error {
-	b, err := os.ReadFile(path) // #nosec G304 -- fixed names in the agent's config dir
+	b, err := config.ReadSecretFile(path, maxStateFile)
 	if err != nil {
 		return err
 	}
@@ -257,17 +266,22 @@ func readJSON(path string, v any) error {
 }
 
 // ReadMarker reads the marker at path; fs.ErrNotExist means no update is
-// pending.
+// pending. A marker whose paths aren't the ones beginHealthWatch writes
+// (validateAt) is an error: the agent runs its watchdog and deletes its
+// files.
 func ReadMarker(path string) (*Marker, error) {
 	var m Marker
 	if err := readJSON(path, &m); err != nil {
+		return nil, err
+	}
+	if err := m.validateAt(path); err != nil {
 		return nil, err
 	}
 	return &m, nil
 }
 
 // validate rejects a marker that would copy anything but <exe>.backup over
-// the binary.
+// the binary, or run anything but the watchdog copy next to it.
 func (m *Marker) validate() error {
 	switch {
 	case m.ExePath == "" || !filepath.IsAbs(m.ExePath):
@@ -278,8 +292,46 @@ func (m *Marker) validate() error {
 		return fmt.Errorf("update marker: rollback_record_path %q is not absolute", m.RecordPath)
 	case m.HealthPath == "" || !filepath.IsAbs(m.HealthPath):
 		return fmt.Errorf("update marker: health_path %q is not absolute", m.HealthPath)
+	case !samePath(m.WatchdogPath, watchdogPathFor(m.ExePath)):
+		return fmt.Errorf("update marker: watchdog_path %q is not %q", m.WatchdogPath, watchdogPathFor(m.ExePath))
 	}
 	return nil
+}
+
+// validateAt is validate, and the health state and rollback record must be
+// the marker's neighbours, as beginHealthWatch writes them: the agent
+// writes and deletes the one, the watchdog writes the other.
+func (m *Marker) validateAt(markerPath string) error {
+	if err := m.validate(); err != nil {
+		return err
+	}
+	dir := filepath.Dir(markerPath)
+	switch {
+	case !samePath(m.HealthPath, filepath.Join(dir, healthFileName)):
+		return fmt.Errorf("update marker: health_path %q is not in %q", m.HealthPath, dir)
+	case !samePath(m.RecordPath, filepath.Join(dir, rollbackFileName)):
+		return fmt.Errorf("update marker: rollback_record_path %q is not in %q", m.RecordPath, dir)
+	}
+	return nil
+}
+
+// samePath reports whether a and b name the same path, ignoring case on
+// Windows.
+func samePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if aa, err := filepath.Abs(a); err == nil {
+		a = aa
+	}
+	if bb, err := filepath.Abs(b); err == nil {
+		b = bb
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 // beginHealthWatch writes the marker and the watchdog copy for an upgrade
@@ -619,6 +671,9 @@ func logRollback(cfg *config.Config) {
 // ── Watchdog ────────────────────────────────────────────────────────────────
 
 // watchdogDeps are the watchdog's side effects, swapped in tests.
+// writeRecord writes the rollback record; swapped in tests.
+var writeRecord = writeJSONAtomic
+
 type watchdogDeps struct {
 	now       func() time.Time
 	sleep     func(time.Duration)
@@ -826,7 +881,7 @@ func rollBack(markerPath string, m *Marker, reason string, d watchdogDeps, relea
 		return 1
 	}
 	rec := RollbackRecord{BadVersion: m.ToVersion, RestoredVersion: m.FromVersion, Reason: reason, At: d.now().UTC()}
-	if err := writeJSONAtomic(m.RecordPath, rec); err != nil {
+	if err := writeRecord(m.RecordPath, rec); err != nil {
 		// The record is what keeps the update checks from installing the
 		// bad version again. Without it, keep that guard: rename the marker
 		// (no new disk space needed), or keep it in place as a last resort.

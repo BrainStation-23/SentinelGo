@@ -99,7 +99,7 @@ func TestCheckAndApply_SkipsRolledBackVersion(t *testing.T) {
 func TestCheckAndApply_WaitsForPendingUpdate(t *testing.T) {
 	f, cfg := newUpdateFixture(t, "")
 	markerPath := filepath.Join(f.cfgDir, markerFileName)
-	m := Marker{FromVersion: "v0.9.0", ToVersion: "v1.0.0", GiveUpAt: time.Now().Add(time.Hour)}
+	m := withPaths(Marker{FromVersion: "v0.9.0", ToVersion: "v1.0.0", GiveUpAt: time.Now().Add(time.Hour)}, f.cfgDir)
 	if err := writeJSONAtomic(markerPath, m); err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +417,8 @@ func watchdogSetup(t *testing.T, edit func(m *Marker)) (string, *Marker, *fakeWa
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 	m := &Marker{
 		FromVersion: "v1.0.0", ToVersion: "v2.0.0", ExePath: exe, BackupPath: exe + ".backup",
-		HealthPath: filepath.Join(dir, healthFileName), RecordPath: filepath.Join(dir, rollbackFileName),
+		WatchdogPath: watchdogPathFor(exe),
+		HealthPath:   filepath.Join(dir, healthFileName), RecordPath: filepath.Join(dir, rollbackFileName),
 		ProbeURL: "https://example.invalid",
 		Deadline: now.Add(HealthWindow), GiveUpAt: now.Add(maxOfflineWait), MaxAttempts: MaxBootAttempts,
 	}
@@ -612,9 +613,8 @@ func TestWatchdog_WaitsForTransitionLock(t *testing.T) {
 // If the rollback record can't be written, the bad version stays blocked:
 // the marker is renamed rather than deleted.
 func TestWatchdog_RecordWriteFailureKeepsGuard(t *testing.T) {
-	markerPath, m, w := watchdogSetup(t, func(m *Marker) {
-		m.RecordPath = filepath.Join(filepath.Dir(m.ExePath), "missing-dir", rollbackFileName)
-	})
+	failRecordWrite(t)
+	markerPath, m, w := watchdogSetup(t, nil)
 	if code := runWatchdog(markerPath, w.deps()); code != 0 || w.installs != 1 || w.restarts != 1 {
 		t.Fatalf("exit %d, installs %d, restarts %d; want a rollback", code, w.installs, w.restarts)
 	}
@@ -634,9 +634,8 @@ func TestWatchdog_RecordWriteFailureKeepsGuard(t *testing.T) {
 // An older rollback record must not hide a newer failure whose record
 // couldn't be written (the renamed marker): both versions stay blocked.
 func TestWatchdog_RecordWriteFailureWithOlderRecord(t *testing.T) {
-	markerPath, m, w := watchdogSetup(t, func(m *Marker) {
-		m.RecordPath = filepath.Join(filepath.Dir(m.ExePath), "missing-dir", rollbackFileName)
-	})
+	failRecordWrite(t)
+	markerPath, m, w := watchdogSetup(t, nil)
 	dir := filepath.Dir(markerPath)
 	if err := writeJSONAtomic(filepath.Join(dir, rollbackFileName), RollbackRecord{BadVersion: "v1.5.0", RestoredVersion: "v1.0.0"}); err != nil {
 		t.Fatal(err)
@@ -663,7 +662,7 @@ func TestHeldBack_KeptMarkerPastGiveUpStillBlocksBadVersion(t *testing.T) {
 	prev := config.Version
 	config.Version = "v1.0.0" // the restored binary
 	t.Cleanup(func() { config.Version = prev })
-	m := Marker{FromVersion: "v1.0.0", ToVersion: "v2.0.0", GiveUpAt: time.Now().Add(-time.Minute)}
+	m := withPaths(Marker{FromVersion: "v1.0.0", ToVersion: "v2.0.0", GiveUpAt: time.Now().Add(-time.Minute)}, dir)
 	markerPath := filepath.Join(dir, markerFileName)
 	if err := writeJSONAtomic(markerPath, m); err != nil {
 		t.Fatal(err)
@@ -732,4 +731,21 @@ func TestWriteJSONAtomic_NoSharedTempFile(t *testing.T) {
 	if len(entries) != 1 {
 		t.Errorf("files left: %v", entries)
 	}
+}
+
+// withPaths fills in the paths beginHealthWatch writes for a marker in dir,
+// which ReadMarker requires.
+func withPaths(m Marker, dir string) Marker {
+	exe := filepath.Join(dir, "sentinelgo")
+	m.ExePath, m.BackupPath, m.WatchdogPath = exe, exe+".backup", watchdogPathFor(exe)
+	m.HealthPath, m.RecordPath = filepath.Join(dir, healthFileName), filepath.Join(dir, rollbackFileName)
+	return m
+}
+
+// failRecordWrite makes writing the rollback record fail.
+func failRecordWrite(t *testing.T) {
+	t.Helper()
+	prev := writeRecord
+	writeRecord = func(string, any) error { return errors.New("disk full") }
+	t.Cleanup(func() { writeRecord = prev })
 }

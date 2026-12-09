@@ -813,11 +813,19 @@ func (bin *MSIBinary) readStream(name string, start secT, streamSize offT, force
 // populateFatEntries does what it says and should only be called from NewMSIBinary().
 func (bin *MSIBinary) populateFatEntries() error {
 	var fatEntries []secT
+	// SentinelGo: a file has at most one FAT sector per sector it holds.
+	// DIFAT entries can all name the same sector, so without this cap a
+	// small file could make the list arbitrarily long (#623 review).
+	maxFatSectors := offT(len(bin.contents)) / bin.sector.Size
+	var fatSectors offT
 	for i, sector := range bin.difatEntries {
 		// The last entry in a difat sector is a chaining entry.
 		isLastInSector := bin.sector.isLastInSector(i)
 		if sector == fatFreesect || sector == fatEndofchain || isLastInSector {
 			continue
+		}
+		if fatSectors++; fatSectors > maxFatSectors {
+			return errors.New("msi: the DIFAT names more FAT sectors than the file holds")
 		}
 		offset := offT(sector) * bin.sector.Size
 		if offset+bin.sector.Size > offT(len(bin.contents)) { // SentinelGo: bounds

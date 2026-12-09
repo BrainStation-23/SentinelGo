@@ -71,7 +71,7 @@ All installation scripts support automatic configuration handling:
 - **If config.json exists** in the same directory, it is installed to the data folder, readable only by root or administrators. The copy in the current directory is kept.
   - It replaces a `config.json` the agent hasn't imported yet, also on a reinstall. Each console download rotates the agent's secret, so the newest file must win (#639).
   - On Windows, while an older install's `C:\SentinelGo\.sentinelgo\config.json` still exists, the new file goes there, because the agent imports from that folder first.
-- **The agent imports it once.** On its next start it merges `config.json` into its own state file, `agent.state`, which the OS encrypts (DPAPI on Windows, `systemd-creds` on Linux, a key in the System keychain on macOS).
+- **The agent imports it once.** On its next start it merges `config.json` into its own state file, `agent.state`, which the OS encrypts (DPAPI on Windows, `systemd-creds` on Linux, a key in the System keychain on macOS). `systemd-creds` needs systemd 250 or later; on older Linux systems (Ubuntu 22.04, Debian 11, RHEL 8, Amazon Linux 2) `agent.state` is not encrypted, only readable by root.
   - The fields in the file win; the device's identity and its other settings stay.
   - Once the agent has signed in and reported, it deletes the imported `config.json`, so the backend key and credentials don't stay on disk in plain text (#636).
   - Running the same file again changes nothing.
@@ -265,7 +265,7 @@ unset SENTINELGO_ENROLLMENT_TOKEN
   (or `server_url` and `anon_key` instead of `console_url`). The agent waits for the file and enrolls on its next attempt, within about 16 minutes. It ignores a file that anyone but root can read or write. It never changes or deletes the file; remove it once the device has enrolled. A token from the installer's environment wins over the file. Every device that gets the same file uses the same token, so use one the console accepts on that many devices.
 - Each device enrolls with its DMI serial, SMBIOS UUID and an ID derived from `/etc/machine-id`, so that the backend can tell devices apart. The machine ID itself is never sent: the agent sends `systemd-id128 machine-id --app-specific=7839686e92a6406694c7f67423bc2530`. Before cloning a VM image, empty `/etc/machine-id` (`truncate -s0 /etc/machine-id`), so each clone gets its own ID.
 - In a container or chroot without systemd, the package installs only the binary; start the agent later with `sudo /opt/sentinelgo/sentinelgo -install`.
-- Upgrade by installing a newer package; the agent keeps its identity. The agent also updates itself, so `dpkg -V` / `rpm -V` can report the binary as changed. `apt remove` / `dnf remove` removes the service and keeps `/opt/sentinelgo/.sentinelgo` (the agent's identity) for a reinstall; `apt purge` deletes it too, and `/etc/sentinelgo` with its token file. On RPM systems, delete both directories by hand.
+- Upgrade by installing a newer package; the agent keeps its identity. The agent also updates itself, so `dpkg -V` / `rpm -V` can report the binary as changed. `apt remove` / `dnf remove` removes the service and keeps `/opt/sentinelgo/.sentinelgo` (the agent's identity) for a reinstall. With uninstall protection on, the removal needs the device's uninstall token, as the MSI does: `sudo SENTINELGO_UNINSTALL_TOKEN=<token> apt remove sentinelgo` (or `dnf remove`); without it the package stays and the agent keeps running; `apt purge` deletes it too, and `/etc/sentinelgo` with its token file. On RPM systems, delete both directories by hand.
 - Token enrollment of Linux devices needs a backend that accepts them (Compliance-OS#1391). An older backend refuses the token; the agent logs the refusal once and waits. Restart the service once the backend is updated.
 
 ### Option 2: Using Installation Script
@@ -295,12 +295,13 @@ sudo chmod +x /opt/sentinelgo/sentinelgo
 
 #### 3. Create Configuration
 ```bash
-sudo mkdir -p /opt/sentinelgo/.sentinelgo
-# Optional: Copy your custom config.json if you have one
-# sudo cp ./config.json /opt/sentinelgo/.sentinelgo/config.json
+sudo install -d -m 700 /opt/sentinelgo/.sentinelgo
+# Optional: a per-agent config.json, if you have one. The agent imports it
+# once into its encrypted agent.state and then deletes it.
+# sudo install -m 600 ./config.json /opt/sentinelgo/.sentinelgo/config.json
 
-# Or create default config
-echo '{"heartbeat_interval":"5m0s","auto_update":false}' | sudo tee /opt/sentinelgo/.sentinelgo/config.json
+# Without one, enroll with a token from the console (token on stdin):
+# read -rs TOKEN && printf '%s\n' "$TOKEN" | sudo /opt/sentinelgo/sentinelgo enroll -token - -console <console address>
 ```
 
 #### 4. Create systemd Service
@@ -429,8 +430,11 @@ mkdir "C:\Program Files\SentinelGo"
 # 2. Copy binary (choose your architecture)
 copy sentinelgo-windows-amd64.exe "C:\Program Files\SentinelGo\sentinelgo.exe"
 
-# 3. Enroll with a token from the console (creates the data folder and the encrypted agent.state)
-"C:\Program Files\SentinelGo\sentinelgo.exe" enroll -token <token> -console <console address>
+# 3. Enroll with a token from the console: type or paste it on stdin, so it isn't
+#    in the process list or your history. This saves it encrypted (enrollment.json
+#    in the data folder); the service exchanges it for the agent's credentials
+#    and saves those in the encrypted agent.state.
+"C:\Program Files\SentinelGo\sentinelgo.exe" enroll -token - -console <console address>
 
 # 4. Install as service
 sc.exe create sentinelgo binPath= "\"C:\Program Files\SentinelGo\sentinelgo.exe\" -run" start= auto

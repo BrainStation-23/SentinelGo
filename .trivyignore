@@ -1,9 +1,0 @@
-# Trivy exceptions. Each one needs a reason and an expiry date; Trivy reports
-# the finding again after it.
-
-# blakesmith/ar: Reader.Next panics on a negative member size. No fixed
-# version exists. Only tools/nfpm (the build-time packager, never shipped)
-# requires it, and nfpm only writes .deb archives (ar.NewWriter); it never
-# reads one. govulncheck on the nfpm command finds no call to the
-# vulnerable code. Recheck at expiry, or sooner if nfpm changes its ar library.
-GHSA-8r27-mm5g-38ww exp:2027-03-31

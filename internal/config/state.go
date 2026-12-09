@@ -32,12 +32,18 @@ func StatePath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPat
 
 // loadPersisted fills c from the sealed state, then from an import.
 func (c *Config) loadPersisted() error {
-	c.setLegacyDir(resolveLegacy(c))
+	inDefault := mapLegacyPath(c)
 
 	stateHash, err := c.loadState()
 	if err != nil {
 		return err
 	}
+	// After the state: it records whether the old Windows folder is
+	// already migrated, and then it is never read again.
+	if inDefault {
+		c.setLegacyDir(adoptLegacy(c))
+	}
+	retired := c.LegacyRetired
 
 	in := c.importPath()
 	data, err := ReadSecretFile(in, maxConfigFile)
@@ -48,6 +54,7 @@ func (c *Config) loadPersisted() error {
 				return fmt.Errorf("parse config: %w", err)
 			}
 			c.ImportHash = h
+			c.LegacyRetired = c.LegacyRetired || retired // the agent's record, not an import's
 			log.Printf("config: imported %s; it is deleted once the agent is healthy", in)
 		}
 	case errors.Is(err, os.ErrNotExist):
@@ -113,10 +120,14 @@ func storedImportHash(cfgPath string) (string, error) {
 	return s.ImportHash, nil
 }
 
-// importPath is the config.json to import: the old Windows folder's while
-// it exists (it is the newer one until the agent retires it), else the
-// config path.
+// importPath is the config.json to import: the one at the config path,
+// which an installer or administrator put there (install.bat writes only
+// there, #623 review), else the old Windows folder's while the agent
+// still migrates it.
 func (c *Config) importPath() string {
+	if _, err := os.Lstat(c.Path); err == nil {
+		return c.Path
+	}
 	if legacy := c.LegacyDir(); legacy != "" {
 		p := filepath.Join(legacy, filepath.Base(c.Path))
 		if _, err := os.Stat(p); err == nil {
@@ -152,8 +163,10 @@ func (c *Config) setLegacyDir(d string) {
 // content the saved state holds, and the old Windows data folder. Until
 // then a rollback to the previous version still finds them. updatePending
 // reports whether a self-update still waits for its confirmation in a
-// folder, and keeps that folder. Safe to call repeatedly; it does nothing
-// once there is nothing left.
+// folder: the import in that folder and the old Windows folder are kept
+// until it is confirmed, since the watchdog's rollback restores a binary
+// that reads config.json (#623 review). Safe to call repeatedly; it does
+// nothing once there is nothing left.
 func (c *Config) RetireImports(updatePending func(dir string) bool) error {
 	saved, err := storedImportHash(c.Path)
 	if err != nil {
@@ -164,12 +177,22 @@ func (c *Config) RetireImports(updatePending func(dir string) bool) error {
 	}
 	var errs []error
 	legacy := c.LegacyDir()
+	pending := map[string]bool{}
 	for _, in := range importCandidates(c.Path, legacy) {
+		dir := filepath.Dir(in)
+		p, seen := pending[dir]
+		if !seen {
+			p = updatePending(dir)
+			pending[dir] = p
+		}
+		if p {
+			continue
+		}
 		if err := removeImported(in, saved); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if legacy != "" && !updatePending(legacy) {
+	if legacy != "" && !pending[legacy] {
 		if _, err := os.Stat(filepath.Join(legacy, filepath.Base(c.Path))); err == nil {
 			// Not imported yet (it changed since): keep the folder.
 			return errors.Join(errs...)
@@ -180,6 +203,14 @@ func (c *Config) RetireImports(updatePending func(dir string) bool) error {
 			_ = os.Remove(filepath.Dir(legacy)) // C:\SentinelGo, when nothing else is in it
 			c.setLegacyDir("")
 			log.Printf("config: removed the old data folder %s", legacy)
+			// Recorded, so a folder a user makes there later is never
+			// taken for the agent's (adoptLegacy).
+			c.tokenMu.Lock()
+			c.LegacyRetired = true
+			c.tokenMu.Unlock()
+			if err := c.SaveAtomic(); err != nil {
+				errs = append(errs, fmt.Errorf("recording that the old data folder is retired: %w", err))
+			}
 		}
 	}
 	return errors.Join(errs...)

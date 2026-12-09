@@ -36,13 +36,12 @@ func programFiles() string {
 	return `C:\Program Files`
 }
 
-// resolveLegacy maps the old data folder to the new one: a service an
+// mapLegacyPath maps the old data folder to the new one: a service an
 // older MSI or install.bat registered still passes
 // -config C:\SentinelGo\.sentinelgo\config.json, and a self-update doesn't
-// change that. When c uses the default folder and the old one exists, its
-// files are copied across (copyLegacy) and it is returned, so that its
-// config.json is imported and it is retired once the agent is healthy.
-func resolveLegacy(c *Config) string {
+// change that. It reports whether c uses the default folder, the only one
+// adoptLegacy migrates into.
+func mapLegacyPath(c *Config) bool {
 	newDir := filepath.Dir(WindowsConfigPath)
 	dir := filepath.Dir(c.Path)
 	if strings.EqualFold(dir, LegacyWindowsDir) {
@@ -50,16 +49,56 @@ func resolveLegacy(c *Config) string {
 		dir = newDir
 	}
 	if !strings.EqualFold(dir, newDir) {
-		return "" // a test, or a path an administrator chose
+		return false // a test, or a path an administrator chose
 	}
 	if err := os.MkdirAll(newDir, 0o700); err != nil {
 		log.Printf("warning: creating %s: %v", newDir, err)
 	} else if err := secureDir(newDir); err != nil {
 		log.Printf("warning: securing %s: %v", newDir, err)
 	}
-	if info, err := os.Lstat(LegacyWindowsDir); err != nil || !info.IsDir() {
+	return true
+}
+
+// adoptLegacy returns the old data folder while it still holds an older
+// install's data, after copying its files across (copyLegacy), so that its
+// config.json is imported and it is retired once the agent is healthy.
+//
+// Any user can create C:\SentinelGo once the agent no longer keeps it (a
+// fresh install, or after RetireImports removed it), and the updater
+// trusts the files in the folder it returns (#623 review). So the folder
+// is adopted only while the migration is due (c.LegacyRetired unset) and
+// only if C:\SentinelGo and its .sentinelgo are plain folders, not links
+// or junctions, that SYSTEM or an administrator owns and no one else may
+// write: what an older installer made. When there is no old folder the
+// migration is recorded as done, so one made later is never looked at.
+func adoptLegacy(c *Config) string {
+	if c.LegacyRetired {
 		return ""
 	}
+	if _, err := os.Lstat(filepath.Dir(LegacyWindowsDir)); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			c.LegacyRetired = true
+		}
+		return ""
+	}
+	if _, err := os.Lstat(LegacyWindowsDir); errors.Is(err, fs.ErrNotExist) {
+		c.LegacyRetired = true // C:\SentinelGo without the data folder: not the agent's
+		return ""
+	}
+	for _, d := range []string{filepath.Dir(LegacyWindowsDir), LegacyWindowsDir} {
+		if err := winsec.CheckAdminOnlyDir(d); err != nil {
+			// Not an older install's folder, or one a user could have
+			// changed: nothing in it is used. Logged, not marked done,
+			// so an administrator who fixes its owner still gets the
+			// old install's data migrated.
+			log.Printf("config: not migrating %s: %s: %v", LegacyWindowsDir, d, err)
+			if ierr := emergencylog.Init(filepath.Dir(c.Path)); ierr == nil {
+				emergencylog.Record("config", "ignored the old data folder %s: %s: %v", LegacyWindowsDir, d, err)
+			}
+			return ""
+		}
+	}
+	newDir := filepath.Dir(WindowsConfigPath)
 	copyLegacy(LegacyWindowsDir, newDir)
 	return LegacyWindowsDir
 }

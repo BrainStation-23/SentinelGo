@@ -134,7 +134,15 @@ const maxTokenArg = 64 << 10
 // token, like -token: whoever runs the install as an administrator vouches
 // for the file. The file is only read; the script deletes it, and the
 // token is never printed.
+//
+// Whether the agent needs a token is checked first: on a reinstall of a
+// configured agent a stale or hand-edited file is ignored rather than
+// failing the install script after it stopped the service (#623 review).
 func enrollFromFile(path, cfgPath string, stdout, stderr io.Writer) int {
+	cfg, exit, ok := enrollTarget(cfgPath, "This agent is already configured; the token isn't needed and wasn't saved.", stdout, stderr)
+	if !ok {
+		return exit
+	}
 	b, err := readTokenArg(path)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "enroll: %v\n", err)
@@ -148,10 +156,6 @@ func enrollFromFile(path, cfgPath string, stdout, stderr io.Writer) int {
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "enroll: %v\n", err)
 		return 1
-	}
-	cfg, exit, ok := enrollTarget(cfgPath, "This agent is already configured; the token isn't needed and wasn't saved.", stdout, stderr)
-	if !ok {
-		return exit
 	}
 	saved, err := enrollment.WriteToken(cfg, src.Token, src.ServerURL, src.AnonKey, src.ConsoleURL)
 	if err != nil {

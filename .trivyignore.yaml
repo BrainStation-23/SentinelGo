@@ -1,0 +1,15 @@
+# Trivy exceptions (CI sets TRIVY_IGNOREFILE to this file). Each one names
+# the paths it applies to, a reason and an expiry; Trivy reports the finding
+# again elsewhere, and everywhere after the expiry.
+vulnerabilities:
+  # blakesmith/ar: Reader.Next panics on a negative member size. No fixed
+  # version exists. Only tools/nfpm (the build-time packager, never
+  # shipped) requires it, and nfpm only writes .deb archives
+  # (ar.NewWriter); it never reads one. govulncheck on tools/nfpm (CI)
+  # finds no call to the vulnerable code. Recheck at expiry, or sooner if
+  # nfpm changes its ar library.
+  - id: GHSA-8r27-mm5g-38ww
+    paths:
+      - "tools/nfpm/go.mod"
+    expired_at: 2027-03-31
+    statement: "Build-time packager only; nfpm never reads ar archives (govulncheck: not reachable)"

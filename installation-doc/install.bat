@@ -159,15 +159,17 @@ REM other settings stay) and deletes it once it is healthy. A console
 REM download rotates the agent's secret, so the bundled file must win over
 REM what the device has. Re-running the same file changes nothing: the agent
 REM skips an import it has already merged.
-REM While an older install's %LEGACY_DIR%\.sentinelgo\config.json exists,
-REM the agent imports from there first, so the new file goes there;
-REM otherwise the first start would use the old, revoked secret and never
-REM become healthy. The target is deleted first, so the new file is
+REM The file always goes to %CONFIG_DIR%, which this script just made
+REM admin-only, never to %LEGACY_DIR%\.sentinelgo: any user can create that
+REM folder, and a secret copied into it could be read by them (#623
+REM review). The agent imports the new folder's config.json before an old
+REM one; an older install's config.json, with the secret the download
+REM replaced, is deleted. The target is deleted first, so the new file is
 REM created by this administrator and passes the agent's owner check.
 echo [STEP 4] Deploying configuration file...
 if exist "config.json" (
     set "CONFIG_TARGET=%CONFIG_DIR%\config.json"
-    if exist "%LEGACY_DIR%\.sentinelgo\config.json" set "CONFIG_TARGET=%LEGACY_DIR%\.sentinelgo\config.json"
+    if exist "%LEGACY_DIR%\.sentinelgo\config.json" del /F /Q "%LEGACY_DIR%\.sentinelgo\config.json" >nul 2>&1
     del /F /Q "!CONFIG_TARGET!" >nul 2>&1
     copy "config.json" "!CONFIG_TARGET!" /Y >nul 2>&1
     if !errorLevel! equ 0 (
@@ -233,7 +235,9 @@ if exist "enrollment.json" (
     "%INSTALL_DIR%\%BINARY_NAME%" enroll -from-file "%CD%\enrollment.json" -config "%CONFIG_DIR%\config.json"
     if !errorLevel! equ 0 (
         del /F /Q "enrollment.json" >nul 2>&1
-        echo [SUCCESS] Enrollment token saved; enrollment.json next to install.bat was deleted
+        echo [SUCCESS] Enrollment token handled ^(see above^); enrollment.json next to install.bat was deleted
+    ) else if exist "%CONFIG_DIR%\agent.state" (
+        echo [WARNING] The enrollment token in enrollment.json could not be saved ^(see above^); the agent keeps its current enrollment
     ) else (
         echo [ERROR] The enrollment token in enrollment.json could not be saved ^(see above^); fix the file and run install.bat again
         pause
@@ -244,13 +248,13 @@ if exist "enrollment.json" (
 
 REM Step 6: Install New Service with Auto-Start and Recovery
 echo [STEP 6] Installing Windows service with auto-start...
-sc create "%SERVICE_NAME%" binPath= "%INSTALL_DIR%\%BINARY_NAME%" start= auto DisplayName= "SentinelGo Agent" >nul 2>&1
+sc create "%SERVICE_NAME%" binPath= "\"%INSTALL_DIR%\%BINARY_NAME%\"" start= auto DisplayName= "SentinelGo Agent" >nul 2>&1
 if %errorLevel% equ 0 (
     echo [SUCCESS] Service created with auto-start enabled
 ) else (
     echo [ERROR] Failed to create service (error code: %errorLevel%)
     echo [INFO] Continuing with installation - you can create the service manually later
-    echo [INFO] Manual service creation: sc create "%SERVICE_NAME%" binPath= "%INSTALL_DIR%\%BINARY_NAME%" start= auto DisplayName= "SentinelGo Agent"
+    echo [INFO] Manual service creation: sc create "%SERVICE_NAME%" binPath= "\"%INSTALL_DIR%\%BINARY_NAME%\"" start= auto DisplayName= "SentinelGo Agent"
 )
 
 echo [INFO] Configuring service recovery (restart on failure)...

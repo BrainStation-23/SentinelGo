@@ -190,7 +190,7 @@ func TestExcluder(t *testing.T) {
 	win := fakeEnv("windows", nil, map[string]string{"ProgramData": `C:\ProgramData`})
 	x := NewExcluder([]string{`D:\Builds`}, `C:\Program Files\Sentinel`, win)
 	for path, want := range map[string]bool{
-		`C:\sentinelgo\.sentinelgo\config.json`:                 true,
+		`C:\sentinelgo\.sentinelgo\config.json`:                 false, // any user can create it since 636 moved the data (623 review)
 		`c:\programdata\microsoft\windows defender\scans\x.bin`: true,
 		`C:\ProgramData\Other`:                                  false,
 		`D:\builds\out.exe`:                                     true,

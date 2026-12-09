@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net"
 	"os"
@@ -83,15 +84,21 @@ func loadOrCreateCA(dir string, now func() time.Time) (*CA, error) {
 	if ca, err := loadCA(certPath, keyPath, now); err == nil {
 		if now().Add(caRenewAhead).Before(ca.cert.NotAfter) {
 			if ca.keyPlaintext {
-				// An older agent wrote the key in plaintext: seal it.
+				// An older agent wrote the key in plaintext: seal it. A
+				// failure leaves it as it was, which still works; the
+				// next start tries again.
 				if err := writeKey(keyPath, ca.key); err != nil {
-					return nil, fmt.Errorf("upload proxy CA: sealing the key: %w", err)
+					log.Printf("upload proxy CA: sealing the key (kept as it was): %v", err)
 				}
 			}
 			return ca, nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		// A key that can't be opened (the OS's key was lost or reset: a
+		// re-image, a cloned image, a container's /var/lib/systemd) or
+		// a corrupt file would otherwise turn inspection off for good.
+		// A new CA replaces it, as at renewal (#623 review).
+		log.Printf("upload proxy CA: can't use the saved CA, making a new one: %v", err)
 	}
 	ca, err := newCA(now)
 	if err != nil {

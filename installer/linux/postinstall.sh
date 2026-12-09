@@ -15,6 +15,13 @@
 set -e
 BIN=/opt/sentinelgo/sentinelgo
 
+# dpkg runs this with "abort-remove" when preremove refused the removal
+# (uninstall protection, #623 review): nothing was removed and the agent
+# still runs, so there is nothing to do.
+if [ "${1:-}" = "abort-remove" ]; then
+    exit 0
+fi
+
 chown root:root /opt/sentinelgo "$BIN"
 chmod 755 /opt/sentinelgo "$BIN"
 

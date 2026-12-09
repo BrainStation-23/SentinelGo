@@ -528,12 +528,22 @@ func TestCA(t *testing.T) {
 	}
 	ca.now = time.Now
 
-	// A corrupt CA file is an error, not silently replaced.
+	// A CA that can't be used (a corrupt file, or a sealed key the OS can
+	// no longer open) is replaced by a new one, which the service then
+	// trusts as at renewal; it doesn't turn inspection off for good
+	// (#623 review).
 	if err := os.WriteFile(filepath.Join(dir, CACertFile), []byte("junk"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreateCA(dir); err == nil {
-		t.Error("a corrupt CA was accepted")
+	fresh, err := LoadOrCreateCA(dir)
+	if err != nil {
+		t.Fatalf("a corrupt CA wasn't replaced: %v", err)
+	}
+	if fresh.cert.Equal(ca.cert) {
+		t.Error("the corrupt CA's replacement is the old certificate")
+	}
+	if again, err := LoadOrCreateCA(dir); err != nil || !again.cert.Equal(fresh.cert) {
+		t.Errorf("the replacement wasn't saved: %v", err)
 	}
 }
 

@@ -130,6 +130,37 @@ func CheckAdminOnly(f windows.Handle) error {
 	return nil
 }
 
+// CheckAdminOnlyDir returns an error unless path is a plain folder (not a
+// link or junction) that CheckAdminOnly accepts. The folder itself is
+// opened, never what a reparse point there leads to, and checked through
+// that handle. A folder a standard user made, at the root of C: say, is
+// theirs, and so is anything put in it, even by an administrator: they
+// can change its access list or swap its files (#623 review).
+func CheckAdminOnlyDir(path string) error {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return fmt.Errorf("reading its attributes: %w", err)
+	}
+	switch {
+	case info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0:
+		return errors.New("it is a link or junction")
+	case info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0:
+		return errors.New("it isn't a folder")
+	}
+	return CheckAdminOnly(h)
+}
+
 // trustedSIDs returns a test for the accounts that may own or write an
 // admin-only file: SYSTEM, the Administrators group, TrustedInstaller, the
 // running account, and any account in the Administrators group. The last

@@ -121,7 +121,14 @@ var timeNow = time.Now
 // a valid one, ErrNotAttested, and nothing is sent to the console's API.
 // An admin channel that names a console (the policy key, a Linux
 // package's environment) needs none: the device's admin chose it.
+//
+// A self-service source never names the API itself: it reaches one only
+// through an attested console. One that does is refused here, rather than
+// relying on every reader to leave ServerURL empty for it (#623 review).
 func Resolve(ctx context.Context, src Source) (Source, error) {
+	if src.fromInstaller() && src.ServerURL != "" {
+		return Source{}, fmt.Errorf("the code from %s: %w: it names an API address, which only an administrator's token may", src.Origin, ErrNotAttested)
+	}
 	if src.ServerURL != "" || src.ConsoleURL == "" {
 		return src, nil
 	}
