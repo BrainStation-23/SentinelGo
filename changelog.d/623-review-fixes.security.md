@@ -1,2 +1,0 @@
-- Windows: the agent no longer looks for `nvidia-smi` or `shutdown` at Unix paths such as `\usr\bin`, which name folders on the system drive that a standard user can create on Windows Server (#623)
-- The enrollment line in the system log leaves credentials, query and fragment out of the server and console URLs (#623)

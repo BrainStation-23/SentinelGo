@@ -1,4 +1,0 @@
-- An old `config.json` is kept while a self-update still waits for its health check, so a rollback to the previous version still finds the agent's identity (#623)
-- An enrollment token file or upload-inspection CA key that can no longer be decrypted (the OS key was reset after a re-image, a cloned image or a container restart) no longer blocks enrollment from managed settings or turns upload inspection off for good: the CA is recreated (#623)
-- `install.sh` and `install.bat` no longer stop on a stale or malformed `enrollment.json` when the agent is already enrolled, and `install.sh update` saves a token file it finds. Saving the agent's state no longer holds up token reads while the OS encrypts it, and on Linux and macOS the state survives a power loss right after it is saved (#623)
-- Windows notifications use the icon in `C:\Program Files\SentinelGo`, and YARA scans no longer skip `C:\SentinelGo`, which any user can create (#623)

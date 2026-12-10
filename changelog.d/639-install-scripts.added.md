@@ -1,1 +1,0 @@
-- `sentinelgo enroll -from-file PATH` saves the enrollment token in a file in `enrollment.json`'s format (the token, and the API URL and key or the console). `install.sh` and `install.bat` use it for an `enrollment.json` next to them, then delete it, so a console download can carry a single-use token instead of the device's credentials (Compliance-OS#1407) (#639)
