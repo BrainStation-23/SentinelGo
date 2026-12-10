@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"sentinelgo/internal/config"
+	"sentinelgo/internal/enrollment"
 	"sentinelgo/internal/lockfile"
 	"sentinelgo/internal/logging"
 	"sentinelgo/internal/osinfo"
@@ -182,10 +183,21 @@ func HandleLoggingStats() {
 }
 
 // HandleEnableAutoUpdate sets auto_update=true in the config and saves it.
+// An agent that hasn't enrolled yet (installed with a token, #639) has
+// nothing to save: a config without a backend doesn't validate, and
+// auto-update is on by default, which enrollment keeps.
 func HandleEnableAutoUpdate(cfgPath string) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		logFatalf("Failed to load config: %v", err)
+		return
+	}
+	if enrollment.Needed(cfg) {
+		if cfg.AutoUpdate {
+			fmt.Println("Auto-update is on by default; the agent keeps it when it enrolls")
+			return
+		}
+		logFatalf("Auto-update is off in the agent's config, which can't be saved before the agent enrolls; run this again after enrollment")
 		return
 	}
 

@@ -20,10 +20,15 @@ const rpcTimeout = 60 * time.Second
 
 // AgentUpdatePayload represents data structure for updating agent information
 type AgentUpdatePayload struct {
-	Hostname         string      `json:"hostname"`
-	ComputerName     string      `json:"computer_name"`
-	CPUInfo          interface{} `json:"cpu_info"`
-	SerialNumber     string      `json:"serial_number"`
+	Hostname     string      `json:"hostname"`
+	ComputerName string      `json:"computer_name"`
+	CPUInfo      interface{} `json:"cpu_info"`
+	SerialNumber string      `json:"serial_number"`
+	// SerialSource is where serial_number came from; "hostname" means the
+	// device reported no real serial (#610).
+	SerialSource string `json:"serial_source,omitempty"`
+	// AssetTag is the SMBIOS asset tag, "" when unset or a placeholder.
+	AssetTag         string      `json:"asset_tag"`
 	HardwareModel    string      `json:"hardware_model"`
 	LocalUsers       interface{} `json:"local_users,omitempty"`
 	BatteryCondition string      `json:"battery_condition,omitempty"`
@@ -53,6 +58,12 @@ type AgentUpdatePayload struct {
 	// MDM is the device's MDM enrollment state (#349); left out on
 	// platforms without a collector.
 	MDM *shared.MDMInfo `json:"mdm,omitempty"`
+	// Board is the motherboard (#611); left out on macOS and when it
+	// couldn't be read.
+	Board *shared.Board `json:"board,omitempty"`
+	// Batteries (#611): [] on a machine without one, left out when the
+	// collector failed.
+	Batteries interface{} `json:"batteries,omitempty"`
 	// PowerTelemetry covers the time since the last successful upload
 	// (#198); left out until a sampling interval has completed.
 	PowerTelemetry *shared.PowerTelemetry `json:"power_telemetry,omitempty"`
@@ -153,6 +164,8 @@ func buildPayload(sysInfo *shared.SystemInfo) AgentUpdatePayload {
 		ComputerName:     sysInfo.Hostname,
 		CPUInfo:          sysInfo.CPUInfoDetailed,
 		SerialNumber:     sysInfo.SerialNumber,
+		SerialSource:     sysInfo.SerialSource,
+		AssetTag:         sysInfo.AssetTag,
 		HardwareModel:    sysInfo.HardwareModel,
 		BatteryCondition: sysInfo.BatteryCondition,
 		RAMS:             sysInfo.RAMs,
@@ -172,6 +185,8 @@ func buildPayload(sysInfo *shared.SystemInfo) AgentUpdatePayload {
 		OSInformation:    sysInfo.OSInformation,
 		SecurityInfo:     sysInfo.SecurityInfo,
 		MDM:              sysInfo.MDM,
+		Board:            sysInfo.Board,
+		Batteries:        listOrOmit(sysInfo.Batteries),
 		PowerTelemetry:   sysInfo.PowerTelemetry,
 		BuildFlavor:      buildflavor.Flavor,
 		BuildFeatures:    buildflavor.Features(),

@@ -29,6 +29,10 @@ var inventoryKeys = []string{
 	"audio_devices", "printers", "os_information", "security_info", "mdm",
 	"power_telemetry", "sessions", "capabilities", "consent_mode",
 	"local_admin_members", "signed_in_users", "last_signed_in_user", "identity_join",
+	// serial_source and asset_tag (#610), read by sentinel-ops#1372.
+	"serial_source", "asset_tag",
+	// board and batteries (#611), read by sentinel-ops#1373.
+	"board", "batteries",
 }
 
 // droppedInventoryKeys were sent once and never read by the server (#563):

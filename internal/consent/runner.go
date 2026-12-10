@@ -75,8 +75,13 @@ type Runner struct {
 	// known is false when the OS can't tell, which counts as unlocked. nil:
 	// never locked. Nobody is asked behind a lock screen.
 	Locked func(sessionID string) (locked, known bool)
-	GOOS   string           // default runtime.GOOS
-	Now    func() time.Time // default time.Now
+	// Console is the host of the console this agent is enrolled with,
+	// named in every prompt so the owner sees who is asking: a console
+	// download's address isn't covered by the package's signature (#623
+	// review). "" leaves it out.
+	Console string
+	GOOS    string           // default runtime.GOOS
+	Now     func() time.Time // default time.Now
 
 	pollMu   sync.Mutex // one Poll at a time: the task poll and Watch
 	mu       sync.Mutex
@@ -447,17 +452,18 @@ func (r *Runner) prompt(ctx context.Context, q *Request, grace int) (Prompt, Has
 	return Prompt{
 		ID:        q.RequestID,
 		Title:     promptTitle(q),
-		Message:   promptMessage(q, grace),
+		Message:   promptMessage(q, grace, r.Console),
 		Script:    string(script),
 		Variables: prettyJSON(*q.PayloadJSON),
-		Details:   promptDetails(q, grace, scriptName, h),
+		Details:   promptDetails(q, grace, scriptName, h, r.Console),
 	}, h, nil
 }
 
 // promptDetails is the request's parts for a dialog that lays them out
 // (Windows, #595). Times are display text in this device's time zone.
-func promptDetails(q *Request, grace int, scriptName string, h Hashes) *dialog.Details {
+func promptDetails(q *Request, grace int, scriptName string, h Hashes, console string) *dialog.Details {
 	d := &dialog.Details{
+		Console:          console,
 		Command:          commandName(q),
 		Description:      q.Command.Description,
 		Phase:            q.Phase,
@@ -503,7 +509,7 @@ func promptTitle(q *Request) string {
 }
 
 // promptMessage is the dialog text (#581 item 3).
-func promptMessage(q *Request, grace int) string {
+func promptMessage(q *Request, grace int, console string) string {
 	var b bytes.Buffer
 	if q.Phase == PhaseConfirm {
 		approver := "IT"
@@ -513,6 +519,9 @@ func promptMessage(q *Request, grace int) string {
 		fmt.Fprintf(&b, "You requested %q, approved by %s. Run it now?\n", commandName(q), approver)
 	} else {
 		fmt.Fprintf(&b, "%s asks to run %q on this device.\n", person(q.RequestedBy), commandName(q))
+	}
+	if console != "" {
+		fmt.Fprintf(&b, "Console: %s\n", console)
 	}
 	if t, err := time.Parse(time.RFC3339, q.RequestedAt); err == nil {
 		fmt.Fprintf(&b, "Requested: %s\n", t.Local().Format("2 Jan 2006 15:04"))

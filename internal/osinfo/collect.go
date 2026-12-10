@@ -11,6 +11,7 @@ import (
 
 	"sentinelgo/internal/config"
 	audiopkg "sentinelgo/internal/osinfo/audio"
+	batterypkg "sentinelgo/internal/osinfo/battery"
 	cpupkg "sentinelgo/internal/osinfo/cpu"
 	diskpkg "sentinelgo/internal/osinfo/disk"
 	displaypkg "sentinelgo/internal/osinfo/display"
@@ -26,10 +27,23 @@ import (
 	userspkg "sentinelgo/internal/osinfo/users"
 )
 
-// Collect gathers comprehensive system information including OS, CPU, memory, disk, and network details.
+// Collect gathers comprehensive system information including OS, CPU,
+// memory, disk, and network details, for a CLI command: it loads the
+// system-wide config. The service uses CollectFor with its own.
 func Collect() *shared.SystemInfo {
 	cfg, err := config.Load("")
 	if err != nil {
+		cfg = &config.Config{}
+	}
+	return CollectFor(cfg)
+}
+
+// CollectFor is Collect with the config the agent already has. Loading it
+// again on every inventory run repeated the load's side effects: the
+// migration and owner checks, a systemd-creds decrypt, its log lines (#623
+// review).
+func CollectFor(cfg *config.Config) *shared.SystemInfo {
+	if cfg == nil {
 		cfg = &config.Config{}
 	}
 
@@ -94,6 +108,7 @@ func Collect() *shared.SystemInfo {
 
 	firmwareType, firmwareVendor, firmwareVersion := systempkg.GetFirmwareInfo()
 	osInformation := systempkg.GetOSInformation()
+	serial, serialSource := systempkg.GetSerialInfo()
 
 	return &shared.SystemInfo{
 		Timestamp:        time.Now().UTC(),
@@ -104,7 +119,9 @@ func Collect() *shared.SystemInfo {
 		Disk:             diskStats,
 		Network:          netStats,
 		MACAddress:       networkpkg.GetPrimaryMACAddress(netInterfaces),
-		SerialNumber:     systempkg.GetSerialNumber(),
+		SerialNumber:     serial,
+		SerialSource:     serialSource,
+		AssetTag:         systempkg.GetAssetTag(),
 		HardwareModel:    systempkg.GetHardwareModel(),
 		OSQueryVersion:   systempkg.GetOSQueryVersion(),
 		BatteryCondition: systempkg.GetBatteryCondition(),
@@ -130,5 +147,7 @@ func Collect() *shared.SystemInfo {
 		OSInformation:    osInformation,
 		SecurityInfo:     securitypkg.Collect(),
 		MDM:              mdmpkg.Collect(cfg.MDMHost),
+		Board:            systempkg.GetBoard(),
+		Batteries:        batterypkg.Get(),
 	}
 }

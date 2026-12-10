@@ -264,46 +264,90 @@ func TestParseWindowsOSInfoExtendedJSON_CompressedOutput(t *testing.T) {
 
 // ── parseOSReleaseContent ─────────────────────────────────────────────────────
 
-const osReleaseSample = `NAME="Ubuntu"
-VERSION="22.04 LTS (Jammy Jellyfish)"
-ID=ubuntu
-PRETTY_NAME="Ubuntu 22.04 LTS"
-VERSION_ID="22.04"
-`
-
+// Real /etc/os-release files (trimmed to the keys that matter) from the distros
+// the console matches against the endoflife.date catalog (#608).
 func TestParseOSReleaseContent(t *testing.T) {
-	name, version := parseOSReleaseContent(osReleaseSample)
-	if name != "Ubuntu 22.04 LTS" {
-		t.Errorf("name = %q, want 'Ubuntu 22.04 LTS'", name)
+	cases := []struct {
+		name    string
+		content string
+		want    osRelease
+	}{
+		{"Ubuntu 24.04", `PRETTY_NAME="Ubuntu 24.04.1 LTS"
+NAME="Ubuntu"
+VERSION_ID="24.04"
+VERSION="24.04.1 LTS (Noble Numbat)"
+VERSION_CODENAME=noble
+ID=ubuntu
+ID_LIKE=debian
+`, osRelease{"Ubuntu 24.04.1 LTS", "24.04.1 LTS (Noble Numbat)", "ubuntu", "debian", "24.04"}},
+		{"Debian 12", `PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+NAME="Debian GNU/Linux"
+VERSION_ID="12"
+VERSION="12 (bookworm)"
+VERSION_CODENAME=bookworm
+ID=debian
+`, osRelease{"Debian GNU/Linux 12 (bookworm)", "12 (bookworm)", "debian", "", "12"}},
+		{"RHEL 9", `NAME="Red Hat Enterprise Linux"
+VERSION="9.4 (Plow)"
+ID="rhel"
+ID_LIKE="fedora"
+VERSION_ID="9.4"
+PLATFORM_ID="platform:el9"
+PRETTY_NAME="Red Hat Enterprise Linux 9.4 (Plow)"
+`, osRelease{"Red Hat Enterprise Linux 9.4 (Plow)", "9.4 (Plow)", "rhel", "fedora", "9.4"}},
+		{"Rocky 9", `NAME="Rocky Linux"
+VERSION="9.4 (Blue Onyx)"
+ID="rocky"
+ID_LIKE="rhel centos fedora"
+VERSION_ID="9.4"
+PRETTY_NAME="Rocky Linux 9.4 (Blue Onyx)"
+`, osRelease{"Rocky Linux 9.4 (Blue Onyx)", "9.4 (Blue Onyx)", "rocky", "rhel centos fedora", "9.4"}},
+		{"Amazon Linux 2023", `NAME="Amazon Linux"
+VERSION="2023"
+ID="amzn"
+ID_LIKE="fedora"
+VERSION_ID="2023"
+PLATFORM_ID="platform:al2023"
+PRETTY_NAME="Amazon Linux 2023.5.20240805"
+`, osRelease{"Amazon Linux 2023.5.20240805", "2023", "amzn", "fedora", "2023"}},
+		{"SLES 15 SP6", `NAME="SLES"
+VERSION="15-SP6"
+VERSION_ID="15.6"
+PRETTY_NAME="SUSE Linux Enterprise Server 15 SP6"
+ID="sles"
+ID_LIKE="suse"
+`, osRelease{"SUSE Linux Enterprise Server 15 SP6", "15-SP6", "sles", "suse", "15.6"}},
+		{"openSUSE Leap 15.6", `NAME="openSUSE Leap"
+VERSION="15.6"
+ID="opensuse-leap"
+ID_LIKE="suse opensuse"
+VERSION_ID="15.6"
+PRETTY_NAME="openSUSE Leap 15.6"
+`, osRelease{"openSUSE Leap 15.6", "15.6", "opensuse-leap", "suse opensuse", "15.6"}},
+		{"Alpine 3.20", `NAME="Alpine Linux"
+ID=alpine
+VERSION_ID=3.20.3
+PRETTY_NAME="Alpine Linux v3.20"
+HOME_URL="https://alpinelinux.org/"
+`, osRelease{"Alpine Linux v3.20", "", "alpine", "", "3.20.3"}},
+		{"Linux Mint 22", `NAME="Linux Mint"
+VERSION="22 (Wilma)"
+ID=linuxmint
+ID_LIKE="ubuntu debian"
+PRETTY_NAME="Linux Mint 22"
+VERSION_ID="22"
+VERSION_CODENAME=wilma
+`, osRelease{"Linux Mint 22", "22 (Wilma)", "linuxmint", "ubuntu debian", "22"}},
+		{"single quotes, comments, CRLF", "# comment\r\nID='fedora'\r\n\r\nVERSION_ID=40\r\nPRETTY_NAME='Fedora Linux 40'\r\n",
+			osRelease{PrettyName: "Fedora Linux 40", ID: "fedora", VersionID: "40"}},
+		{"empty", "", osRelease{}},
 	}
-	if version != "22.04 LTS (Jammy Jellyfish)" {
-		t.Errorf("version = %q, want '22.04 LTS (Jammy Jellyfish)'", version)
-	}
-}
-
-func TestParseOSReleaseContent_UnquotedValues(t *testing.T) {
-	input := "PRETTY_NAME=Alpine Linux v3.18\nVERSION=3.18.0\n"
-	name, version := parseOSReleaseContent(input)
-	if name != "Alpine Linux v3.18" {
-		t.Errorf("name = %q, want 'Alpine Linux v3.18'", name)
-	}
-	if version != "3.18.0" {
-		t.Errorf("version = %q, want '3.18.0'", version)
-	}
-}
-
-func TestParseOSReleaseContent_Empty(t *testing.T) {
-	name, version := parseOSReleaseContent("")
-	if name != "" || version != "" {
-		t.Errorf("expected empty results for empty input, got name=%q version=%q", name, version)
-	}
-}
-
-func TestParseOSReleaseContent_NoPrettyName(t *testing.T) {
-	// VERSION present but no PRETTY_NAME
-	_, version := parseOSReleaseContent("NAME=Debian\nVERSION=12 (bookworm)\n")
-	if version != "12 (bookworm)" {
-		t.Errorf("version = %q, want '12 (bookworm)'", version)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseOSReleaseContent(tc.content); got != tc.want {
+				t.Errorf("got  %+v\nwant %+v", got, tc.want)
+			}
+		})
 	}
 }
 

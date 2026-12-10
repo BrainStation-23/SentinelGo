@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net"
 	"os"
@@ -31,6 +32,8 @@ import (
 	"sync"
 	"time"
 
+	"sentinelgo/internal/config"
+	"sentinelgo/internal/seal"
 	"sentinelgo/internal/winsec"
 )
 
@@ -65,6 +68,8 @@ type CA struct {
 	leaves map[string]*tls.Certificate
 	crlURL string // CRL distribution point stamped on new leaves (#452)
 	crl    *x509.RevocationList
+
+	keyPlaintext bool // loaded from an unsealed key file an older agent wrote
 }
 
 // LoadOrCreateCA loads the CA from dir, or creates one (and writes it, the
@@ -78,20 +83,28 @@ func loadOrCreateCA(dir string, now func() time.Time) (*CA, error) {
 	certPath, keyPath := filepath.Join(dir, CACertFile), filepath.Join(dir, CAKeyFile)
 	if ca, err := loadCA(certPath, keyPath, now); err == nil {
 		if now().Add(caRenewAhead).Before(ca.cert.NotAfter) {
+			if ca.keyPlaintext {
+				// An older agent wrote the key in plaintext: seal it. A
+				// failure leaves it as it was, which still works; the
+				// next start tries again.
+				if err := writeKey(keyPath, ca.key); err != nil {
+					log.Printf("upload proxy CA: sealing the key (kept as it was): %v", err)
+				}
+			}
 			return ca, nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		// A key that can't be opened (the OS's key was lost or reset: a
+		// re-image, a cloned image, a container's /var/lib/systemd) or
+		// a corrupt file would otherwise turn inspection off for good.
+		// A new CA replaces it, as at renewal (#623 review).
+		log.Printf("upload proxy CA: can't use the saved CA, making a new one: %v", err)
 	}
 	ca, err := newCA(now)
 	if err != nil {
 		return nil, err
 	}
-	keyDER, err := x509.MarshalPKCS8PrivateKey(ca.key)
-	if err != nil {
-		return nil, err
-	}
-	if err := writeFileAtomic(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600, true); err != nil {
+	if err := writeKey(keyPath, ca.key); err != nil {
 		return nil, err
 	}
 	if err := writeFileAtomic(certPath, ca.certPEM, 0o644, false); err != nil {
@@ -105,9 +118,14 @@ func loadCA(certPath, keyPath string, now func() time.Time) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
-	keyPEM, err := os.ReadFile(keyPath) // #nosec G304 -- fixed name in the config directory
+	keyBlob, err := config.ReadSecretFile(keyPath, maxKeyFile)
 	if err != nil {
 		return nil, err
+	}
+	keyPEM, err := seal.Open(keyBlob)
+	plaintext := errors.Is(err, seal.ErrNotSealed)
+	if err != nil && !plaintext {
+		return nil, fmt.Errorf("upload proxy CA key: %w", err)
 	}
 	cb, _ := pem.Decode(certPEM)
 	kb, _ := pem.Decode(keyPEM)
@@ -126,7 +144,25 @@ func loadCA(certPath, keyPath string, now func() time.Time) (*CA, error) {
 	if !ok || !cert.IsCA {
 		return nil, errors.New("upload proxy CA: not a CA certificate and signing key")
 	}
-	return &CA{cert: cert, key: signer, certPEM: certPEM, now: now, leaves: map[string]*tls.Certificate{}}, nil
+	return &CA{cert: cert, key: signer, certPEM: certPEM, now: now, leaves: map[string]*tls.Certificate{}, keyPlaintext: plaintext}, nil
+}
+
+// maxKeyFile caps the key file: a sealed P-256 key is well under 4 KiB.
+const maxKeyFile = 64 << 10
+
+// writeKey saves the CA's private key sealed by the OS (#636) in an
+// admin- or root-only file: whoever has it can read every upload the
+// proxy inspects on this device.
+func writeKey(keyPath string, key crypto.Signer) error {
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return err
+	}
+	sealed, err := seal.Seal(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
+	if err != nil {
+		return err
+	}
+	return config.WriteSecretFile(keyPath, sealed)
 }
 
 func newCA(now func() time.Time) (*CA, error) {

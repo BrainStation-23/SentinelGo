@@ -5,12 +5,14 @@ import "strings"
 // alwaysExcluded are never scanned (#413): the agent's own install and data
 // folders, other security products' quarantine and definition folders, the
 // kernel's pseudo file systems and the swap and hibernation files.
-// Environment variables are expanded like scope paths.
+// Environment variables are expanded like scope paths. On Windows the
+// agent's folder, under Program Files since #636, is the runner's
+// ExcludeDir: C:\SentinelGo isn't listed, since any user can create it
+// now and it would hide what they put there from scans (#623 review).
 func alwaysExcluded(goos string) []string {
 	switch goos {
 	case "windows":
 		return []string{
-			`C:\sentinelgo`,
 			`%ProgramData%\Microsoft\Windows Defender`,
 			`%ProgramData%\Microsoft\Windows Defender Advanced Threat Protection`,
 		}

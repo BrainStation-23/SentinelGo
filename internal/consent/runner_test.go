@@ -242,7 +242,7 @@ func TestRunner_ConfirmPhase(t *testing.T) {
 	if got := promptTitle(&q); !strings.Contains(got, "now?") {
 		t.Errorf("title = %q", got)
 	}
-	if got := promptMessage(&q, 45); !strings.Contains(got, "You requested \"Clear Teams cache\", approved by Rahim") || !strings.Contains(got, "45 minutes") {
+	if got := promptMessage(&q, 45, ""); !strings.Contains(got, "You requested \"Clear Teams cache\", approved by Rahim") || !strings.Contains(got, "45 minutes") {
 		t.Errorf("message = %q", got)
 	}
 }
@@ -300,7 +300,7 @@ func TestPromptTextFallbacks(t *testing.T) {
 		t.Errorf("prettyJSON = %q", got)
 	}
 	q := Request{Command: Command{Name: "X"}}
-	if got := promptMessage(&q, 0); !strings.Contains(got, "IT asks to run") || !strings.Contains(got, "30 minutes") {
+	if got := promptMessage(&q, 0, ""); !strings.Contains(got, "IT asks to run") || !strings.Contains(got, "30 minutes") {
 		t.Errorf("message = %q", got)
 	}
 }
@@ -696,5 +696,20 @@ func TestRunner_WatchTicks(t *testing.T) {
 	f.r.Wait()
 	if f.asker.count() != 1 {
 		t.Errorf("asked %d times after the unlock, want 1", f.asker.count())
+	}
+}
+
+// Every prompt names the console that asks (#623 review): a console
+// download's address isn't covered by the package's signature.
+func TestPrompt_NamesConsole(t *testing.T) {
+	q := Request{RequestID: "r1", Phase: PhaseApprove, RequestedBy: Person{Name: "Rahim"}}
+	if got := promptMessage(&q, 0, "console.example.com"); !strings.Contains(got, "Console: console.example.com\n") {
+		t.Errorf("message doesn't name the console:\n%s", got)
+	}
+	if got := promptMessage(&q, 0, ""); strings.Contains(got, "Console:") {
+		t.Errorf("message names an empty console:\n%s", got)
+	}
+	if d := promptDetails(&q, 0, "", Hashes{}, "console.example.com"); d.Console != "console.example.com" {
+		t.Errorf("details console = %q", d.Console)
 	}
 }

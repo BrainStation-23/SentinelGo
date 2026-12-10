@@ -26,52 +26,33 @@ func getHardwareModel() string {
 	return hostname
 }
 
-// oemPlaceholderSerial and genericPlaceholderSerial are values some OEMs ship
-// in the BIOS/motherboard SerialNumber fields instead of a real serial. Any
-// candidate matching one of these is treated as "not a real serial number".
-const (
-	oemPlaceholderSerial     = "To be filled by O.E.M."
-	genericPlaceholderSerial = "Default string"
-)
+// windowsSerialCandidates are the WMI sources of the device serial, best
+// first.
+func windowsSerialCandidates() []serialCandidate {
+	ps := func(cmd string) func() (string, error) {
+		return func() (string, error) { return shared.RunPowerShell(cmd) }
+	}
+	return []serialCandidate{
+		{SerialSourceBIOS, ps("Get-CimInstance -ClassName Win32_BIOS | Select-Object -ExpandProperty SerialNumber")},
+		{SerialSourceSystemProduct, ps("Get-CimInstance -ClassName Win32_ComputerSystemProduct | Select-Object -ExpandProperty IdentifyingNumber")},
+		{SerialSourceBaseboard, ps("Get-CimInstance -ClassName Win32_BaseBoard | Select-Object -ExpandProperty SerialNumber")},
+	}
+}
 
-func getSerialNumber() string {
-	type candidate struct {
-		cmd     string
-		invalid []string
+func getSerialInfo() (serial, source string) {
+	return pickSerial(windowsSerialCandidates())
+}
+
+// getAssetTag reads the SMBIOS asset tag (Win32_SystemEnclosure), "" when
+// unset or a placeholder. A machine can report several enclosures; the
+// first real tag wins.
+func getAssetTag() string {
+	out, err := shared.RunPowerShell(
+		"Get-CimInstance -ClassName Win32_SystemEnclosure | Select-Object -ExpandProperty SMBIOSAssetTag")
+	if err != nil {
+		return ""
 	}
-	candidates := []candidate{
-		{
-			"Get-CimInstance -ClassName Win32_BIOS | Select-Object -ExpandProperty SerialNumber",
-			[]string{oemPlaceholderSerial, genericPlaceholderSerial, "System Serial Number"},
-		},
-		{
-			"Get-CimInstance -ClassName Win32_ComputerSystemProduct | Select-Object -ExpandProperty IdentifyingNumber",
-			[]string{oemPlaceholderSerial, genericPlaceholderSerial},
-		},
-		{
-			"Get-CimInstance -ClassName Win32_BaseBoard | Select-Object -ExpandProperty SerialNumber",
-			[]string{oemPlaceholderSerial, genericPlaceholderSerial},
-		},
-	}
-	for _, c := range candidates {
-		output, err := shared.RunPowerShell(c.cmd)
-		if err != nil {
-			continue
-		}
-		serial := strings.TrimSpace(output)
-		invalid := false
-		for _, bad := range c.invalid {
-			if serial == bad {
-				invalid = true
-				break
-			}
-		}
-		if !invalid && serial != "" {
-			return serial
-		}
-	}
-	hostname, _ := os.Hostname()
-	return hostname
+	return firstRealIdentifier(out)
 }
 
 func getBatteryCondition() string {
@@ -196,4 +177,13 @@ func getTPMVersion() string {
 		}
 	}
 	return ""
+}
+
+func getBoard() *shared.Board {
+	out, err := shared.RunPowerShell(
+		"Get-CimInstance -ClassName Win32_BaseBoard | Select-Object Manufacturer,Product,SerialNumber | ConvertTo-Json -Compress")
+	if err != nil {
+		return nil
+	}
+	return parseWindowsBoardJSON(out)
 }

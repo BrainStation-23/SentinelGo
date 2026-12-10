@@ -90,6 +90,15 @@ jobs:
       - name: Ensure shell scripts are executable
         run: chmod +x installation-doc/install.sh installation-doc/install.command scripts/*.sh
 
+      # The broker roots official builds trust for self-service enrollment
+      # (#632): public keys, in a repository variable rather than the source
+      # tree, so a build from source trusts no broker. Fails when the
+      # variable is empty or invalid: a release never ships without one.
+      - name: Pin the broker roots
+        env:
+          SENTINELGO_BROKER_ROOTS: ${{ vars.SENTINELGO_BROKER_ROOTS }}
+        run: go run ./scripts/broker roots -keys "$SENTINELGO_BROKER_ROOTS" -out internal/enrollment/brokerroots.go
+
       - name: Build all platforms
         run: make all VERSION="${GITHUB_REF#refs/tags/}"
 
@@ -139,6 +148,13 @@ jobs:
              installation-doc/install.command \
              installation-doc/install.bat \
              installation-doc/sentinelgo-install.desktop dist/
+
+      # The generic Linux packages (#627): .deb and .rpm of both builds for
+      # amd64 and arm64, from the binaries just collected (signing doesn't
+      # change Linux binaries, so the packages hold the bytes whose .sig is
+      # published). Signed, checksummed and attested like the binaries.
+      - name: Build the Linux packages
+        run: bash scripts/linux-packages.sh "${GITHUB_REF#refs/tags/}" dist
 
       - name: Upload unsigned artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -227,7 +243,15 @@ jobs:
             dist/install.sh \
             dist/install.command \
             dist/install.bat \
-            dist/sentinelgo-install.desktop
+            dist/sentinelgo-install.desktop \
+            dist/sentinelgo-linux-amd64.deb \
+            dist/sentinelgo-linux-arm64.deb \
+            dist/sentinelgo-linux-amd64.rpm \
+            dist/sentinelgo-linux-arm64.rpm \
+            dist/sentinelgo-readonly-linux-amd64.deb \
+            dist/sentinelgo-readonly-linux-arm64.deb \
+            dist/sentinelgo-readonly-linux-amd64.rpm \
+            dist/sentinelgo-readonly-linux-arm64.rpm
 
       # Shipped next to the binaries: BSD/MIT/Apache require their notices to
       # travel with binary redistributions. One CycloneDX SBOM per binary.
@@ -341,6 +365,7 @@ jobs:
         run: |
           dotnet tool install wix --version 4.0.6 --tool-path "$RUNNER_TEMP/wix"
           "$RUNNER_TEMP/wix/wix" extension add --global WixToolset.Util.wixext/4.0.6
+          "$RUNNER_TEMP/wix/wix" extension add --global WixToolset.UI.wixext/4.0.6
 
       - name: Build and check the MSIs
         shell: pwsh
@@ -480,6 +505,14 @@ jobs:
             artifacts/sentinelgo-readonly-windows-amd64.msi
             artifacts/sentinelgo-installers.json
             artifacts/SHA256SUMS
+            artifacts/sentinelgo-linux-amd64.deb
+            artifacts/sentinelgo-linux-arm64.deb
+            artifacts/sentinelgo-linux-amd64.rpm
+            artifacts/sentinelgo-linux-arm64.rpm
+            artifacts/sentinelgo-readonly-linux-amd64.deb
+            artifacts/sentinelgo-readonly-linux-arm64.deb
+            artifacts/sentinelgo-readonly-linux-amd64.rpm
+            artifacts/sentinelgo-readonly-linux-arm64.rpm
 
       - name: Attest the macOS package
         if: hashFiles('artifacts/sentinelgo-darwin-universal.pkg') != ''
@@ -523,7 +556,7 @@ jobs:
           path: artifacts
 
       - name: Create Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           body_path: release-notes.md
           # artifacts/sentinelgo-* also covers sentinelgo-install.desktop,

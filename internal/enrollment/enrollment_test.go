@@ -17,14 +17,6 @@ import (
 	"sentinelgo/internal/config"
 )
 
-// TestMain runs the tests as a platform with token enrollment, so the
-// exchange tests also run on a Linux CI runner; the Linux tests set goos
-// themselves.
-func TestMain(m *testing.M) {
-	goos = "windows"
-	os.Exit(m.Run())
-}
-
 // tempConfig is a config with defaults and no config.json yet, as on a
 // device installed from a generic package.
 func tempConfig(t *testing.T) *config.Config {
@@ -114,7 +106,7 @@ func TestExchange(t *testing.T) {
 		t.Errorf("body = %v", body)
 	}
 	// Unknown identity fields are sent as "", not left out.
-	for _, k := range []string{"omadm_device_id", "smbios_uuid"} {
+	for _, k := range []string{"omadm_device_id", "smbios_uuid", "machine_id"} {
 		if v, ok := body[k]; !ok || v != "" {
 			t.Errorf("body[%q] = %q (present %v), want \"\"", k, v, ok)
 		}
@@ -289,37 +281,26 @@ func TestExchange_NotFoundIsRetried(t *testing.T) {
 	}
 }
 
-// Linux has no token enrollment (#563): even with a token, no request is
-// made and the token file is left alone.
-func TestEnroll_LinuxMakesNoRequest(t *testing.T) {
-	prevGOOS, prevClient := goos, httpClient
-	t.Cleanup(func() { goos, httpClient = prevGOOS, prevClient })
-	goos = "linux"
+// Linux sends its DMI identity and the app-specific machine ID (#627).
+func TestExchange_LinuxIdentity(t *testing.T) {
+	var body map[string]any
+	srv := enrollServer(t, 200, map[string]string{"agent_id": "a-1", "agent_secret": "s3cret"}, &body)
+	src := Source{Token: "tok", ServerURL: srv.URL, AnonKey: "anon"}
+	id := Identity{Serial: "S", SMBIOSUUID: "4c4c4544-0042-3510-8052-b4c04f4e3132", MachineID: "0123456789abcdef0123456789abcdef"}
+	if _, err := exchangeWith(context.Background(), src, id, srv.Client()); err != nil {
+		t.Fatal(err)
+	}
+	if body["machine_id"] != id.MachineID || body["smbios_uuid"] != id.SMBIOSUUID || body["serial"] != "S" {
+		t.Errorf("body = %v", body)
+	}
+}
 
-	requests := 0
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests++
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(srv.Close)
-	httpClient = srv.Client()
-
-	cfg := tempConfig(t)
-	tokenFile := writeToken(t, cfg, map[string]string{"enrollment_token": "tok", "server_url": srv.URL, "anon_key": "anon"})
-	if err := Enroll(context.Background(), cfg, Identity{}); !errors.Is(err, ErrUnsupportedPlatform) {
-		t.Errorf("Enroll on linux: %v, want ErrUnsupportedPlatform", err)
-	}
-	if _, err := exchangeWith(context.Background(), Source{Token: "t", ServerURL: srv.URL, AnonKey: "anon"}, Identity{}, srv.Client()); !errors.Is(err, ErrUnsupportedPlatform) {
-		t.Errorf("Exchange on linux: %v, want ErrUnsupportedPlatform", err)
-	}
-	if requests != 0 {
-		t.Errorf("%d enrollment requests made on linux, want 0", requests)
-	}
-	if _, err := os.Stat(tokenFile); err != nil {
-		t.Errorf("token file: %v, want it left in place", err)
-	}
-	if !Needed(cfg) {
-		t.Error("config was changed")
+// A refused request is remembered per identity: a different machine ID is
+// a different request.
+func TestRequestKey_MachineID(t *testing.T) {
+	src := Source{Token: "t", ServerURL: "https://api.example.com", AnonKey: "a"}
+	if requestKey(src, Identity{MachineID: "a"}) == requestKey(src, Identity{MachineID: "b"}) {
+		t.Error("the machine ID isn't part of the request key")
 	}
 }
 
@@ -368,5 +349,23 @@ func TestEnroll_RejectedTokenNotResent(t *testing.T) {
 	}
 	if n := count(); n != 2 {
 		t.Errorf("%d requests, want 2", n)
+	}
+}
+
+// A source names either a console or an API, never both: with both, the
+// API would silently win over the console the source names.
+func TestValidate_ConsoleAndServer(t *testing.T) {
+	for name, s := range map[string]Source{
+		"server": {Token: "t", ConsoleURL: "https://console.example.com", ServerURL: "https://api.example.com"},
+		"key":    {Token: "t", ConsoleURL: "https://console.example.com", AnonKey: "k"},
+		"both":   {Token: "t", ConsoleURL: "https://console.example.com", ServerURL: "https://api.example.com", AnonKey: "k"},
+	} {
+		s.Origin = "the test source"
+		if _, err := validate(s); err == nil || !strings.Contains(err.Error(), "the test source") {
+			t.Errorf("%s: validate = %v, want a refusal naming the origin", name, err)
+		}
+	}
+	if _, err := validate(Source{Token: "t", ConsoleURL: "https://console.example.com"}); err != nil {
+		t.Errorf("console only: %v", err)
 	}
 }

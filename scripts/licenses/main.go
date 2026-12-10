@@ -75,14 +75,19 @@ var allowedLicenses = []string{
 // reviewed. Each entry must say why; remove it as soon as upstream is fixed.
 var exceptions = map[string]string{}
 
-// embeddedData is third-party data compiled into the binary that isn't a Go
-// module, so the module walk can't see its license. An entry is listed in the
+// embeddedData is third-party data or vendored source compiled into the
+// binary that isn't a Go module, so the module walk can't see its license. An entry is listed in the
 // notices when its package is linked into the binary on any target.
 var embeddedData = []struct{ Name, Pkg, License string }{
 	{
 		Name:    "betterleaks secrets ruleset (github.com/betterleaks/betterleaks, data only)",
 		Pkg:     "sentinelgo/internal/dlp/detect/secrets",
 		License: "internal/dlp/detect/secrets/LICENSE.betterleaks",
+	},
+	{
+		Name:    "Google Omaha certificate_tag (github.com/google/omaha, vendored source, Copyright 2015 Google Inc.)",
+		Pkg:     "sentinelgo/internal/thirdparty/certificatetag",
+		License: "internal/thirdparty/certificatetag/LICENSE",
 	},
 }
 

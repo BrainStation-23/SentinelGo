@@ -40,8 +40,7 @@ func expiredMarker(t *testing.T) (*config.Config, string) {
 	prev := config.Version
 	config.Version = "v1.0.0"
 	t.Cleanup(func() { config.Version = prev })
-	m := Marker{FromVersion: "v1.0.0", ToVersion: "v2.0.0", HealthPath: filepath.Join(dir, healthFileName),
-		GiveUpAt: time.Now().Add(-time.Minute)}
+	m := withPaths(Marker{FromVersion: "v1.0.0", ToVersion: "v2.0.0", GiveUpAt: time.Now().Add(-time.Minute)}, dir)
 	markerPath := filepath.Join(dir, markerFileName)
 	if err := writeJSONAtomic(markerPath, m); err != nil {
 		t.Fatal(err)

@@ -22,7 +22,8 @@ var bootRunFn = func(name string, args ...string) error {
 }
 
 // registerBootWatchdog creates (or replaces) the scheduled task from XML,
-// written next to the marker (a SYSTEM/Administrators-only directory) and
+// written next to the marker (a SYSTEM/Administrators-only directory: the
+// data folder, or the old one only once it passed that check, #623) and
 // deleted afterwards.
 func registerBootWatchdog(m *Marker, markerPath string) error {
 	x, err := scheduledTaskXML(m, markerPath)

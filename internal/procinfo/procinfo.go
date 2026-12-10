@@ -45,7 +45,7 @@ type ProcessInfo struct {
 func GetCheckpointPath() string {
 	switch runtime.GOOS {
 	case "windows":
-		return `C:\SentinelGo\.sentinelgo\audit_checkpoint.json`
+		return filepath.Join(filepath.Dir(config.WindowsConfigPath), "audit_checkpoint.json")
 	case "linux", "darwin":
 		return "/opt/sentinelgo/.sentinelgo/audit_checkpoint.json"
 	default:
@@ -66,10 +66,13 @@ func InstallPaths() []string {
 		if pf == "" {
 			pf = `C:\Program Files`
 		}
-		return []string{
-			filepath.Join(pf, "SentinelGo", "sentinelgo.exe"), // MSI
-			`C:\SentinelGo\sentinelgo.exe`,                    // install.bat
-		}
+		// Not C:\SentinelGo\sentinelgo.exe, where install.bat put the agent
+		// before #636: nothing keeps that folder admin-only any more (a fresh
+		// install never creates it and the migration removes it), so any user
+		// can plant a binary there, and -status would run it elevated. An old
+		// agent still running from there is found as this binary when it is
+		// the one run, and moves to Program Files when it's reinstalled.
+		return []string{filepath.Join(pf, "SentinelGo", "sentinelgo.exe")} // MSI, install.bat
 	case "linux", "darwin":
 		return []string{"/opt/sentinelgo/sentinelgo"}
 	default:

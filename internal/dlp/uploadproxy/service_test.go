@@ -202,6 +202,29 @@ func TestService_Lifecycle(t *testing.T) {
 	}
 }
 
+// Stop holds the service's lock while it waits for the watchdog, so a tick
+// that lands during Stop must not need the lock (it hung CI for 10 minutes).
+func TestService_StopDuringWatchdogTick(t *testing.T) {
+	r := &fakeRedirector{}
+	s, _ := newTestService(t, r, &fakeTruster{})
+	watchdogEvery = time.Millisecond
+	s.Apply(context.Background(), compileBundle(t, inspectionBundle(`"drive.example.com"`)))
+	eventually(t, "the redirect", func() bool { a, _ := r.state(); return a != "" })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.mu.Lock() // what Stop holds, while ticks keep coming
+		defer s.mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		s.stopLocked()
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Stop hung on a watchdog tick")
+	}
+}
+
 func TestService_ExistingProxyAndUntrusted(t *testing.T) {
 	r := &fakeRedirector{err: fmt.Errorf("%w: a machine proxy is set", ErrExistingProxy)}
 	tr := &fakeTruster{err: fmt.Errorf("%w: needs a profile", ErrNeedsMDM)}
@@ -325,5 +348,21 @@ func TestIsOurCA(t *testing.T) {
 	}
 	if !isOurCA(ca.Certificate().Raw) || isOurCA([]byte("nope")) {
 		t.Error("isOurCA")
+	}
+}
+
+// Turning inspection off stops uninspectable reports at once: a connection
+// accepted before the stop can still fail its handshake afterwards.
+func TestService_DisableClearsEventVersion(t *testing.T) {
+	s, _ := newTestService(t, &fakeRedirector{}, &fakeTruster{})
+	v := "v1"
+	s.eventsFor.Store(&v)
+	s.Apply(context.Background(), nil)
+	if s.eventsFor.Load() != nil {
+		t.Fatal("eventsFor still set after inspection was turned off")
+	}
+	s.reportUninspectable("drive.example.com", "websocket", 1, time.Now())
+	if evs := s.opts.Sink.(*recordingSink).events(); len(evs) != 0 {
+		t.Errorf("events after inspection was turned off: %+v", evs)
 	}
 }

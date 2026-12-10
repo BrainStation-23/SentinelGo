@@ -1,0 +1,1 @@
+- Linux: `os_information` now carries the `/etc/os-release` `ID`, `ID_LIKE` and `VERSION_ID` as `os_release_id`, `os_release_id_like` and `os_release_version_id`, so the console can match every distro to its release cycle. `os_name`, `os_version` (still the kernel) and `os_service_pack` are unchanged (#608).

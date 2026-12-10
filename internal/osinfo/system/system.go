@@ -8,6 +8,7 @@ import (
 
 	"github.com/shirou/gopsutil/v4/host"
 
+	"sentinelgo/internal/config"
 	"sentinelgo/internal/osinfo/shared"
 )
 
@@ -16,7 +17,7 @@ import (
 func GetConfigDir() string {
 	switch runtime.GOOS {
 	case "windows":
-		return `C:\SentinelGo\.sentinelgo`
+		return filepath.Dir(config.WindowsConfigPath) // %ProgramFiles%\SentinelGo\.sentinelgo (#636)
 	case "linux", "darwin":
 		return `/opt/sentinelgo/.sentinelgo`
 	default:
@@ -42,8 +43,13 @@ func GetOSQueryVersion() string {
 	return "not installed"
 }
 
+// GetSerialInfo returns the device serial and where it came from (one of
+// the SerialSource* constants; "hostname" means no serial was found).
+func GetSerialInfo() (serial, source string) { return getSerialInfo() }
+
 // Exported wrappers — platform implementations live in the OS-specific files.
-func GetSerialNumber() string                   { return getSerialNumber() }
+func GetSerialNumber() string                   { s, _ := getSerialInfo(); return s }
+func GetAssetTag() string                       { return getAssetTag() }
 func GetHardwareModel() string                  { return getHardwareModel() }
 func GetBatteryCondition() string               { return getBatteryCondition() }
 func GetFQDN() string                           { return getFQDN() }

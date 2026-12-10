@@ -24,6 +24,7 @@ package scanworker
 // process: it never opens a path.
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -95,6 +96,11 @@ type poolOS struct {
 type workerProc struct {
 	process windows.Handle
 	job     windows.Handle
+	// mu guards closed: kill can run twice for one worker (a scan's discard
+	// and Stop, say), and a handle closed twice, or a process terminated
+	// through a closed handle, may hit a newer worker that reused its value.
+	mu     sync.Mutex
+	closed bool
 }
 
 // spawn starts a worker at the pool's level, dropping to the next level when
@@ -483,23 +489,53 @@ func closeHandles(hs ...windows.Handle) {
 // sendScan duplicates f into the worker as a read-only handle and sends the
 // request naming it. The worker closes it after the scan; if it dies first,
 // the handle goes with its process.
+// The process handle is used under proc.mu: a kill running at the same time
+// (Stop, say) may close it, and the value may then name another process
+// that the file would be handed to.
 func (w *worker) sendScan(m message, f *os.File) error {
-	var dup windows.Handle
-	if err := windows.DuplicateHandle(windows.CurrentProcess(), windows.Handle(f.Fd()), w.proc.process, &dup,
-		fileGenericRead, false, 0); err != nil {
-		return fmt.Errorf("hand the file to the scan worker: %w", err)
+	dup, err := w.dupIntoWorker(f)
+	if err != nil {
+		return err
 	}
 	m.Handle = uint64(dup)
 	return w.c.writeMsg(m, -1)
 }
 
+// dupIntoWorker duplicates f into the worker process, read-only.
+func (w *worker) dupIntoWorker(f *os.File) (windows.Handle, error) {
+	w.proc.mu.Lock()
+	defer w.proc.mu.Unlock()
+	if w.proc.closed {
+		return 0, errors.New("hand the file to the scan worker: the worker has stopped")
+	}
+	var dup windows.Handle
+	if err := windows.DuplicateHandle(windows.CurrentProcess(), windows.Handle(f.Fd()), w.proc.process, &dup,
+		fileGenericRead, false, 0); err != nil {
+		return 0, fmt.Errorf("hand the file to the scan worker: %w", err)
+	}
+	return dup, nil
+}
+
+// kill ends the worker and closes its handles. It is safe to call more
+// than once: only the first call that sees the process exit closes them.
 func (w *worker) kill() {
 	_ = w.c.close()
+	w.proc.mu.Lock()
+	if w.proc.closed {
+		w.proc.mu.Unlock()
+		return
+	}
 	_ = windows.TerminateProcess(w.proc.process, 1)
+	w.proc.mu.Unlock()
 	select {
 	case <-w.exited:
 	case <-time.After(5 * time.Second):
 		return // keep the handles: the waiter still uses the process handle
 	}
-	closeHandles(w.proc.process, w.proc.job)
+	w.proc.mu.Lock()
+	defer w.proc.mu.Unlock()
+	if !w.proc.closed {
+		w.proc.closed = true
+		closeHandles(w.proc.process, w.proc.job)
+	}
 }

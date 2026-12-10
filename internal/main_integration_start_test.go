@@ -374,8 +374,8 @@ func TestInitAuth_ExpiringTokenTriggersLogin(t *testing.T) {
 	if cfg.GetAccessToken() == expiring {
 		t.Error("initAuth should replace a near-expiry token with a fresh one")
 	}
-	if _, err := os.Stat(cfg.Path); err != nil {
-		t.Errorf("agent-login tokens should be persisted to the temp config: %v", err)
+	if _, err := os.Stat(config.StatePath(cfg.Path)); err != nil {
+		t.Errorf("agent-login tokens should be persisted to the temp state: %v", err)
 	}
 }
 

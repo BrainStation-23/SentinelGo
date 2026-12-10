@@ -124,18 +124,51 @@ func parseWindowsOSInfoExtendedJSON(output string) (name, version, displayVersio
 	return
 }
 
-// parseOSReleaseContent parses /etc/os-release and returns the pretty name and version.
-// Both quoted and unquoted values are handled.
-func parseOSReleaseContent(content string) (name, version string) {
+// osRelease holds the /etc/os-release keys the agent reports.
+type osRelease struct {
+	PrettyName string // PRETTY_NAME, sent as os_name
+	Version    string // VERSION, sent as os_service_pack
+	ID         string // ID, e.g. "rocky"; sent as os_release_id
+	IDLike     string // ID_LIKE, space-separated, e.g. "rhel centos fedora"
+	VersionID  string // VERSION_ID, e.g. "9.4"
+}
+
+// parseOSReleaseContent parses /etc/os-release (os-release(5)). Values may be
+// unquoted, double-quoted or single-quoted; blank lines and comments are skipped.
+func parseOSReleaseContent(content string) osRelease {
+	var r osRelease
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "PRETTY_NAME=") {
-			name = strings.Trim(strings.TrimPrefix(line, "PRETTY_NAME="), `"`)
-		} else if strings.HasPrefix(line, "VERSION=") {
-			version = strings.Trim(strings.TrimPrefix(line, "VERSION="), `"`)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		value = unquoteOSReleaseValue(strings.TrimSpace(value))
+		switch strings.TrimSpace(key) {
+		case "PRETTY_NAME":
+			r.PrettyName = value
+		case "VERSION":
+			r.Version = value
+		case "ID":
+			r.ID = value
+		case "ID_LIKE":
+			r.IDLike = value
+		case "VERSION_ID":
+			r.VersionID = value
 		}
 	}
-	return
+	return r
+}
+
+// unquoteOSReleaseValue strips one pair of matching surrounding quotes.
+func unquoteOSReleaseValue(v string) string {
+	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+		return v[1 : len(v)-1]
+	}
+	return strings.Trim(v, `"'`)
 }
 
 // containsVM reports whether a (lowercased) product name string indicates a virtual machine.

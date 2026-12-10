@@ -1,10 +1,12 @@
 package osinfo_test
 
 import (
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"sentinelgo/internal/config"
 	"sentinelgo/internal/osinfo/system"
 )
 
@@ -17,8 +19,9 @@ func TestGetConfigDir(t *testing.T) {
 	// Verify it returns platform-specific paths
 	switch runtime.GOOS {
 	case "windows":
-		if dir != `C:\SentinelGo\.sentinelgo` {
-			t.Errorf("GetConfigDir() on Windows should return 'C:\\SentinelGo\\.sentinelgo', got: %s", dir)
+		// Under Program Files since #636 (C:\SentinelGo before).
+		if want := filepath.Dir(config.WindowsConfigPath); dir != want || !strings.HasSuffix(dir, `\SentinelGo\.sentinelgo`) || strings.HasPrefix(strings.ToLower(dir), `c:\sentinelgo`) {
+			t.Errorf("GetConfigDir() on Windows should return %q, got: %s", want, dir)
 		}
 	case "linux", "darwin":
 		if dir != `/opt/sentinelgo/.sentinelgo` {

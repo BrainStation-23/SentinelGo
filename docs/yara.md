@@ -231,7 +231,7 @@ profile library (or System Settings → Privacy & Security → Full Disk Access)
 
 ## Files on the device
 
-Next to `config.json` (`C:\sentinelgo\.sentinelgo\` on Windows,
+In the agent's data folder (`C:\Program Files\SentinelGo\.sentinelgo\` on Windows,
 `/opt/sentinelgo/.sentinelgo/` on macOS and Linux):
 
 | File                     | What                                                  |

@@ -239,11 +239,16 @@ setup_directories() {
     mkdir -p "$INSTALL_DIR"
     mkdir -p "$CONFIG_DIR"
     
-    # Check for config.json in current directory and move it
+    # A config.json next to the script (a console download) is an import:
+    # the agent merges it into its sealed state (agent.state) and deletes it
+    # once it is healthy (#636). The newest download wins, since each one
+    # rotates the agent's secret (#639). It holds credentials, so it is
+    # root's and no one else can read it, from the moment it exists.
     if [[ -f "./config.json" ]]; then
-        print_status "Found config.json in current directory, moving to config location"
-        cp "./config.json" "$CONFIG_DIR/config.json"
-        print_success "config.json moved to $CONFIG_DIR/config.json"
+        print_status "Found config.json in current directory, installing it for the agent to import"
+        rm -f "$CONFIG_DIR/config.json"
+        install -m 600 "./config.json" "$CONFIG_DIR/config.json"
+        print_success "config.json installed to $CONFIG_DIR/config.json; the agent imports it on start"
         print_status "Original config.json preserved in current directory"
     else
         print_status "No config.json found in current directory"
@@ -562,6 +567,7 @@ update_service() {
     sleep 3
 
     setup_directories
+    enroll_from_file
 
     case "$os" in
         ubuntu|centos|fedora|linux)
@@ -624,21 +630,19 @@ fix_service() {
         fi
     fi
     
-    # Check config
+    # Check config. The agent keeps it sealed in agent.state, and a
+    # config.json is only an import that it deletes once it is healthy
+    # (#636), so a missing config.json is normal. Writing a default one
+    # would be imported over the agent's settings (#639).
     print_status "Checking config..."
-    if [[ ! -f "$CONFIG_DIR/config.json" ]]; then
-        print_status "Creating default config..."
-        mkdir -p "$CONFIG_DIR"
-        echo '{"heartbeat_interval":"5m0s","auto_update":false}' > "$CONFIG_DIR/config.json"
-        if [[ "$os" == "macos" ]]; then
-            chown -R "$(whoami)" "$CONFIG_DIR"
-        elif [[ "$os" != "$OS_WINDOWS" ]]; then
-            chown -R "$SERVICE_USER:$SERVICE_USER" "$CONFIG_DIR"
-        fi
-        print_success "Default config created at $CONFIG_DIR/config.json"
+    mkdir -p "$CONFIG_DIR"
+    if [[ -f "$CONFIG_DIR/agent.state" ]]; then
+        print_status "The agent's state is at $CONFIG_DIR/agent.state; using it"
+    elif [[ -f "$CONFIG_DIR/config.json" ]]; then
+        print_status "$CONFIG_DIR/config.json is waiting to be imported by the agent"
     else
-        print_status "Config file already exists at $CONFIG_DIR/config.json"
-        print_status "Using existing configuration"
+        print_warning "The agent isn't configured yet: it waits for an enrollment token"
+        print_status "sudo $INSTALL_DIR/$BINARY_NAME enroll -token - -console <console address>  (the token on stdin)"
     fi
     
     # Test binary
@@ -759,10 +763,13 @@ show_help() {
     printf '%s\n' '  - Script will auto-request sudo if not running as root'
     printf '%s\n' ''
     printf '%s\n' 'Configuration Handling:'
-    printf '%s\n' '  - If config.json exists in current directory, it will be copied to:'
-    printf '%s\n' '    /opt/sentinelgo/.sentinelgo/config.json'
-    printf '%s\n' '  - Original config.json is preserved in current directory'
-    printf '%s\n' '  - If no config.json found, default config will be created'
+    printf '%s\n' '  - enrollment.json in the current directory (a single-use enrollment'
+    printf '%s\n' '    token) is saved for the agent, sealed, and then deleted'
+    printf '%s\n' '  - config.json in the current directory is installed, root-only, to'
+    printf '%s\n' '    /opt/sentinelgo/.sentinelgo/config.json; the agent imports it into'
+    printf '%s\n' '    its sealed state (agent.state) and deletes it once healthy'
+    printf '%s\n' '  - Original files in the current directory are kept, except enrollment.json'
+    printf '%s\n' '  - With neither, the agent waits for an enrollment token'
     printf '%s\n' ''
     printf '%s\n' 'Examples:'
     printf '%s\n' '  ./install.sh install'
@@ -779,6 +786,31 @@ show_help() {
 }
 
 # Install service
+# enroll_from_file saves an enrollment token found next to the script
+# (#639), as a console download carries it instead of credentials:
+# enrollment.json's JSON (enrollment_token, and server_url and anon_key or
+# console_url). The agent saves it sealed and enrolls when its service
+# starts; the token is never on a command line or on screen. The file is
+# single-use, so it is deleted once saved, or when the agent is already
+# configured and doesn't need it. Run after the binary is installed and
+# before the service starts.
+enroll_from_file() {
+    local file="./enrollment.json"
+    [[ -f "$file" ]] || return 0
+    print_status "Saving the enrollment token from $file..."
+    if "$INSTALL_DIR/$BINARY_NAME" enroll -from-file "$file" -config "$CONFIG_DIR/config.json"; then
+        rm -f "$file"
+        print_success "Enrollment token handled (see above); $file was deleted"
+    elif [[ -f "$CONFIG_DIR/agent.state" ]]; then
+        # An enrolled agent keeps working without it: don't leave it
+        # stopped over a bad file.
+        print_warning "The enrollment token in $file could not be saved (see above); the agent keeps its current enrollment"
+    else
+        print_error "The enrollment token in $file could not be saved (see above); fix the file and run the install again"
+        exit 1
+    fi
+}
+
 install_service() {
     print_status "Installing SentinelGo..."
     
@@ -807,6 +839,7 @@ install_service() {
 
     create_service_user
     setup_directories
+    enroll_from_file
 
     case "$os" in
         ubuntu|centos|fedora|linux)

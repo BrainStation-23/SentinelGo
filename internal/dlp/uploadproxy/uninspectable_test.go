@@ -147,7 +147,7 @@ func TestUninspectable_TooLargeAndPrivacy(t *testing.T) {
 // most recent; host names are normalized and bounded.
 func TestUninspectable_DedupeAndCap(t *testing.T) {
 	now := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
-	u := newUninspectable(func() time.Time { return now })
+	u := newUninspectable(func() time.Time { return now }, nil)
 	if c, h := u.snapshot(); c != nil || h != nil {
 		t.Fatalf("empty: %v %v", c, h)
 	}

@@ -9,3 +9,6 @@
 *.command   text eol=lf
 *.desktop   text eol=lf
 *.bat       text eol=crlf
+
+# Binary test fixtures (a signed MSI, #612): never touch line endings.
+*.msi       binary

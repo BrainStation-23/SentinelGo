@@ -33,18 +33,19 @@ One fixed directory per OS, the same for every account:
 
 | OS            | Lock file                                   |
 | ------------- | ------------------------------------------- |
-| Windows       | `C:\SentinelGo\.sentinelgo\sentinelgo.lock` |
+| Windows       | `C:\Program Files\SentinelGo\.sentinelgo\sentinelgo.lock` |
 | Linux / macOS | `/opt/sentinelgo/.sentinelgo/sentinelgo.lock` |
 
-It is the directory that holds `config.json`. On Windows it used to be
+It is the agent's data folder (the directory of the config path). Before #636
+it was `C:\SentinelGo\.sentinelgo` on Windows, and before that
 `%USERPROFILE%\.sentinelgo`, which is
 `C:\Windows\System32\config\systemprofile\.sentinelgo` for the service and the
 admin's own profile for `-run`, so the two never saw each other's lock. A file
 left at the old path is ignored and can be deleted.
 
 The directory is restricted to SYSTEM and Administrators (root on Linux and
-macOS), so a non-elevated `-run` can't take the lock. It can't read
-`config.json` there either.
+macOS), so a non-elevated `-run` can't take the lock. It can't read the
+agent's state there either.
 
 ## How the lock is held
 

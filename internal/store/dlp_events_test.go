@@ -187,3 +187,31 @@ func TestDLPEventStore_DedupePerUser(t *testing.T) {
 		t.Error("another user's copy merged into the first user's event")
 	}
 }
+
+// Events without content (uploads the proxy couldn't inspect) stay apart by
+// host and reason, and a merged batch adds its whole count.
+func TestDLPEventStore_DedupeUninspectable(t *testing.T) {
+	s, _ := newDLPStore(t)
+	upload := func(host, status string, n int) events.Event {
+		return events.Event{
+			EventID: events.NewID(), Channel: "file_upload", Action: events.ActionMonitored, RepeatCount: n,
+			Destination: &events.Destination{Type: "upload", Host: host}, Scan: &events.Scan{Status: status},
+		}
+	}
+	for _, ev := range []events.Event{
+		upload("a.example.com", "uninspectable:tls_untrusted", 1),
+		upload("b.example.com", "uninspectable:websocket", 1),
+		upload("a.example.com", "uninspectable:websocket", 1),
+	} {
+		if merged, err := s.Add(ev); err != nil || merged {
+			t.Fatalf("Add(%s %s) = %v, %v; want a row of its own", ev.Destination.Host, ev.Scan.Status, merged, err)
+		}
+	}
+	if merged, err := s.Add(upload("a.example.com", "uninspectable:tls_untrusted", 5)); err != nil || !merged {
+		t.Fatalf("same host and reason: merged %v, %v", merged, err)
+	}
+	rows, _ := s.Pending(10)
+	if len(rows) != 3 || rows[0].Event.RepeatCount != 6 {
+		t.Fatalf("rows = %d, first repeat_count %d; want 3 rows and 1+5", len(rows), rows[0].Event.RepeatCount)
+	}
+}

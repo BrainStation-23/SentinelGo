@@ -108,3 +108,17 @@ func TestGetPeripherals_Integration(t *testing.T) {
 	}
 	t.Logf("total peripherals: %d", len(devs))
 }
+
+// A Bluetooth address is a MAC, not a serial (#611).
+func TestParseBluetoothctlLine_MACNotSerial(t *testing.T) {
+	d, ok := parseBluetoothctlLine("Device AA:BB:CC:DD:EE:FF Jabra Evolve2 65")
+	if !ok {
+		t.Fatal("line not parsed")
+	}
+	if d.MACAddress != "AA:BB:CC:DD:EE:FF" || d.SerialNumber != "" {
+		t.Errorf("mac = %q, serial = %q; want the address in mac_address only", d.MACAddress, d.SerialNumber)
+	}
+	if d.Description != "Jabra Evolve2 65" || d.ConnectionType != "Bluetooth" {
+		t.Errorf("device = %+v", d)
+	}
+}

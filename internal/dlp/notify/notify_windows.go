@@ -75,9 +75,18 @@ func ensureAUMID() {
 	})
 }
 
-// installIconPath is where install.bat places the branded PNG. Windows Action
-// Center can render a PNG from IconUri directly (no shell extension needed).
-const installIconPath = `C:\sentinelgo\sentinelgo.png`
+// installIconPath is where install.bat places the branded PNG, next to the
+// binary in %ProgramFiles%\SentinelGo (#636). Windows Action Center can
+// render a PNG from IconUri directly (no shell extension needed).
+var installIconPath = filepath.Join(programFiles(), "SentinelGo", "sentinelgo.png")
+
+// programFiles is %ProgramFiles%.
+func programFiles() string {
+	if p, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0); err == nil && p != "" {
+		return p
+	}
+	return `C:\Program Files`
+}
 
 // registerAUMID writes the minimal registry entry Windows needs to attribute
 // toasts to a desktop app without a packaged identity. DisplayName is required.

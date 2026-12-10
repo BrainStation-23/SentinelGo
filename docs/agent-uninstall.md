@@ -78,8 +78,8 @@ change starts there, with a new contract version.
      session helpers, the scan account `sentinelgo-scan`, threat hunting
      data, the upload inspection proxy setting and CA), the update
      watchdog's boot job, and the agent's folders: the binary's folder and
-     the config's (`/opt/sentinelgo`; `C:\SentinelGo` and `Program
-     Files\SentinelGo`). A folder is removed only if it is named
+     the config's (`/opt/sentinelgo`; `Program Files\SentinelGo`, and
+     `C:\SentinelGo` left by versions before #636). A folder is removed only if it is named
      `SentinelGo`.
    - It leaves MDM enrollment alone: the console unenrolls separately
      (`mdm-unenroll`).

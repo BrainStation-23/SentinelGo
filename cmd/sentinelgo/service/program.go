@@ -97,7 +97,7 @@ var (
 	enroll = enrollment.Enroll
 	// enrollIdentity is what the backend checks the token against.
 	enrollIdentity = func() enrollment.Identity {
-		return identityFromMDM(systempkg.GetSerialNumber(), mdmpkg.Collect(""))
+		return enrollment.HostIdentity(identityFromMDM(systempkg.GetSerialNumber(), mdmpkg.Collect("")))
 	}
 	// enrollRetry is the wait before enrollment attempt n+1 (n >= 1).
 	enrollRetry = func(n int) time.Duration {
@@ -161,6 +161,15 @@ func (p *Program) Start(_ AgentService) error {
 	if err := emergencylog.Init(filepath.Dir(p.Cfg.Path)); err != nil {
 		log.Printf("Warning: emergency log init failed (events echo to log only): %v", err)
 	}
+	if moved := p.Cfg.UntrustedMovedTo; moved != "" {
+		// Windows has no service log file: the event log is where an
+		// administrator sees that the agent started unconfigured, and why.
+		// config.Load has written it to the emergency log already.
+		msg := fmt.Sprintf("config.json wasn't written by the agent or an administrator, so it was ignored and moved to %s; the agent starts unconfigured", moved)
+		if err := logger.Errorf("%s", msg); err != nil {
+			log.Printf("Warning: %s (event log: %v)", msg, err)
+		}
+	}
 
 	lf, err := acquireProcessLock()
 	if err != nil {
@@ -176,15 +185,10 @@ func (p *Program) Start(_ AgentService) error {
 	// no token yet where one can still arrive (the MDM can install the
 	// package before the profile that carries it), or a failed exchange,
 	// keep the service up and retry instead of exiting into a restart loop.
-	// With no token where none will come, or on a platform without token
-	// enrollment (Linux, #563), start as before: config validation fails
-	// and the service exits with ExitConfigInvalid.
+	// With no token where none will come, start as before: config
+	// validation fails and the service exits with ExitConfigInvalid.
 	if enrollment.Needed(p.Cfg) {
-		err := p.tryEnroll(ctx)
-		if errors.Is(err, enrollment.ErrUnsupportedPlatform) {
-			log.Printf("First-boot enrollment: %s", sanitize.ForLog(err.Error()))
-			emergencylog.Record("startup", "first-boot enrollment: %v", err)
-		} else if err != nil && (tokenMayArriveLater || !errors.Is(err, enrollment.ErrNoToken)) {
+		if err := p.tryEnroll(ctx); err != nil && (tokenMayArriveLater || !errors.Is(err, enrollment.ErrNoToken)) {
 			log.Printf("First-boot enrollment: %s; retrying in the background", sanitize.ForLog(err.Error()))
 			emergencylog.Record("startup", "waiting for first-boot enrollment: %v", err)
 			p.enrollWG.Add(1)
@@ -203,6 +207,20 @@ func (p *Program) tryEnroll(ctx context.Context) error {
 		return err
 	}
 	log.Printf("First-boot enrollment: enrolled as agent %s", sanitize.ForLog(p.Cfg.AgentID))
+	// Where it enrolled, also in the system log: a tag or file name isn't
+	// covered by the package's signature, so the server it named, and the
+	// organization a broker verified for it (#632), must be visible to an
+	// administrator (#612).
+	msg := fmt.Sprintf("Enrolled as agent %s with %s (token from %s", p.Cfg.AgentID, sanitize.URLForLog(p.Cfg.SupabaseURL), p.Cfg.EnrolledVia)
+	if p.Cfg.ConsoleURL != "" {
+		msg += ", console " + sanitize.URLForLog(p.Cfg.ConsoleURL)
+	}
+	if p.Cfg.ConsoleOrg != "" {
+		msg += ", verified for " + p.Cfg.ConsoleOrg
+	}
+	if err := logger.Info(sanitize.ForLog(msg + ")")); err != nil {
+		log.Printf("First-boot enrollment: system log: %v", err)
+	}
 	return nil
 }
 

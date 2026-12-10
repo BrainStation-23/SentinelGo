@@ -2,6 +2,7 @@ package system
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -19,16 +20,28 @@ func getHardwareModel() string {
 	return hostname
 }
 
-func getSerialNumber() string {
-	if serial, ok := serialFromSystemProfiler(); ok {
-		return serial
-	}
-	if serial, ok := serialFromIoreg(); ok {
-		return serial
-	}
-	hostname, _ := os.Hostname()
-	return hostname
+func getSerialInfo() (serial, source string) {
+	return pickSerial([]serialCandidate{
+		{SerialSourceSPHardware, okToErr(serialFromSystemProfiler)},
+		{SerialSourceIoreg, okToErr(serialFromIoreg)},
+	})
 }
+
+// getAssetTag: Macs have no SMBIOS asset tag.
+func getAssetTag() string { return "" }
+
+// okToErr adapts a (value, ok) reader to a serialCandidate read func.
+func okToErr(f func() (string, bool)) func() (string, error) {
+	return func() (string, error) {
+		v, ok := f()
+		if !ok {
+			return "", errNoSerial
+		}
+		return v, nil
+	}
+}
+
+var errNoSerial = errors.New("no serial")
 
 // serialFromSystemProfiler reads the hardware serial number from
 // system_profiler's SPHardwareDataType JSON output.
@@ -275,3 +288,6 @@ func getTPMVersion() string {
 	}
 	return ""
 }
+
+// getBoard: Macs expose no separate logic-board identity.
+func getBoard() *shared.Board { return nil }

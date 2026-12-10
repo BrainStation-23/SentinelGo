@@ -27,10 +27,19 @@ func windowsSystemRoot() string {
 	return `C:\Windows`
 }
 
+// programFiles returns %ProgramFiles%, normally C:\Program Files.
+func programFiles() string {
+	if pf := os.Getenv("ProgramFiles"); pf != "" {
+		return pf
+	}
+	return `C:\Program Files`
+}
+
 // knownPaths maps a binary name to its candidate absolute paths, most
-// common first. Built once at package init since the Windows entries depend
+// common first, keeping only the paths that are absolute on this OS (see
+// absoluteOnly). Built once at package init since the Windows entries depend
 // on an environment variable.
-var knownPaths = func() map[string][]string {
+var knownPaths = absoluteOnly(func() map[string][]string {
 	sys32 := filepath.Join(windowsSystemRoot(), "System32")
 
 	return map[string][]string{
@@ -143,10 +152,36 @@ var knownPaths = func() map[string][]string {
 		"deviceenroller": {filepath.Join(sys32, "deviceenroller.exe")},
 		"schtasks":       {filepath.Join(sys32, "schtasks.exe")},
 
+		// NVIDIA's driver tool: System32 for current (DCH) drivers, NVSMI for
+		// older ones; /usr/bin from the Linux driver packages.
+		"nvidia-smi": {
+			"/usr/bin/nvidia-smi", "/bin/nvidia-smi",
+			filepath.Join(sys32, "nvidia-smi.exe"),
+			filepath.Join(programFiles(), "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"),
+		},
+
 		// shutdown exists on all three OSes, at different paths.
 		"shutdown": {"/sbin/shutdown", "/usr/sbin/shutdown", filepath.Join(sys32, "shutdown.exe")},
 	}
-}()
+}())
+
+// absoluteOnly drops the candidates that aren't absolute paths on this OS.
+// On Windows a Unix path such as /usr/bin/nvidia-smi names a folder on the
+// current drive (C:\usr\bin), which any user can create on Windows Server,
+// and exec would then run nvidia-smi.exe from it with the service's
+// privileges. A Windows path is likewise meaningless on Unix.
+func absoluteOnly(m map[string][]string) map[string][]string {
+	for name, candidates := range m {
+		kept := make([]string, 0, len(candidates))
+		for _, c := range candidates {
+			if filepath.IsAbs(c) {
+				kept = append(kept, c)
+			}
+		}
+		m[name] = kept
+	}
+	return m
+}
 
 // Resolve returns the first of name's known candidate absolute paths that
 // actually exists on this host, or name itself (unresolved) if none do -

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"sentinelgo/internal/config"
@@ -96,7 +97,7 @@ func TestInstallPaths(t *testing.T) {
 			t.Errorf("InstallPaths() = %v", paths)
 		}
 	case "windows":
-		if len(paths) != 2 || filepath.Base(paths[0]) != "sentinelgo.exe" || paths[1] != `C:\SentinelGo\sentinelgo.exe` {
+		if len(paths) != 1 || !strings.EqualFold(filepath.Base(filepath.Dir(paths[0])), "SentinelGo") || filepath.Base(paths[0]) != "sentinelgo.exe" {
 			t.Errorf("InstallPaths() = %v", paths)
 		}
 	}

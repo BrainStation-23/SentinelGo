@@ -13,7 +13,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// lockDir is C:\SentinelGo\.sentinelgo, next to config.json. It used to be
+// lockDir is the data folder, %ProgramFiles%\SentinelGo\.sentinelgo since
+// #636 (C:\SentinelGo\.sentinelgo before), next to config.json. It used to be
 // %USERPROFILE%\.sentinelgo, which is a different directory for LocalSystem
 // (the service) and for an admin running -run, so the two never saw each
 // other's lock, and the MSI never cleaned the service's copy up.

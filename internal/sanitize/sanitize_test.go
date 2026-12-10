@@ -230,3 +230,21 @@ func TestStripJSONNUL_NoNUL_Unchanged(t *testing.T) {
 		t.Errorf("StripJSONNUL changed NUL-free JSON: got %q, want %q", got, raw)
 	}
 }
+
+func TestURLForLog(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://api.example.com":                      "https://api.example.com",
+		"https://user:pw@api.example.com/x?key=s#frag": "https://api.example.com/x",
+		"https://api.example.com/\r\nforged":           "(invalid URL)",
+		"https://console.example.com/tenants/blue":     "https://console.example.com/tenants/blue",
+		// No scheme: credentials aren't parsed as user info (#623 review).
+		"user:pass@host.example.com":         "***@host.example.com",
+		"user:pass@host.example.com/p?key=s": "***@host.example.com/p",
+		"host.example.com/path":              "host.example.com/path",
+		"mailto:a@b":                         "***@b",
+	} {
+		if got := sanitize.URLForLog(in); got != want {
+			t.Errorf("URLForLog(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -1,0 +1,1 @@
+- File DLP upload inspection: turning inspection off, or stopping the agent, could hang for good when it landed on the proxy's 10-second health check (#527).

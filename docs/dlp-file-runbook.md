@@ -2,11 +2,11 @@
 
 For support and IT staff during the file DLP pilot (#430) and after it. It covers how to turn file DLP off on one device, where quarantined files go, how to give one back, and how to check what the device is doing. What file DLP covers on each platform is in [dlp-file-coverage.md](dlp-file-coverage.md).
 
-Paths below use the default install. `<config dir>` is the folder holding `config.json`:
+Paths below use the default install. `<config dir>` is the agent's data folder:
 
 | OS | `<config dir>` |
 |---|---|
-| Windows | `C:\SentinelGo\.sentinelgo` |
+| Windows | `C:\Program Files\SentinelGo\.sentinelgo` (`C:\SentinelGo\.sentinelgo` before #636) |
 | Linux, macOS | `/opt/sentinelgo/.sentinelgo` |
 
 Everything here needs an administrator (Windows) or root (`sudo`, Linux and macOS): the folder is readable only by them and SYSTEM/root.
@@ -18,7 +18,7 @@ Everything here needs an administrator (Windows) or root (`sudo`, Linux and macO
 | File DLP is stopping people working across the org | Console: Settings → Data protection → File DLP rollout → **Turn file DLP off now** | Online devices within a minute, others at their next policy poll. Clipboard DLP keeps running | Turn it on again in the console, for the pilot ring first |
 | A policy blocks too much, but recording is fine | Console: put the device out of the blocking ring, or turn audit-only back on | Next policy poll | Undo it in the console |
 | One device, now, whatever the server says (offline, or before the console change arrives) | The **emergency switch** `dlp-files-off` (below) | That device, within about 2 seconds, no restart | Delete the file |
-| All DLP on one device, clipboard included | `"dlp_enabled": false` in `config.json`, then restart the service | That device, after the restart | Set it back to `true` and restart |
+| All DLP on one device, clipboard included | A `config.json` of `{"dlp_enabled": false}` in `<config dir>`, then restart the service | That device, after the restart | The same with `true`, and restart |
 
 ## The emergency switch: `dlp-files-off`
 
@@ -28,7 +28,7 @@ Turn it on:
 
 ```powershell
 # Windows (elevated PowerShell)
-New-Item -ItemType File C:\SentinelGo\.sentinelgo\dlp-files-off
+New-Item -ItemType File "C:\Program Files\SentinelGo\.sentinelgo\dlp-files-off"
 ```
 
 ```sh
@@ -54,7 +54,7 @@ What it does **not** stop:
 
 ## The local switch: `dlp_enabled`
 
-`"dlp_enabled": false` in `config.json` turns all DLP off on the device, clipboard included, whatever the server says. It is read when the service starts, so restart it:
+`"dlp_enabled": false` turns all DLP off on the device, clipboard included, whatever the server says. The agent keeps its settings encrypted in `agent.state`, so you set it by importing it: write a `config.json` containing only `{"dlp_enabled": false}` to `<config dir>` (as an administrator or root). The agent merges it into its state when the service starts and deletes the file once it has reported in, so restart it:
 
 ```powershell
 # Windows
@@ -74,7 +74,7 @@ With `on_close_violation: quarantine` and audit-only off, a file that violates a
 
 | | |
 |---|---|
-| Where | `<config dir>/dlp-quarantine` (Windows `C:\SentinelGo\.sentinelgo\dlp-quarantine`; Linux and macOS `/opt/sentinelgo/.sentinelgo/dlp-quarantine`) |
+| Where | `<config dir>/dlp-quarantine` (Windows `C:\Program Files\SentinelGo\.sentinelgo\dlp-quarantine`; Linux and macOS `/opt/sentinelgo/.sentinelgo/dlp-quarantine`) |
 | Who can read it | root / SYSTEM and Administrators only (the folder is `0700` on Linux and macOS; on Windows it inherits the config folder's SYSTEM and Administrators-only permissions) |
 | File names | `<UTC time>-<volume id>-<file id>-<original name>`, for example `20261113T080512Z-2049-1835012-q3-forecast.xlsx`. The original folder isn't kept |
 | How long | 30 days. Older entries are removed when a new file arrives |
@@ -89,7 +89,7 @@ With `on_close_violation: quarantine` and audit-only off, a file that violates a
 
    ```powershell
    # Windows
-   Get-ChildItem C:\SentinelGo\.sentinelgo\dlp-quarantine | Sort-Object LastWriteTime
+   Get-ChildItem "C:\Program Files\SentinelGo\.sentinelgo\dlp-quarantine" | Sort-Object LastWriteTime
    ```
 
    ```sh
@@ -100,7 +100,7 @@ With `on_close_violation: quarantine` and audit-only off, a file that violates a
 3. **Check that it's the right file**: its SHA-256 must equal the event's `file.sha256`.
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 C:\SentinelGo\.sentinelgo\dlp-quarantine\<name>
+   Get-FileHash -Algorithm SHA256 "C:\Program Files\SentinelGo\.sentinelgo\dlp-quarantine\<name>"
    ```
 
    ```sh
@@ -136,7 +136,9 @@ In the console, the device's DLP tab shows the status the agent last reported:
   - `websocket`: a WebSocket connection to a listed site. It is relayed, but what is sent through it isn't read.
   - `too_large`: a body over `max_file_bytes`, decided by `on_unscannable` (and recorded as `unscannable:too_large` when a policy applies).
 
-  Client-side encrypted uploads (MEGA, Proton) look like any other file and aren't counted. These reasons aren't sent as events yet: the server doesn't accept them.
+  Client-side encrypted uploads (MEGA, Proton) look like any other file and aren't counted.
+
+  When the bundle sets `uploads.inspection.uninspectable_events` (a server that accepts them, Compliance-OS#1041), `tls_untrusted` and `websocket` are also sent as `file.upload` events: `scan.status` `uninspectable:<reason>`, `destination.host`, `action` `monitored`, `severity` `low`, and no file, policy, findings or app (the proxy can't tell which process a connection comes from). The first one for a host and reason is queued at once; the ones after it are folded into one event per 5 minutes with a `repeat_count`, so an app retrying all day is one row per 5 minutes rather than one per connection. That holds when the host is dropped from the 20-host list and comes back, too. Queued events reach the console with the DLP event sync, about once a minute, later while the agent can't authenticate. While the flag is off, uninspectable uploads are counted but not sent, and the first one after it is turned on is queued at once. `too_large` isn't sent this way, because the file policies already record it as `unscannable:too_large`. The counts in the status cover all three either way.
 
 ## During the pilot
 

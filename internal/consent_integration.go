@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log"
+	"net/url"
 
 	"sentinelgo/internal/buildflavor"
 	"sentinelgo/internal/config"
@@ -41,6 +42,7 @@ func (mi *MainIntegration) startConsent(tm *tasksvc.TaskManager) {
 		Store:   consent.NewStore(consent.StorePath(cfg.Path)),
 		Asker:   consentAsker{mi: mi},
 		Locked:  consoleLocked,
+		Console: consentConsoleHost(cfg.ConsoleURL, cfg.SupabaseURL),
 		Enabled: func() bool { return consent.Enforced(consent.LoadMode(modePath)) },
 		Download: func(ctx context.Context, path string) ([]byte, error) {
 			return downloadCommandScript(ctx, cfg, retry, path)
@@ -127,4 +129,17 @@ func (a consentAsker) Ask(ctx context.Context, sessionID string, p consent.Promp
 		return "", session.ErrNoHelper
 	}
 	return sup.AskConsent(ctx, sessionID, ipc.AskConsent{ID: p.ID, Title: p.Title, Message: p.Message, Script: p.Script, Variables: p.Variables, Details: p.Details})
+}
+
+// consentConsoleHost is the host the consent prompts name as the asking
+// console: the console the agent enrolled through, else its API server
+// (an agent installed with SERVER_URL has no console address). "" when
+// neither parses.
+func consentConsoleHost(consoleURL, serverURL string) string {
+	for _, raw := range []string{consoleURL, serverURL} {
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	return ""
 }

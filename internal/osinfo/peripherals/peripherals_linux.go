@@ -250,7 +250,7 @@ func parseBluetoothctlLine(line string) (shared.PeripheralDevice, bool) {
 	return shared.PeripheralDevice{
 		Type:           deviceType,
 		Description:    name,
-		SerialNumber:   macAddress,
+		MACAddress:     macAddress,
 		ConnectionType: "Bluetooth",
 		Status:         "Connected",
 	}, true

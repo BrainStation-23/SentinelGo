@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Run from the repository root on Windows, with Go and WiX 4 (`wix`, with
-  WixToolset.Util.wixext added) available:
+  WixToolset.Util.wixext and WixToolset.UI.wixext added) available:
 
     pwsh installer/msi/build.ps1 -Tag v4.1.0 -AgentExe dist/sentinelgo-windows-amd64.exe -Out dist/sentinelgo-windows-amd64.msi
     pwsh installer/msi/build.ps1 -Tag v4.1.0 -Flavor readonly -AgentExe dist/sentinelgo-readonly-windows-amd64.exe -Out dist/sentinelgo-readonly-windows-amd64.msi
@@ -18,7 +18,12 @@
     - the enrollment properties are hidden from logs and secure;
     - Installed apps offers no Uninstall (ARPNOREMOVE);
     - enrollment runs deferred, elevated, without logging its command line,
-      after InstallFiles and before StartServices;
+      after InstallFiles and before StartServices; self-service enrollment
+      from the package's tag or file name (#612) runs the same way, only
+      without ENROLLMENT_TOKEN or a typed code; a code typed into the
+      dialog (#613) runs the same way, without ENROLLMENT_TOKEN;
+    - the code dialog (#613) is shown only in a full-UI first install with
+      no ENROLLMENT_TOKEN, code, policy key or console-named file;
     - the uninstall check (#566) runs the same way, right after
       InstallInitialize and before StopServices, only on a full removal
       that isn't a major upgrade;
@@ -51,7 +56,7 @@ foreach ($line in (go run ./scripts/msi -version $Tag -flavor $Flavor -vars)) {
 }
 if ($LASTEXITCODE -ne 0) { throw "scripts/msi failed" }
 
-& $Wix build $Source -arch x64 -ext WixToolset.Util.wixext `
+& $Wix build $Source -arch x64 -ext WixToolset.Util.wixext -ext WixToolset.UI.wixext `
   -d "Version=$($vars.MSI_VERSION)" -d "ProductCode=$($vars.PRODUCT_CODE)" -d "UpgradeCode=$($vars.UPGRADE_CODE)" `
   -d "ProductName=$($vars.PRODUCT_NAME)" -d "AgentExe=$AgentExe" -o $Out
 if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
@@ -86,11 +91,13 @@ foreach ($p in @(@("ProductCode", $vars.PRODUCT_CODE), @("UpgradeCode", $vars.UP
 if ((Get-Prop "ARPNOREMOVE") -ne "1") { $failed += "ARPNOREMOVE isn't set: Installed apps would offer Uninstall" }
 $hidden = (Get-Prop "MsiHiddenProperties") -split ";"
 $secure = (Get-Prop "SecureCustomProperties") -split ";"
-foreach ($p in "SERVER_URL", "ANON_KEY", "ENROLLMENT_TOKEN", "UNINSTALL_TOKEN") {
+foreach ($p in "SERVER_URL", "ANON_KEY", "ENROLLMENT_TOKEN", "ENROLLMENT_CODE", "UNINSTALL_TOKEN") {
   if ($hidden -notcontains $p) { $failed += "$p isn't in MsiHiddenProperties" }
   if ($secure -notcontains $p) { $failed += "$p isn't in SecureCustomProperties" }
 }
-foreach ($p in "EnrollAgent", "UninstallCheck") {
+if ($secure -notcontains "ENROLLMENT_CONSOLE") { $failed += "ENROLLMENT_CONSOLE isn't in SecureCustomProperties" }
+if ($hidden -notcontains "POLICY_TOKEN") { $failed += "POLICY_TOKEN isn't in MsiHiddenProperties" }
+foreach ($p in "EnrollAgent", "EnrollFromInstaller", "EnrollFromCode", "UninstallCheck") {
   if ($hidden -notcontains $p) { $failed += "the command line of $p isn't hidden" }
   $ca = Get-Rows "SELECT ``Type``, ``Target`` FROM ``CustomAction`` WHERE ``Action`` = '$p'" 2
   # 0x400 deferred, 0x800 no impersonation (SYSTEM), 0x2000 HideTarget.
@@ -113,8 +120,60 @@ foreach ($r in (Get-Rows "SELECT ``Action``, ``Sequence``, ``Condition`` FROM ``
 if (-not ($seq.ContainsKey("RemoveExistingProducts") -and $seq.InstallInitialize -lt $seq.RemoveExistingProducts -and $seq.RemoveExistingProducts -lt $seq.InstallFiles)) {
   $failed += "RemoveExistingProducts must run after InstallInitialize and before InstallFiles"
 }
-if (-not ($seq.ContainsKey("EnrollAgent") -and $seq.InstallFiles -lt $seq.EnrollAgent -and $seq.EnrollAgent -lt $seq.StartServices)) {
-  $failed += "EnrollAgent must run after InstallFiles and before StartServices"
+foreach ($p in "EnrollAgent", "EnrollFromInstaller", "EnrollFromCode") {
+  if (-not ($seq.ContainsKey($p) -and $seq.InstallFiles -lt $seq[$p] -and $seq[$p] -lt $seq.StartServices)) {
+    $failed += "$p must run after InstallFiles and before StartServices"
+  }
+}
+# Self-service enrollment (#612) runs only when no token was passed, so MSI
+# properties always win over the package's tag or file name; a typed code
+# (#613) replaces the tag, and a policy key's token (#613) wins over it.
+if ($cond.EnrollFromInstaller -ne 'NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT REMOVE') {
+  $failed += "EnrollFromInstaller's condition is '$($cond.EnrollFromInstaller)', want 'NOT ENROLLMENT_TOKEN AND NOT ENROLLMENT_CODE AND NOT POLICY_TOKEN AND NOT REMOVE'"
+}
+if ($cond.EnrollFromCode -ne 'ENROLLMENT_CODE AND NOT ENROLLMENT_TOKEN AND NOT REMOVE') {
+  $failed += "EnrollFromCode's condition is '$($cond.EnrollFromCode)', want 'ENROLLMENT_CODE AND NOT ENROLLMENT_TOKEN AND NOT REMOVE'"
+}
+# The code dialog (#613) asks only where nothing else enrolls the agent, and
+# never in a silent install (UILevel 5 is full UI).
+$ui = @{}
+foreach ($r in (Get-Rows "SELECT ``Action``, ``Sequence``, ``Condition`` FROM ``InstallUISequence``" 3)) { $ui[$r[0]] = @([int] $r[1], $r[2]) }
+if (-not ($ui.ContainsKey("EnrollCodeDlg") -and $ui.ContainsKey("ProgressDlg") -and $ui.EnrollCodeDlg[0] -lt $ui.ProgressDlg[0])) {
+  $failed += "EnrollCodeDlg must be shown before ProgressDlg"
+} else {
+  foreach ($term in "UILevel = 5", "NOT Installed", "NOT WIX_UPGRADE_DETECTED", "NOT ENROLLMENT_TOKEN", "NOT ENROLLMENT_CODE", "NOT POLICY_TOKEN", "NOT CONFIG_EXISTS", 'NOT (OriginalDatabase >< "\SentinelGo-"') {
+    if (-not $ui.EnrollCodeDlg[1].Contains($term)) { $failed += "EnrollCodeDlg's condition lacks '$term': $($ui.EnrollCodeDlg[1])" }
+  }
+}
+# A file named like a console download shows its name, with the console in
+# it, before installing (#623 review): the name isn't covered by the
+# signature. Same conditions as the code dialog, for the other kind of file.
+# "\SentinelGo-" is matched with its case (><), as the agent matches the
+# name: a case-insensitive match would take sentinelgo-windows-amd64.msi under
+# any folder with a "_" for a console download (#623 review).
+if (-not ($ui.ContainsKey("ConsoleDownloadDlg") -and $ui.ConsoleDownloadDlg[0] -lt $ui.ProgressDlg[0])) {
+  $failed += "ConsoleDownloadDlg must be shown before ProgressDlg"
+} else {
+  foreach ($term in "UILevel = 5", "NOT Installed", "NOT WIX_UPGRADE_DETECTED", "NOT ENROLLMENT_TOKEN", "NOT ENROLLMENT_CODE", "NOT POLICY_TOKEN", "NOT CONFIG_EXISTS", 'AND OriginalDatabase >< "\SentinelGo-"') {
+    if (-not $ui.ConsoleDownloadDlg[1].Contains($term)) { $failed += "ConsoleDownloadDlg's condition lacks '$term': $($ui.ConsoleDownloadDlg[1])" }
+  }
+}
+$appSearch = foreach ($r in (Get-Rows "SELECT ``Property``, ``Signature_`` FROM ``AppSearch``" 2)) { $r[0] }
+if ($appSearch -notcontains "CONFIG_EXISTS") { $failed += "CONFIG_EXISTS must be found by AppSearch (an earlier install's config.json)" }
+# The data folder is under Program Files (#636), never C:\SentinelGo, which
+# any user can create: the service and every custom action pass it.
+$dirs = @{}
+foreach ($r in (Get-Rows "SELECT ``Directory``, ``Directory_Parent``, ``DefaultDir`` FROM ``Directory``" 3)) { $dirs[$r[0]] = @($r[1], $r[2]) }
+if (-not ($dirs.ContainsKey("CONFIGFOLDER") -and $dirs.CONFIGFOLDER[0] -eq "INSTALLFOLDER" -and $dirs.INSTALLFOLDER[0] -eq "ProgramFiles64Folder")) {
+  $failed += "CONFIGFOLDER must be INSTALLFOLDER\.sentinelgo under ProgramFiles64Folder"
+}
+$svcArgs = Get-Rows "SELECT ``Arguments`` FROM ``ServiceInstall``" 1
+if (-not ($svcArgs.Count -eq 1 -and $svcArgs[0][0] -eq '-config "[CONFIGFOLDER]config.json"')) { $failed += "the service must run with -config [CONFIGFOLDER]config.json: $svcArgs" }
+$setDirs = Get-Rows "SELECT ``Action``, ``Target`` FROM ``CustomAction``" 2 | Where-Object { $_[1] -like '*C:\SentinelGo*' }
+if ($setDirs) { $failed += "a custom action still uses C:\SentinelGo: $($setDirs | ForEach-Object { $_ -join ' ' })" }
+$search = Get-Rows "SELECT ``Root``, ``Key``, ``Name``, ``Type`` FROM ``RegLocator`` WHERE ``Signature_`` = 'PolicyToken'" 4
+if ($search.Count -ne 1 -or $search[0][1] -ne 'SOFTWARE\Policies\SentinelGo' -or $search[0][2] -ne 'EnrollmentToken') {
+  $failed += "POLICY_TOKEN must search HKLM\SOFTWARE\Policies\SentinelGo EnrollmentToken: $($search | ForEach-Object { $_ -join ' ' })"
 }
 # The consent mode (#581) is set by the installed exe as SYSTEM, before the
 # service first starts.

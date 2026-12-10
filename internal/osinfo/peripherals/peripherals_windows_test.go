@@ -135,3 +135,31 @@ func TestGetPeripherals_Integration(t *testing.T) {
 	}
 	t.Logf("total peripherals: %d", len(devs))
 }
+
+// A USB instance ID's last segment is the device serial, unless Windows
+// generated it from the port (it then contains "&") (#611).
+func TestUSBSerialFromInstanceID(t *testing.T) {
+	cases := map[string]string{
+		`USB\VID_0781&PID_5581\4C530001230809117432`:                     "4C530001230809117432",
+		`USB\VID_17EF&PID_A396\101010101010`:                             "101010101010",
+		`USB\VID_046D&PID_C52B\5&2A5E3F1&0&2`:                            "",
+		`USB\VID_046D&PID_C52B&MI_00\7&1C0A3DB6&0&0000`:                  "",
+		`HID\VID_046D&PID_C52B&MI_00\7&2B9F&0&0000`:                      "",
+		`USB\ROOT_HUB30\4&1F9A7A6&0&0`:                                   "",
+		`BTHENUM\{0000110B}_LOCALMFG&0002\7&3A&0&AABBCCDDEEFF_C00000000`: "",
+		`USB\VID_0781&PID_5581\`:                                         "",
+		``:                                                               "",
+	}
+	for in, want := range cases {
+		if got := usbSerialFromInstanceID(in); got != want {
+			t.Errorf("usbSerialFromInstanceID(%q) = %q, want %q", in, got, want)
+		}
+	}
+	got := parsePnpDevices([]map[string]any{
+		{"Type": "USB Device", "Description": "Lenovo USB-C Dock", "HardwareID": `USB\VID_17EF&PID_A396&REV_0100`, "InstanceId": `USB\VID_17EF&PID_A396\101010101010`},
+		{"Type": "HID Device", "Description": "Jabra Headset", "HardwareID": `HID\VID_0B0E&PID_2E56`, "InstanceId": `HID\VID_0B0E&PID_2E56\6&1&0&0000`},
+	})
+	if len(got) != 2 || got[0].SerialNumber != "101010101010" || got[1].SerialNumber != "" {
+		t.Errorf("parsePnpDevices serials = %+v", got)
+	}
+}

@@ -88,3 +88,19 @@ func TestWindowsSystemRoot_FallsBackWhenUnset(t *testing.T) {
 		t.Errorf("windowsSystemRoot() = %q, want default %q", got, `C:\Windows`)
 	}
 }
+
+// Every candidate is absolute on this OS: on Windows a Unix path would name
+// a folder on the current drive that a user may be able to create.
+func TestKnownPaths_AbsoluteOnThisOS(t *testing.T) {
+	for name, candidates := range knownPaths {
+		for _, c := range candidates {
+			if !filepath.IsAbs(c) {
+				t.Errorf("%s: candidate %q isn't absolute on %s", name, c, runtime.GOOS)
+			}
+		}
+	}
+	nvidia := knownPaths["nvidia-smi"]
+	if runtime.GOOS == "windows" && (len(nvidia) != 2 || filepath.VolumeName(nvidia[0]) == "") {
+		t.Errorf("nvidia-smi candidates on Windows = %q, want System32 and NVSMI only", nvidia)
+	}
+}
