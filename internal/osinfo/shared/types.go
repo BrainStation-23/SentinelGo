@@ -586,13 +586,22 @@ type AntivirusDetails struct {
 }
 
 type WindowsDefenderDetails struct {
-	RealTimeProtectionEnabled bool              `json:"real_time_protection_enabled"`
-	SmartScreenEnabled        bool              `json:"smart_screen_enabled"`
-	ControlledFolderAccess    bool              `json:"controlled_folder_access"`
-	TamperProtectionEnabled   bool              `json:"tamper_protection_enabled"`
-	ASRRulesCount             int               `json:"asr_rules_count"`
-	SignatureLastUpdated      string            `json:"signature_last_updated"`
-	ScanInfo                  *SecurityScanInfo `json:"scan_info,omitempty"`
+	RealTimeProtectionEnabled bool `json:"real_time_protection_enabled"`
+	// SmartScreenEnabled is SmartScreen for apps and files after Group
+	// Policy, MDM and Windows Security; nil (left out) when none is set.
+	SmartScreenEnabled *bool `json:"smart_screen_enabled,omitempty"`
+	// ControlledFolderAccess is true only in block mode; audit is not protection.
+	ControlledFolderAccess bool `json:"controlled_folder_access"`
+	// ControlledFolderAccessMode is off, block, audit, block_disk or
+	// audit_disk; left out when Get-MpPreference could not be read.
+	ControlledFolderAccessMode string `json:"controlled_folder_access_mode,omitempty"`
+	TamperProtectionEnabled    bool   `json:"tamper_protection_enabled"`
+	// ASRRulesCount is the number of ASR rules in Block mode.
+	ASRRulesCount        int               `json:"asr_rules_count"`
+	ASRRulesAuditCount   int               `json:"asr_rules_audit_count,omitempty"`
+	ASRRulesWarnCount    int               `json:"asr_rules_warn_count,omitempty"`
+	SignatureLastUpdated string            `json:"signature_last_updated"`
+	ScanInfo             *SecurityScanInfo `json:"scan_info,omitempty"`
 }
 
 type SecurityScanInfo struct {
