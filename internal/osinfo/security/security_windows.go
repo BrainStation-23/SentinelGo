@@ -96,7 +96,7 @@ func collectSecurity() shared.SecurityInfo {
 
 func collectWindowsDefenderDetails() *shared.WindowsDefenderDetails {
 	output, err := shared.RunPowerShell(
-		"Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,IsTamperProtected,AntivirusSignatureLastUpdated,ControlledFolderAccessEnabled,LastQuickScanTime,LastFullScanTime | ConvertTo-Json -Compress")
+		"Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,IsTamperProtected,AntivirusSignatureLastUpdated,LastQuickScanTime,LastFullScanTime | ConvertTo-Json -Compress")
 	if err != nil {
 		return nil
 	}
@@ -107,58 +107,72 @@ func collectWindowsDefenderDetails() *shared.WindowsDefenderDetails {
 	}
 
 	applyDefenderBasicFields(&details, raw)
-	details.ASRRulesCount = countASRRules()
+	applyDefenderPreferences(&details)
 	details.ScanInfo = collectDefenderScanInfo(raw)
 
 	return &details
 }
 
 // applyDefenderBasicFields fills the simple, non-scan fields of details from
-// the Get-MpComputerStatus JSON output.
+// the Get-MpComputerStatus JSON output, and SmartScreen from the registry.
 func applyDefenderBasicFields(details *shared.WindowsDefenderDetails, raw map[string]interface{}) {
 	rtEnabled, _ := raw["RealTimeProtectionEnabled"].(bool)
 	tamper, _ := raw["IsTamperProtected"].(bool)
 	details.RealTimeProtectionEnabled = rtEnabled
 	details.TamperProtectionEnabled = tamper
-	details.ControlledFolderAccess = controlledFolderAccessFromRaw(raw)
 
 	sigTime, _ := raw["AntivirusSignatureLastUpdated"].(string)
 	details.SignatureLastUpdated = sigTime
 
-	details.SmartScreenEnabled = queryRegistryBool(
-		`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer`,
-		"SmartScreenEnabled") || queryRegistryBool(
-		`HKLM\SOFTWARE\Policies\Microsoft\Windows\System`,
-		"EnableSmartScreen")
+	details.SmartScreenEnabled = collectSmartScreen()
 }
 
-// controlledFolderAccessFromRaw reads ControlledFolderAccessEnabled, which
-// PowerShell's ConvertTo-Json can emit as either a JSON bool or a number.
-func controlledFolderAccessFromRaw(raw map[string]interface{}) bool {
-	cfaVal := raw["ControlledFolderAccessEnabled"]
-	if cfaBool, ok := cfaVal.(bool); ok {
-		return cfaBool
+// mpPreferenceScript reads the Defender settings in force from
+// Get-MpPreference: Controlled folder access and the ASR rules. It already
+// merges Group Policy, Intune / Defender CSP and local (Set-MpPreference)
+// settings, so it needs no per-source registry reads.
+const mpPreferenceScript = "Get-MpPreference | Select-Object EnableControlledFolderAccess,AttackSurfaceReductionRules_Ids,AttackSurfaceReductionRules_Actions | ConvertTo-Json -Compress"
+
+// applyDefenderPreferences fills Controlled folder access and the ASR rule
+// counts from Get-MpPreference (#649, #651). When it fails (Defender absent
+// or passive) Controlled folder access stays off with no mode, and the ASR
+// count falls back to the Group Policy registry key.
+func applyDefenderPreferences(details *shared.WindowsDefenderDetails) {
+	output, err := shared.RunPowerShell(mpPreferenceScript)
+	pref, ok := mpPreference{}, false
+	if err == nil {
+		pref, ok = parseMpPreference(output)
 	}
-	if cfaNum, ok := cfaVal.(float64); ok {
-		return cfaNum != 0
+	if !ok {
+		details.ASRRulesCount = countASRRegistryBlock(queryASRPolicyRules())
+		return
 	}
-	return false
+	details.ControlledFolderAccessMode = pref.cfaMode
+	details.ControlledFolderAccess = controlledFolderAccessOn(pref.cfaMode)
+	details.ASRRulesCount = pref.asrBlock
+	details.ASRRulesAuditCount = pref.asrAudit
+	details.ASRRulesWarnCount = pref.asrWarn
 }
 
-// countASRRules counts configured Attack Surface Reduction rules via their
-// registry policy values.
-func countASRRules() int {
-	asrOutput, asrErr := shared.RunCommand("reg", "query", `HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules`)
-	if asrErr != nil {
-		return 0
+// queryASRPolicyRules lists the Group Policy ASR rule values; "" on error.
+func queryASRPolicyRules() string {
+	out, err := shared.RunCommand("reg", "query", `HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules`)
+	if err != nil {
+		return ""
 	}
-	count := 0
-	for _, l := range strings.Split(asrOutput, "\n") {
-		if strings.Contains(l, "REG_SZ") {
-			count++
-		}
-	}
-	return count
+	return out
+}
+
+// collectSmartScreen reads every SmartScreen source and applies Windows'
+// precedence (#650). nil means unknown.
+func collectSmartScreen() *bool {
+	policy := parseRegDWORD(queryRegistry(
+		`HKLM\SOFTWARE\Policies\Microsoft\Windows\System`, "EnableSmartScreen"), "EnableSmartScreen")
+	mdm := parseRegDWORD(queryRegistry(
+		`HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\SmartScreen`, "EnableSmartScreenInShell"), "EnableSmartScreenInShell")
+	explorer := parseRegSZ(queryRegistry(
+		`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer`, "SmartScreenEnabled"), "SmartScreenEnabled")
+	return decideSmartScreen(policy, mdm, explorer).boolPtr()
 }
 
 // collectDefenderScanInfo builds the scan-time and recent-threats portion of
