@@ -1,1 +1,0 @@
-- Windows: `sentinelgo -status` and `-stop` no longer treat `C:\SentinelGo\sentinelgo.exe` as an installed agent, so they never run a program a standard user placed there. Any user can create that folder now that the agent lives under Program Files (#623)
