@@ -463,12 +463,7 @@ func collectHardwareSecurity() shared.HardwareSecurityInfo {
 func collectIdentityAccessControl(core shared.CoreIsolationInfo, updates missingUpdatesResult) shared.IdentityAccessControlInfo {
 	var id shared.IdentityAccessControlInfo
 
-	helloEnabled := queryRegistryBool(`HKLM\SOFTWARE\Policies\Microsoft\PassportForWork`, "Enabled") ||
-		queryRegistryBool(`HKLM\SOFTWARE\Policies\Microsoft\PassportForWork`, "PassportForWork")
-	id.WindowsHelloStatus = "Disabled"
-	if helloEnabled {
-		id.WindowsHelloStatus = "Enabled"
-	}
+	id.WindowsHelloStatus = collectWindowsHello()
 
 	id.CredentialGuardStatus = "Disabled"
 	if core.CredentialGuardEnabled {
