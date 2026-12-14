@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"golang.org/x/sys/windows/registry"
+
 	"sentinelgo/internal/osinfo/shared"
 )
 
@@ -480,13 +482,10 @@ func collectIdentityAccessControl(core shared.CoreIsolationInfo, updates missing
 		id.DeviceGuardStatus = "Enabled"
 	}
 
-	uacVal := parseRegDWORD(
-		queryRegistry(`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, "EnableLUA"),
-		"EnableLUA")
-	id.UACStatus = "Disabled"
-	if uacVal == 1 {
-		id.UACStatus = "Enabled"
-	}
+	const uacPolicy = `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
+	id.UACStatus = uacStatus(
+		regInt(registry.LOCAL_MACHINE, uacPolicy, "EnableLUA"),
+		regInt(registry.LOCAL_MACHINE, uacPolicy, "ConsentPromptBehaviorAdmin"))
 
 	id.PatchComplianceStatus = "Compliant"
 	id.CriticalKBsMissing = 0
@@ -498,6 +497,19 @@ func collectIdentityAccessControl(core shared.CoreIsolationInfo, updates missing
 	}
 
 	return id
+}
+
+// uacStatus maps EnableLUA and ConsentPromptBehaviorAdmin (-1 when absent)
+// to the reported UAC state. UAC is off when EnableLUA isn't 1. The slider's
+// "Never notify" notch leaves EnableLUA = 1 but sets
+// ConsentPromptBehaviorAdmin = 0, so admin apps elevate silently: that is
+// reported as Disabled too (#654). A missing ConsentPromptBehaviorAdmin is
+// Windows' default, 5 (prompt for consent).
+func uacStatus(enableLUA, consentAdmin int) string {
+	if enableLUA != 1 || consentAdmin == 0 {
+		return "Disabled"
+	}
+	return "Enabled"
 }
 
 // missingUpdatesResult is one Windows Update search, shared by
