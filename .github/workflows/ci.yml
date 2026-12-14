@@ -189,8 +189,9 @@ jobs:
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
-      # tools/nfpm is its own module, which ./... doesn't reach; its
-      # exception in .trivyignore.yaml rests on this finding nothing.
+      # tools/nfpm is its own module, which ./... doesn't reach. Any
+      # exception for it in .trivyignore.yaml must rest on this finding
+      # nothing.
       - name: Run govulncheck on tools/nfpm
         working-directory: tools/nfpm
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 github.com/goreleaser/nfpm/v2/cmd/nfpm
