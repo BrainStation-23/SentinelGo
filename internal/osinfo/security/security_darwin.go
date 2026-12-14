@@ -556,9 +556,16 @@ func collectSecureBoot() string {
 // plist and report the allowUSBRestricted policy directly. On unmanaged devices,
 // a loaded IOUSBMassStorageClass kext confirms mass storage is active; otherwise
 // the state cannot be determined without root or MDM access.
+//
+// The console's usb-storage-disable script blocks removable media at the
+// automount layer and leaves the kext loaded, so its marker in
+// /etc/auto_master is checked before kextstat (#653).
 func collectUSBMassStorage() string {
 	if state := usbStateFromMDM(); state != "" {
 		return state
+	}
+	if b, err := darwinReadFile(autoMasterPath); err == nil && autoMasterBlocksUSB(string(b)) {
+		return "disabled"
 	}
 	if kstat, err := darwinRunCommand("kextstat"); err == nil {
 		if strings.Contains(kstat, "IOUSBMassStorageClass") {
@@ -566,6 +573,24 @@ func collectUSBMassStorage() string {
 		}
 	}
 	return "unknown"
+}
+
+const (
+	autoMasterPath = "/etc/auto_master"
+	// autoMasterUSBMarker is the line the console's usb-storage-disable
+	// script appends to /etc/auto_master; usb-storage-enable removes it.
+	autoMasterUSBMarker = "# SentinelOps: USB mass storage disabled"
+)
+
+// autoMasterBlocksUSB reports whether the auto_master content holds the
+// usb-storage-disable marker on a line of its own.
+func autoMasterBlocksUSB(content string) bool {
+	for _, line := range strings.Split(content, "\n") {
+		if strings.TrimSpace(line) == autoMasterUSBMarker {
+			return true
+		}
+	}
+	return false
 }
 
 // usbStateFromMDM reads the allowUSBRestricted key from the MDM-managed
