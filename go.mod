@@ -5,7 +5,7 @@ go 1.27.0
 toolchain go1.27.4
 
 require (
-	github.com/cawalch/go-yara v0.11.1
+	github.com/cawalch/go-yara v0.12.0
 	github.com/ebitengine/purego v0.11.3
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/hoophq/alcatraz v0.23.0
@@ -17,7 +17,8 @@ require (
 )
 
 require (
-	github.com/cawalch/go-pe v0.1.0 // indirect
+	github.com/cawalch/go-pcap v0.2.1-0.20261127161534-e7e1ceb4ac70 // indirect
+	github.com/cawalch/go-pe v0.2.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-ole/go-ole v1.2.6 // indirect
 	github.com/google/uuid v1.6.0 // indirect
