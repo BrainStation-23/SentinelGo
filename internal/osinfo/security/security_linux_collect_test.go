@@ -216,6 +216,20 @@ func TestCollectAV(t *testing.T) {
 	}
 }
 
+// Fedora / RHEL: only the templated clamd@scan unit runs; the Debian names
+// are not units there (#652).
+func TestCollectAV_ClamdScan(t *testing.T) {
+	stubLinuxSecurityCommands(t, map[string]linuxCmdResult{
+		"systemctl is-active clamav-daemon": {out: "inactive\n", code: 4},
+		"systemctl is-active clamd":         {out: "inactive\n", code: 3},
+		"systemctl is-active clamd@scan":    cmdOK("active\n"),
+	})
+	got := collectAV()
+	if len(got) != 1 || got[0].Name != "ClamAV" || got[0].Enabled != "enabled" {
+		t.Fatalf("got %+v, want one enabled ClamAV", got)
+	}
+}
+
 func TestBuildAVProtection(t *testing.T) {
 	root := stubLinuxSecurityRoot(t)
 	writeRootFile(t, root, "/var/log/clamav/clamav.log",
