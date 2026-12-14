@@ -19,7 +19,7 @@ func TestKnownAVServices(t *testing.T) {
 		seen[svc.service] = true
 	}
 	// Ensure expected services are present.
-	required := []string{"clamav-daemon", "falcon-sensor", "cbsensor"}
+	required := []string{"clamav-daemon", "clamd@scan", "falcon-sensor", "cbsensor"}
 	for _, r := range required {
 		if !seen[r] {
 			t.Errorf("expected service %q not found in knownAVServices", r)
