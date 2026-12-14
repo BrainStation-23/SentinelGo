@@ -258,3 +258,26 @@ HKEY_LOCAL_MACHINE\SOFTWARE\CrowdStrike\Falcon
 		})
 	}
 }
+
+// EnableLUA 0/1 × ConsentPromptBehaviorAdmin 0/2/5/missing (#654).
+func TestUacStatus(t *testing.T) {
+	cases := []struct {
+		lua, consent int
+		want         string
+	}{
+		{1, 0, "Disabled"}, // slider at "Never notify"
+		{1, 2, "Enabled"},  // "Always notify"
+		{1, 5, "Enabled"},  // default
+		{1, -1, "Enabled"}, // missing → Windows default 5
+		{0, 0, "Disabled"},
+		{0, 2, "Disabled"},
+		{0, 5, "Disabled"},
+		{0, -1, "Disabled"},
+		{-1, 5, "Disabled"}, // EnableLUA unreadable
+	}
+	for _, c := range cases {
+		if got := uacStatus(c.lua, c.consent); got != c.want {
+			t.Errorf("uacStatus(%d, %d) = %q, want %q", c.lua, c.consent, got, c.want)
+		}
+	}
+}
