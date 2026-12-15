@@ -692,8 +692,17 @@ func parseNetshFirewall(output string) []shared.FirewallProfile {
 	return profiles
 }
 
-// collectCoreIsolation reads Windows Device Guard / HVCI registry values.
+// collectCoreIsolation reports whether VBS, memory integrity (HVCI) and
+// Credential Guard are running, from Win32_DeviceGuard (#656). The registry
+// configuration keys are only the fallback when that query fails: the
+// Windows Security memory integrity switch doesn't set
+// EnableVirtualizationBasedSecurity, Credential Guard turned on by
+// LsaCfgFlags or by default doesn't set its Scenarios key, and a configured
+// feature may still fail to start.
 func collectCoreIsolation() shared.CoreIsolationInfo {
+	if ci, ok := readDeviceGuard(); ok {
+		return ci
+	}
 	return shared.CoreIsolationInfo{
 		MemoryIntegrityEnabled: queryRegistryBool(
 			`HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity`,
