@@ -85,10 +85,22 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      # Hosted macOS runners are scarce, so the darwin shards (parsers of
+      # macOS command output that only compile there) run weekly and on
+      # manual runs, not nightly.
       - name: Discover targets
         id: list
         if: steps.changed.outputs.run == 'true'
-        run: echo "matrix=$(go run ./scripts/fuzz -matrix -shard-size=9)" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          matrix=$(go run ./scripts/fuzz -matrix -shard-size=9)
+          if [ "$EVENT" = "schedule" ] && [ "$SCHEDULE" != "$WEEKLY_CRON" ]; then
+            matrix=$(printf '%s' "$matrix" | jq -c 'map(select(.os != "darwin"))')
+            echo "Nightly run: the darwin shards wait for the weekly run." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   fuzz:
     name: Fuzz ${{ matrix.name }} (${{ matrix.count }} targets)

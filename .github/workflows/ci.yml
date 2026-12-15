@@ -39,6 +39,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       go: ${{ steps.filter.outputs.go }}
+      test-os: ${{ steps.macos.outputs.test-os }}
+      pkg: ${{ steps.macos.outputs.pkg }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -64,6 +66,55 @@ jobs:
             echo "Only docs, site or Markdown changed: skipping the Go jobs."
             echo "go=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # Hosted macOS runners are scarce: jobs wait in the queue, and are
+      # cancelled when no runner picks them up in time. So the macOS jobs run
+      # on every push to main and every pull request into main (dev's
+      # promotions, which gate releases), and on a pull request into dev only
+      # when it touches what they test:
+      #   - Test (macos-latest): a file only macOS compiles (a _darwin name, or
+      #     a build constraint naming darwin, unix, !windows or !linux),
+      #     go.mod/go.sum, the Makefile or this workflow;
+      #   - Build macOS package: the package script, what its scripts run
+      #     (`sentinelgo -install`, `sentinelgo enroll`), the Makefile or this
+      #     workflow.
+      # Everything else gets its macOS run when dev is promoted to main.
+      - name: Decide which macOS jobs run
+        id: macos
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          macos=false pkg=false
+          if [ "$EVENT" != "pull_request" ] || [ "$BASE" = "main" ]; then
+            macos=true pkg=true
+          else
+            files=$(git diff --name-only HEAD^1 HEAD)
+            shared='^(go\.mod|go\.sum|Makefile|\.github/workflows/ci\.yml)$'
+            if printf '%s\n' "$files" | grep -qE "$shared|_darwin(_test)?\.go$"; then
+              macos=true
+            else
+              while IFS= read -r f; do
+                case "$f" in *.go) ;; *) continue ;; esac
+                [ -f "$f" ] || continue
+                if grep -qE '^//go:build .*(darwin|unix|!windows|!linux)' "$f"; then
+                  macos=true
+                  break
+                fi
+              done <<< "$files"
+            fi
+            if printf '%s\n' "$files" | grep -qE "$shared|^scripts/macos-pkg\.sh$|^cmd/sentinelgo/service/|^cmd/sentinelgo/cli/enroll"; then
+              pkg=true
+            fi
+          fi
+          if [ "$macos" = true ]; then
+            echo 'test-os=["ubuntu-latest","macos-latest","windows-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'test-os=["ubuntu-latest","windows-latest"]' >> "$GITHUB_OUTPUT"
+            echo "No macOS-only change: Test (macos-latest) runs when dev is promoted to main." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          [ "$pkg" = true ] || echo "No macOS package change: Build macOS package runs when dev is promoted to main." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
 
   # ── fast, platform-agnostic checks ──────────────────────────────────────────
   static-checks:
@@ -216,7 +267,8 @@ jobs:
   # ── tests on real OSes ───────────────────────────────────────────────────────
   # On a pull request the tests wait for static checks and lint, so a lint
   # failure doesn't start the macOS and Windows runners. On main those jobs are
-  # skipped, so this only requires that none of them failed.
+  # skipped, so this only requires that none of them failed. The OS list comes
+  # from the changes job, which leaves macOS out of most pull requests into dev.
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -230,7 +282,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.test-os) }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
@@ -325,6 +377,7 @@ jobs:
       # Upload all 3 platform coverage files — the codebase has heavy platform-
       # specific implementations (every osinfo module has _linux/_darwin/_windows
       # files), so all 3 runs are needed for a meaningful merged coverage report.
+  # A pull request into dev without macOS-only changes has no macOS run.
       - name: Upload coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -449,13 +502,16 @@ jobs:
   # release.yml builds it only on a tag: build it here too, unsigned (no
   # secrets on pull requests), check its contents, and install it on the
   # runner so the pre/postinstall scripts and `sentinelgo -install` run.
+  # The changes job limits it to pull requests into main and to those into
+  # dev that touch the package.
   pkg:
     name: Build macOS package
     runs-on: macos-latest
     needs: [changes, test]
     if: >-
       !cancelled() && github.event_name == 'pull_request' &&
-      needs.changes.outputs.go == 'true' && needs.test.result == 'success'
+      needs.changes.outputs.go == 'true' && needs.changes.outputs.pkg == 'true' &&
+      needs.test.result == 'success'
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -741,6 +797,8 @@ jobs:
           pattern: coverage-*
           merge-multiple: false
 
+      # One file per OS that ran: macOS is missing when the changes job left
+      # it out of the test matrix.
       - name: Merge coverage reports
         run: |
           awk '
@@ -754,9 +812,7 @@ jobs:
               print "mode: set"
               for (k in best) print k, best[k]
             }
-          ' coverage-ubuntu-latest/coverage.out \
-            coverage-macos-latest/coverage.out \
-            coverage-windows-latest/coverage.out > coverage.out
+          ' coverage-*/coverage.out > coverage.out
 
       - name: SonarQube Scan
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
