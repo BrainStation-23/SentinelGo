@@ -1,0 +1,1 @@
+- Windows: the ASR rule count covers Intune and local rules and counts only rules in Block mode; new `asr_rules_audit_count` and `asr_rules_warn_count` report the others (#651).

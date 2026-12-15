@@ -35,6 +35,9 @@ var knownAVServices = []struct {
 }{
 	{"clamav-daemon", "ClamAV"},
 	{"clamd", "ClamAV"},
+	// Fedora, RHEL and EPEL ship ClamAV as the templated clamd@.service,
+	// run as clamd@scan (#652).
+	{"clamd@scan", "ClamAV"},
 	{crowdStrikeFalconService, crowdStrikeFalconName},
 	{"falcond", crowdStrikeFalconName},
 	{"cbsensor", "Carbon Black"},

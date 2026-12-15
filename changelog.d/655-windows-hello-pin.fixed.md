@@ -1,0 +1,1 @@
+- Windows: a user who sets up a Windows Hello PIN, face or fingerprint now reports `windows_hello_status: "Enabled"` without a Windows Hello for Business policy. A policy that turns Hello off still reports `Disabled`, and `Unknown` is reported when the agent can't read the credentials (#655).

@@ -175,7 +175,7 @@ jobs:
         continue-on-error: true
 
       - name: Upload Gosec SARIF
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: always()
         with:
           sarif_file: gosec-results.sarif
@@ -189,8 +189,9 @@ jobs:
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
-      # tools/nfpm is its own module, which ./... doesn't reach; its
-      # exception in .trivyignore.yaml rests on this finding nothing.
+      # tools/nfpm is its own module, which ./... doesn't reach. Any
+      # exception for it in .trivyignore.yaml must rest on this finding
+      # nothing.
       - name: Run govulncheck on tools/nfpm
         working-directory: tools/nfpm
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 github.com/goreleaser/nfpm/v2/cmd/nfpm

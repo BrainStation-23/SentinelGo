@@ -1,0 +1,1 @@
+- Windows: SmartScreen turned on in Windows Security, by Group Policy or by Windows MDM now reports on, following Windows' precedence. When nothing is set, `smart_screen_enabled` is left out (unknown) instead of reported off (#650).

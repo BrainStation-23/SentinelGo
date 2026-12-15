@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"golang.org/x/sys/windows/registry"
+
 	"sentinelgo/internal/osinfo/shared"
 )
 
@@ -96,7 +98,7 @@ func collectSecurity() shared.SecurityInfo {
 
 func collectWindowsDefenderDetails() *shared.WindowsDefenderDetails {
 	output, err := shared.RunPowerShell(
-		"Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,IsTamperProtected,AntivirusSignatureLastUpdated,ControlledFolderAccessEnabled,LastQuickScanTime,LastFullScanTime | ConvertTo-Json -Compress")
+		"Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,IsTamperProtected,AntivirusSignatureLastUpdated,LastQuickScanTime,LastFullScanTime | ConvertTo-Json -Compress")
 	if err != nil {
 		return nil
 	}
@@ -107,58 +109,72 @@ func collectWindowsDefenderDetails() *shared.WindowsDefenderDetails {
 	}
 
 	applyDefenderBasicFields(&details, raw)
-	details.ASRRulesCount = countASRRules()
+	applyDefenderPreferences(&details)
 	details.ScanInfo = collectDefenderScanInfo(raw)
 
 	return &details
 }
 
 // applyDefenderBasicFields fills the simple, non-scan fields of details from
-// the Get-MpComputerStatus JSON output.
+// the Get-MpComputerStatus JSON output, and SmartScreen from the registry.
 func applyDefenderBasicFields(details *shared.WindowsDefenderDetails, raw map[string]interface{}) {
 	rtEnabled, _ := raw["RealTimeProtectionEnabled"].(bool)
 	tamper, _ := raw["IsTamperProtected"].(bool)
 	details.RealTimeProtectionEnabled = rtEnabled
 	details.TamperProtectionEnabled = tamper
-	details.ControlledFolderAccess = controlledFolderAccessFromRaw(raw)
 
 	sigTime, _ := raw["AntivirusSignatureLastUpdated"].(string)
 	details.SignatureLastUpdated = sigTime
 
-	details.SmartScreenEnabled = queryRegistryBool(
-		`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer`,
-		"SmartScreenEnabled") || queryRegistryBool(
-		`HKLM\SOFTWARE\Policies\Microsoft\Windows\System`,
-		"EnableSmartScreen")
+	details.SmartScreenEnabled = collectSmartScreen()
 }
 
-// controlledFolderAccessFromRaw reads ControlledFolderAccessEnabled, which
-// PowerShell's ConvertTo-Json can emit as either a JSON bool or a number.
-func controlledFolderAccessFromRaw(raw map[string]interface{}) bool {
-	cfaVal := raw["ControlledFolderAccessEnabled"]
-	if cfaBool, ok := cfaVal.(bool); ok {
-		return cfaBool
+// mpPreferenceScript reads the Defender settings in force from
+// Get-MpPreference: Controlled folder access and the ASR rules. It already
+// merges Group Policy, Intune / Defender CSP and local (Set-MpPreference)
+// settings, so it needs no per-source registry reads.
+const mpPreferenceScript = "Get-MpPreference | Select-Object EnableControlledFolderAccess,AttackSurfaceReductionRules_Ids,AttackSurfaceReductionRules_Actions | ConvertTo-Json -Compress"
+
+// applyDefenderPreferences fills Controlled folder access and the ASR rule
+// counts from Get-MpPreference (#649, #651). When it fails (Defender absent
+// or passive) Controlled folder access stays off with no mode, and the ASR
+// count falls back to the Group Policy registry key.
+func applyDefenderPreferences(details *shared.WindowsDefenderDetails) {
+	output, err := shared.RunPowerShell(mpPreferenceScript)
+	pref, ok := mpPreference{}, false
+	if err == nil {
+		pref, ok = parseMpPreference(output)
 	}
-	if cfaNum, ok := cfaVal.(float64); ok {
-		return cfaNum != 0
+	if !ok {
+		details.ASRRulesCount = countASRRegistryBlock(queryASRPolicyRules())
+		return
 	}
-	return false
+	details.ControlledFolderAccessMode = pref.cfaMode
+	details.ControlledFolderAccess = controlledFolderAccessOn(pref.cfaMode)
+	details.ASRRulesCount = pref.asrBlock
+	details.ASRRulesAuditCount = pref.asrAudit
+	details.ASRRulesWarnCount = pref.asrWarn
 }
 
-// countASRRules counts configured Attack Surface Reduction rules via their
-// registry policy values.
-func countASRRules() int {
-	asrOutput, asrErr := shared.RunCommand("reg", "query", `HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules`)
-	if asrErr != nil {
-		return 0
+// queryASRPolicyRules lists the Group Policy ASR rule values; "" on error.
+func queryASRPolicyRules() string {
+	out, err := shared.RunCommand("reg", "query", `HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules`)
+	if err != nil {
+		return ""
 	}
-	count := 0
-	for _, l := range strings.Split(asrOutput, "\n") {
-		if strings.Contains(l, "REG_SZ") {
-			count++
-		}
-	}
-	return count
+	return out
+}
+
+// collectSmartScreen reads every SmartScreen source and applies Windows'
+// precedence (#650). nil means unknown.
+func collectSmartScreen() *bool {
+	policy := parseRegDWORD(queryRegistry(
+		`HKLM\SOFTWARE\Policies\Microsoft\Windows\System`, "EnableSmartScreen"), "EnableSmartScreen")
+	mdm := parseRegDWORD(queryRegistry(
+		`HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\SmartScreen`, "EnableSmartScreenInShell"), "EnableSmartScreenInShell")
+	explorer := parseRegSZ(queryRegistry(
+		`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer`, "SmartScreenEnabled"), "SmartScreenEnabled")
+	return decideSmartScreen(policy, mdm, explorer).boolPtr()
 }
 
 // collectDefenderScanInfo builds the scan-time and recent-threats portion of
@@ -449,12 +465,7 @@ func collectHardwareSecurity() shared.HardwareSecurityInfo {
 func collectIdentityAccessControl(core shared.CoreIsolationInfo, updates missingUpdatesResult) shared.IdentityAccessControlInfo {
 	var id shared.IdentityAccessControlInfo
 
-	helloEnabled := queryRegistryBool(`HKLM\SOFTWARE\Policies\Microsoft\PassportForWork`, "Enabled") ||
-		queryRegistryBool(`HKLM\SOFTWARE\Policies\Microsoft\PassportForWork`, "PassportForWork")
-	id.WindowsHelloStatus = "Disabled"
-	if helloEnabled {
-		id.WindowsHelloStatus = "Enabled"
-	}
+	id.WindowsHelloStatus = collectWindowsHello()
 
 	id.CredentialGuardStatus = "Disabled"
 	if core.CredentialGuardEnabled {
@@ -466,13 +477,10 @@ func collectIdentityAccessControl(core shared.CoreIsolationInfo, updates missing
 		id.DeviceGuardStatus = "Enabled"
 	}
 
-	uacVal := parseRegDWORD(
-		queryRegistry(`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, "EnableLUA"),
-		"EnableLUA")
-	id.UACStatus = "Disabled"
-	if uacVal == 1 {
-		id.UACStatus = "Enabled"
-	}
+	const uacPolicy = `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
+	id.UACStatus = uacStatus(
+		regInt(registry.LOCAL_MACHINE, uacPolicy, "EnableLUA"),
+		regInt(registry.LOCAL_MACHINE, uacPolicy, "ConsentPromptBehaviorAdmin"))
 
 	id.PatchComplianceStatus = "Compliant"
 	id.CriticalKBsMissing = 0
@@ -484,6 +492,19 @@ func collectIdentityAccessControl(core shared.CoreIsolationInfo, updates missing
 	}
 
 	return id
+}
+
+// uacStatus maps EnableLUA and ConsentPromptBehaviorAdmin (-1 when absent)
+// to the reported UAC state. UAC is off when EnableLUA isn't 1. The slider's
+// "Never notify" notch leaves EnableLUA = 1 but sets
+// ConsentPromptBehaviorAdmin = 0, so admin apps elevate silently: that is
+// reported as Disabled too (#654). A missing ConsentPromptBehaviorAdmin is
+// Windows' default, 5 (prompt for consent).
+func uacStatus(enableLUA, consentAdmin int) string {
+	if enableLUA != 1 || consentAdmin == 0 {
+		return "Disabled"
+	}
+	return "Enabled"
 }
 
 // missingUpdatesResult is one Windows Update search, shared by
@@ -531,16 +552,31 @@ func queryRegistry(keyPath, valueName string) string {
 	return out
 }
 
-// collectUSBMassStorage checks whether the USB Mass Storage driver (USBSTOR) is
-// enabled via its service start type in the registry.
-// Group Policy / MDM sets Start=4 (SERVICE_DISABLED) to block removable drives.
+// collectUSBMassStorage reports whether USB mass storage is blocked. Two
+// mechanisms block it: the removable storage "All Removable Storage classes:
+// Deny all access" policy (Group Policy, or the MDM ADMX
+// RemovableStorageClasses_DenyAll_Access_2 the console sets), which lands as
+// RemovableStorageDevices Deny_All = 1, and the USBSTOR driver's service
+// Start = 4 (SERVICE_DISABLED). Either one is "disabled" (#653).
 func collectUSBMassStorage() string {
-	output, err := shared.RunCommand("reg", "query",
-		`HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR`, "/v", "Start")
-	if err != nil {
-		return "unknown"
+	denyAll := parseRegDWORD(
+		queryRegistry(`HKLM\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices`, "Deny_All"),
+		"Deny_All")
+	start := parseRegDWORD(
+		queryRegistry(`HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR`, "Start"),
+		"Start")
+	return usbStorageState(denyAll, start)
+}
+
+// usbStorageState combines the RemovableStorageDevices Deny_All policy and
+// the USBSTOR Start value (-1 when either is absent, as parseRegDWORD
+// returns). Deny_All = 1 blocks every removable storage class whatever
+// USBSTOR's Start is; otherwise Start decides.
+func usbStorageState(denyAll, start int) string {
+	if denyAll == 1 {
+		return "disabled"
 	}
-	return usbStorStartToState(parseRegDWORD(output, "Start"))
+	return usbStorStartToState(start)
 }
 
 // usbStorStartToState maps a USBSTOR service Start DWORD value to a state string.
@@ -656,8 +692,17 @@ func parseNetshFirewall(output string) []shared.FirewallProfile {
 	return profiles
 }
 
-// collectCoreIsolation reads Windows Device Guard / HVCI registry values.
+// collectCoreIsolation reports whether VBS, memory integrity (HVCI) and
+// Credential Guard are running, from Win32_DeviceGuard (#656). The registry
+// configuration keys are only the fallback when that query fails: the
+// Windows Security memory integrity switch doesn't set
+// EnableVirtualizationBasedSecurity, Credential Guard turned on by
+// LsaCfgFlags or by default doesn't set its Scenarios key, and a configured
+// feature may still fail to start.
 func collectCoreIsolation() shared.CoreIsolationInfo {
+	if ci, ok := readDeviceGuard(); ok {
+		return ci
+	}
 	return shared.CoreIsolationInfo{
 		MemoryIntegrityEnabled: queryRegistryBool(
 			`HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity`,
