@@ -552,16 +552,31 @@ func queryRegistry(keyPath, valueName string) string {
 	return out
 }
 
-// collectUSBMassStorage checks whether the USB Mass Storage driver (USBSTOR) is
-// enabled via its service start type in the registry.
-// Group Policy / MDM sets Start=4 (SERVICE_DISABLED) to block removable drives.
+// collectUSBMassStorage reports whether USB mass storage is blocked. Two
+// mechanisms block it: the removable storage "All Removable Storage classes:
+// Deny all access" policy (Group Policy, or the MDM ADMX
+// RemovableStorageClasses_DenyAll_Access_2 the console sets), which lands as
+// RemovableStorageDevices Deny_All = 1, and the USBSTOR driver's service
+// Start = 4 (SERVICE_DISABLED). Either one is "disabled" (#653).
 func collectUSBMassStorage() string {
-	output, err := shared.RunCommand("reg", "query",
-		`HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR`, "/v", "Start")
-	if err != nil {
-		return "unknown"
+	denyAll := parseRegDWORD(
+		queryRegistry(`HKLM\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices`, "Deny_All"),
+		"Deny_All")
+	start := parseRegDWORD(
+		queryRegistry(`HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR`, "Start"),
+		"Start")
+	return usbStorageState(denyAll, start)
+}
+
+// usbStorageState combines the RemovableStorageDevices Deny_All policy and
+// the USBSTOR Start value (-1 when either is absent, as parseRegDWORD
+// returns). Deny_All = 1 blocks every removable storage class whatever
+// USBSTOR's Start is; otherwise Start decides.
+func usbStorageState(denyAll, start int) string {
+	if denyAll == 1 {
+		return "disabled"
 	}
-	return usbStorStartToState(parseRegDWORD(output, "Start"))
+	return usbStorStartToState(start)
 }
 
 // usbStorStartToState maps a USBSTOR service Start DWORD value to a state string.

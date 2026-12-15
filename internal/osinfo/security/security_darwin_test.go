@@ -673,6 +673,7 @@ func TestCollectUSBMassStorage(t *testing.T) {
 	cases := []struct {
 		name         string
 		responses    map[string]string
+		autoMaster   string // /etc/auto_master content; "" = unreadable
 		want         string
 		wantKextstat bool
 	}{
@@ -701,6 +702,27 @@ func TestCollectUSBMassStorage(t *testing.T) {
 			wantKextstat: true,
 		},
 		{
+			name:         "usb-storage-disable marker, kext still loaded",
+			responses:    map[string]string{darwinCmdKextstat: "com.apple.iokit.IOUSBMassStorageClass\n"},
+			autoMaster:   "+auto_master\t\t# Use directory service\n/net\t\t\t-hosts\t\t-nobrowse,hidefromfinder,nosuid\n# SentinelOps: USB mass storage disabled\n",
+			want:         "disabled",
+			wantKextstat: false,
+		},
+		{
+			name:         "auto_master without the marker",
+			responses:    map[string]string{darwinCmdKextstat: "com.apple.iokit.IOUSBMassStorageClass\n"},
+			autoMaster:   "+auto_master\t\t# Use directory service\n/home\t\t\tauto_home\t-nobrowse,hidefromfinder\n",
+			want:         "enabled",
+			wantKextstat: true,
+		},
+		{
+			name:         "MDM policy wins over the marker",
+			responses:    map[string]string{darwinCmdPlutil: `{"allowUSBRestricted":true}`},
+			autoMaster:   "# SentinelOps: USB mass storage disabled\n",
+			want:         "enabled",
+			wantKextstat: false,
+		},
+		{
 			name:         "everything fails",
 			responses:    map[string]string{},
 			want:         "unknown",
@@ -710,6 +732,11 @@ func TestCollectUSBMassStorage(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			calls := stubDarwinSecurityCommands(t, c.responses)
+			files := map[string]string{}
+			if c.autoMaster != "" {
+				files[autoMasterPath] = c.autoMaster
+			}
+			stubDarwinSecurityFS(t, nil, files)
 			if got := collectUSBMassStorage(); got != c.want {
 				t.Errorf("collectUSBMassStorage() = %q, want %q", got, c.want)
 			}

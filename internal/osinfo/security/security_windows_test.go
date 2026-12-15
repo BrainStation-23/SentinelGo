@@ -124,6 +124,29 @@ func TestUsbStorStartToState(t *testing.T) {
 	}
 }
 
+// Deny_All 1/0/missing × USBSTOR Start 3/4/missing (#653).
+func TestUsbStorageState(t *testing.T) {
+	cases := []struct {
+		denyAll, start int
+		want           string
+	}{
+		{1, 3, "disabled"}, // MDM / GPO deny-all, driver left alone
+		{1, 4, "disabled"},
+		{1, -1, "disabled"},
+		{0, 3, "enabled"},
+		{0, 4, "disabled"},
+		{0, -1, "unknown"},
+		{-1, 3, "enabled"},
+		{-1, 4, "disabled"},
+		{-1, -1, "unknown"},
+	}
+	for _, c := range cases {
+		if got := usbStorageState(c.denyAll, c.start); got != c.want {
+			t.Errorf("usbStorageState(%d, %d) = %q, want %q", c.denyAll, c.start, got, c.want)
+		}
+	}
+}
+
 func TestParseAVProductsJSON(t *testing.T) {
 	t.Run("array with one enabled product", func(t *testing.T) {
 		// productState 397568 = 0x61100: bits 12-15 = 1 (enabled), bits 4-7 = 0 (up-to-date)
