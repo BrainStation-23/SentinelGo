@@ -16,6 +16,7 @@ import (
 	"sentinelgo/internal/lockfile"
 	"sentinelgo/internal/logging"
 	"sentinelgo/internal/osinfo"
+	"sentinelgo/internal/osinfo/security"
 	"sentinelgo/internal/sanitize"
 	agentsvc "sentinelgo/internal/service/agent"
 	authsvc "sentinelgo/internal/service/auth"
@@ -32,6 +33,7 @@ var (
 	notifySignals     = signal.Notify
 	collectOSInfo     = osinfo.Collect
 	osInfoTimings     = osinfo.LastTimings
+	securityTimings   = security.LastTimings
 	newAgentLock      = func() *lockfile.LockFile { return lockfile.NewLockFile(lockfile.AgentLockName) }
 )
 

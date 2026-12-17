@@ -14,6 +14,7 @@ import (
 	"sentinelgo/internal/config"
 	"sentinelgo/internal/models"
 	"sentinelgo/internal/osinfo"
+	"sentinelgo/internal/osinfo/security"
 	"sentinelgo/internal/osinfo/shared"
 	servicessvc "sentinelgo/internal/service/services"
 	swsvc "sentinelgo/internal/service/software"
@@ -41,11 +42,13 @@ type debugDump struct {
 	CollectedAt string             `json:"collected_at"`
 	OSInfo      *shared.SystemInfo `json:"osinfo"`
 	// OSInfoTimings is how long each osinfo collector took (#677).
-	OSInfoTimings []osinfo.Timing      `json:"osinfo_timings,omitempty"`
-	Software      []swsvc.SoftwareInfo `json:"software"`
-	Services      []models.ServiceInfo `json:"services"`
-	AuditLogs     []models.AuditLog    `json:"auditlogs"`
-	DLP           *DLPStatus           `json:"dlp,omitempty"` // state only, never content
+	OSInfoTimings []osinfo.Timing `json:"osinfo_timings,omitempty"`
+	// SecurityTimings is how long each security check took (#680).
+	SecurityTimings []security.CheckTiming `json:"security_timings,omitempty"`
+	Software        []swsvc.SoftwareInfo   `json:"software"`
+	Services        []models.ServiceInfo   `json:"services"`
+	AuditLogs       []models.AuditLog      `json:"auditlogs"`
+	DLP             *DLPStatus             `json:"dlp,omitempty"` // state only, never content
 }
 
 // loadConfigBestEffort loads the config but never fails: a debug dump must work
@@ -141,6 +144,7 @@ func HandleDebugDump() {
 		AuditLogs:   collectAuditLogsLive(ctx, cfg),
 	}
 	dump.OSInfoTimings = osInfoTimings()
+	dump.SecurityTimings = securityTimings()
 	if cfg != nil {
 		st := dlpStatus(cfg)
 		dump.DLP = &st
