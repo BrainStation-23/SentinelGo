@@ -1,0 +1,1 @@
+- A panic in a hardware/OS inventory collector no longer crashes the agent, whether the inventory runs on its schedule or from the console's sync-inventory command; that collector's fields are left empty and the rest are still sent (#677).

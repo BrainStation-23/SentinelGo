@@ -13,6 +13,7 @@ import (
 	"sentinelgo/internal/auditlogs/parser"
 	"sentinelgo/internal/config"
 	"sentinelgo/internal/models"
+	"sentinelgo/internal/osinfo"
 	"sentinelgo/internal/osinfo/shared"
 	servicessvc "sentinelgo/internal/service/services"
 	swsvc "sentinelgo/internal/service/software"
@@ -37,12 +38,14 @@ var (
 // debugDump is the combined snapshot printed by -debug-dump. It mirrors exactly
 // what the agent collects (and would send), without uploading or persisting.
 type debugDump struct {
-	CollectedAt string               `json:"collected_at"`
-	OSInfo      *shared.SystemInfo   `json:"osinfo"`
-	Software    []swsvc.SoftwareInfo `json:"software"`
-	Services    []models.ServiceInfo `json:"services"`
-	AuditLogs   []models.AuditLog    `json:"auditlogs"`
-	DLP         *DLPStatus           `json:"dlp,omitempty"` // state only, never content
+	CollectedAt string             `json:"collected_at"`
+	OSInfo      *shared.SystemInfo `json:"osinfo"`
+	// OSInfoTimings is how long each osinfo collector took (#677).
+	OSInfoTimings []osinfo.Timing      `json:"osinfo_timings,omitempty"`
+	Software      []swsvc.SoftwareInfo `json:"software"`
+	Services      []models.ServiceInfo `json:"services"`
+	AuditLogs     []models.AuditLog    `json:"auditlogs"`
+	DLP           *DLPStatus           `json:"dlp,omitempty"` // state only, never content
 }
 
 // loadConfigBestEffort loads the config but never fails: a debug dump must work
@@ -137,6 +140,7 @@ func HandleDebugDump() {
 		Services:    collectServices(),
 		AuditLogs:   collectAuditLogsLive(ctx, cfg),
 	}
+	dump.OSInfoTimings = osInfoTimings()
 	if cfg != nil {
 		st := dlpStatus(cfg)
 		dump.DLP = &st
