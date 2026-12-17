@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"sentinelgo/internal/config"
@@ -167,5 +168,25 @@ func TestSyncInventoryHandler_GoroutineDoesNotLeak(t *testing.T) {
 	default:
 		// done was closed synchronously because the context was already cancelled
 		// and the goroutine may have run before or after — this is acceptable.
+	}
+}
+
+// A collector panic fails the task instead of crashing the agent (#677).
+func TestSyncInventoryHandler_CollectorPanicIsAnError(t *testing.T) {
+	origCollect := collectSysInfoFn
+	origUpdate := updateAgentInfoFn
+	defer func() {
+		collectSysInfoFn = origCollect
+		updateAgentInfoFn = origUpdate
+	}()
+	collectSysInfoFn = func(*config.Config) *shared.SystemInfo { panic("collector bug") }
+	updateAgentInfoFn = func(context.Context, *config.Config, *shared.SystemInfo) error {
+		t.Error("nothing must be uploaded after a collector panic")
+		return nil
+	}
+
+	_, err := (&syncInventoryHandler{}).Run(context.Background(), testInvCfg(t), taskstore.Task{})
+	if err == nil || !strings.Contains(err.Error(), "panicked") {
+		t.Fatalf("Run() error = %v, want a recovered panic", err)
 	}
 }

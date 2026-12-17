@@ -827,11 +827,14 @@ func handleAutoUpdate(ctx context.Context, cfg *config.Config, authSvc *authsvc.
 	return updater.CheckAndApplyWithRetry(ctx, cfg)
 }
 
-// collectTimeout caps the entire agent-info-update cycle (osinfo + RPC).
-// osinfo.Collect is synchronous and has no context parameter; without this
-// bound, a hung gopsutil call would leave task.Running=true indefinitely and
-// silently block every subsequent periodic tick.
-const collectTimeout = 90 * time.Second
+// collectTimeout caps the agent-info collection, and sendTimeout the upload
+// (including a 401 recovery and retry). They used to share 90 s, so a slow
+// collection left little time to send (#677). Without the cap a hung
+// collector would leave task.Running=true and block every later tick.
+const (
+	collectTimeout = 90 * time.Second
+	sendTimeout    = 2 * time.Minute
+)
 
 func handleAgentInfoUpdate(ctx context.Context, cfg *config.Config, authSvc *authsvc.Service) error {
 	// Sample on every tick, including ones that skip the upload, so the
@@ -848,26 +851,11 @@ func handleAgentInfoUpdate(ctx context.Context, cfg *config.Config, authSvc *aut
 
 	log.Printf("Running agent info update")
 
-	tctx, cancel := context.WithTimeout(ctx, collectTimeout)
-	defer cancel()
-
-	type result struct{ info *shared.SystemInfo }
-	ch := make(chan result, 1)
-	go func() { ch <- result{osinfo.CollectFor(cfg)} }()
-
-	var sysInfo *shared.SystemInfo
-	select {
-	case <-tctx.Done():
-		return fmt.Errorf("osinfo.Collect timed out after %v", collectTimeout)
-	case r := <-ch:
-		sysInfo = r.info
-	}
-
-	if sysInfo == nil {
-		// osinfo.Collect returns nil when host.Info() fails. Skip this cycle
-		// rather than dereferencing nil downstream (which panicked the task
-		// goroutine and, with no recover, killed the whole agent).
-		return fmt.Errorf("system info collection returned no data; skipping this cycle")
+	// Recovers a collector panic (#677) and bounds the collection; the upload
+	// gets its own budget below.
+	sysInfo, err := osinfo.CollectWithTimeout(ctx, cfg, collectTimeout)
+	if err != nil {
+		return fmt.Errorf("agent info: %w; skipping this cycle", err)
 	}
 
 	hash := sysInfoFingerprint(sysInfo)
@@ -887,6 +875,8 @@ func handleAgentInfoUpdate(ctx context.Context, cfg *config.Config, authSvc *aut
 	agentSvc := agentsvc.NewAgentService()
 	// Report a payload the server rejects (4xx) as an error: it must not
 	// count as the successful upload the update health check waits for.
+	tctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
 	sctx := rpcutil.ReportDroppedPayloads(tctx)
 	var sendErr error
 	if authSvc == nil {

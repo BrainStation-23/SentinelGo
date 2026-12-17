@@ -31,6 +31,7 @@ var (
 	logFatalf         = log.Fatalf
 	notifySignals     = signal.Notify
 	collectOSInfo     = osinfo.Collect
+	osInfoTimings     = osinfo.LastTimings
 	newAgentLock      = func() *lockfile.LockFile { return lockfile.NewLockFile(lockfile.AgentLockName) }
 )
 
