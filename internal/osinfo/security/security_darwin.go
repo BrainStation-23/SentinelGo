@@ -37,36 +37,71 @@ var knownAVApps = []struct {
 	{"/Library/Sophos Anti-Virus Extension", "Sophos AV"},
 }
 
+// collectSecurity runs its checks at the same time and times each one
+// (#682, as #680 did on Windows), then derives the summaries from their
+// results. Each check writes only its own variables; the Software Update
+// list (`softwareupdate -l`, which asks Apple's servers) is a check of its
+// own so its time shows in -debug-dump.
 func collectSecurity() shared.SecurityInfo {
-	profiles := collectFirewallProfiles()
+	var (
+		profiles      []shared.FirewallProfile
+		fwCheck       firewallCheck
+		avProducts    []shared.AntivirusProduct
+		coreIsolation shared.CoreIsolationInfo
+		secureBoot    string
+		ports         []shared.ListeningPort
+		usb           string
+		xprotect      string
+		mrtInstalled  bool
+		mrtDetails    shared.AntivirusDetails
+		edrXdr        shared.EDRXDRDetectionInfo
+		devEnc        shared.DeviceEncryptionInfo
+		hwSec         shared.HardwareSecurityInfo
+		idAccess      shared.IdentityAccessControlInfo
+		swUpdates     softwareUpdateList
+		comp          macCompliance
+	)
+	runChecks(append([]check{
+		{"software_update", func() { swUpdates = listSoftwareUpdates() }},
+		{"device_encryption", func() { devEnc = collectDeviceEncryption() }},
+		{"hardware_security", func() { hwSec = collectHardwareSecurity() }},
+		{"identity_access", func() { idAccess = collectIdentityAccess() }},
+		{"firewall", func() {
+			profiles = collectFirewallProfiles()
+			fwCheck = darwinFirewallCheck(profiles)
+		}},
+		{"antivirus", func() { avProducts = collectAV() }},
+		{"xprotect", func() { xprotect = detectXProtectVersion() }},
+		{"mrt", func() {
+			if mrtInstalled = detectMRTInstalled(); mrtInstalled {
+				mrtDetails = buildMRTDetails()
+			}
+		}},
+		{"core_isolation", func() { coreIsolation = collectCoreIsolation() }},
+		{"secure_boot", func() { secureBoot = collectSecureBoot() }},
+		{"listening_ports", func() { ports = collectListeningPorts() }},
+		{"usb_storage", func() { usb = collectUSBMassStorage() }},
+		{"edr", func() { edrXdr = collectEDRInfo() }},
+	}, comp.checks()...)...)
+
 	fwEnabled := anyFirewallEnabled(profiles)
-
-	avProducts := collectAV()
-	coreIsolation := collectCoreIsolation()
-	secureBoot := collectSecureBoot()
-	ports := collectListeningPorts()
-	usb := collectUSBMassStorage()
-
 	fwSec := collectFirewallSecurity(profiles)
 
 	avProtection := buildAVProtection(avProducts)
-	avProtection.XProtectVersion = detectXProtectVersion()
-	avProtection.MRTInstalled = detectMRTInstalled()
-	if avProtection.MRTInstalled {
-		avProtection.Products = append(avProtection.Products, buildMRTDetails())
+	avProtection.XProtectVersion = xprotect
+	avProtection.MRTInstalled = mrtInstalled
+	if mrtInstalled {
+		avProtection.Products = append(avProtection.Products, mrtDetails)
 	}
 
-	edrXdr := collectEDRInfo()
 	kernelHard := shared.KernelHardeningInfo{
 		MemoryIntegrityEnabled: false,
 		VBSEnabled:             false,
 		SIPEnabled:             coreIsolation.SIPEnabled,
 		USBMassStorageEnabled:  usb,
 	}
-	devEnc := collectDeviceEncryption()
-	hwSec := collectHardwareSecurity()
-	idAccess := collectIdentityAccessControl()
-	netExposure := analyzeNetworkExposure(ports, darwinFirewallCheck(profiles))
+	swUpdates.apply(&idAccess)
+	netExposure := analyzeNetworkExposure(ports, fwCheck)
 
 	posture := generatePostureSummary(fwSec, avProtection, edrXdr, devEnc, hwSec, idAccess, netExposure)
 
@@ -89,7 +124,7 @@ func collectSecurity() shared.SecurityInfo {
 		NetworkExposureAccess: netExposure,
 		PostureSummary:        posture,
 	}
-	applyCompliance(&info)
+	comp.apply(&info)
 	return info
 }
 
@@ -357,7 +392,18 @@ func hasT2Chip() bool {
 	return err == nil && t2ChipPattern.MatchString(out)
 }
 
+// collectIdentityAccessControl reads the identity settings and the Software
+// Update status one after the other. collectSecurity runs the two as
+// separate checks instead.
 func collectIdentityAccessControl() shared.IdentityAccessControlInfo {
+	id := collectIdentityAccess()
+	listSoftwareUpdates().apply(&id)
+	return id
+}
+
+// collectIdentityAccess reads Touch ID, the bootstrap token and the current
+// user's secure token; the patch fields are left to softwareUpdateList.
+func collectIdentityAccess() shared.IdentityAccessControlInfo {
 	var id shared.IdentityAccessControlInfo
 
 	id.TouchIDStatus = "Disabled"
@@ -382,24 +428,39 @@ func collectIdentityAccessControl() shared.IdentityAccessControlInfo {
 		}
 	}
 
-	// Query macOS Software Update status.
-	// Only mark Non-Compliant when a security-labelled update is listed.
-	// "Recommended" and "restart" appear in ordinary updates and must not
-	// trigger a false Non-Compliant result.
+	return id
+}
+
+// softwareUpdateList is the output of `softwareupdate -l`; ok is false when
+// it failed to run.
+type softwareUpdateList struct {
+	out string
+	ok  bool
+}
+
+func listSoftwareUpdates() softwareUpdateList {
+	out, err := darwinRunCommand("softwareupdate", "-l")
+	return softwareUpdateList{out: out, ok: err == nil}
+}
+
+// apply sets the patch fields of id from the Software Update list.
+// Only mark Non-Compliant when a security-labelled update is listed.
+// "Recommended" and "restart" appear in ordinary updates and must not
+// trigger a false Non-Compliant result.
+func (l softwareUpdateList) apply(id *shared.IdentityAccessControlInfo) {
 	id.PatchComplianceStatus = "Compliant"
 	id.RapidSecurityResponses = "Up to Date"
-	if out, err := darwinRunCommand("softwareupdate", "-l"); err == nil {
-		lower := strings.ToLower(out)
-		if strings.Contains(lower, "security") {
-			id.PatchComplianceStatus = "Non-Compliant"
-			// Only flag RSR as out of date for actual Rapid Security Responses.
-			if strings.Contains(lower, "rapid security") || strings.Contains(lower, "security response") {
-				id.RapidSecurityResponses = "Out of Date"
-			}
+	if !l.ok {
+		return
+	}
+	lower := strings.ToLower(l.out)
+	if strings.Contains(lower, "security") {
+		id.PatchComplianceStatus = "Non-Compliant"
+		// Only flag RSR as out of date for actual Rapid Security Responses.
+		if strings.Contains(lower, "rapid security") || strings.Contains(lower, "security response") {
+			id.RapidSecurityResponses = "Out of Date"
 		}
 	}
-
-	return id
 }
 
 // colonValues yields the trimmed, lower-cased key and value of every

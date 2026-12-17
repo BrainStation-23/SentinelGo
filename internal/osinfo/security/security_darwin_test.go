@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"sentinelgo/internal/osinfo/shared"
@@ -43,10 +44,20 @@ func stubDarwinSecurityCommands(t *testing.T, responses map[string]string) *[]st
 	t.Helper()
 	orig, origOut, origLookup := darwinRunCommand, darwinRunCommandOutput, darwinLookupBinary
 	darwinLookupBinary = fakeLookupBinary
-	var calls []string
+	// collectSecurity runs its checks at the same time (#682), so the
+	// runners are called from several goroutines.
+	var (
+		mu    sync.Mutex
+		calls []string
+	)
+	record := func(key string) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, key)
+	}
 	darwinRunCommand = func(name string, args ...string) (string, error) {
 		key := strings.Join(append([]string{name}, args...), " ")
-		calls = append(calls, key)
+		record(key)
 		if out, ok := responses[key]; ok {
 			return out, nil
 		}
@@ -54,7 +65,7 @@ func stubDarwinSecurityCommands(t *testing.T, responses map[string]string) *[]st
 	}
 	darwinRunCommandOutput = func(name string, args ...string) (string, int, error) {
 		key := strings.Join(append([]string{name}, args...), " ")
-		calls = append(calls, key)
+		record(key)
 		if out, ok := responses[key]; ok {
 			return out, 0, nil
 		}
@@ -830,3 +841,39 @@ func TestCollect_DarwinStubbed(t *testing.T) {
 }
 
 func strRef(s string) *string { return &s }
+
+// collectSecurity runs its checks at the same time and times each of them
+// (#682): the Software Update list, FileVault and SIP each wait until all
+// three have started, which never happens one after another.
+func TestCollectSecurity_RunsChecksTogether(t *testing.T) {
+	t.Setenv("USER", "")
+	t.Setenv("LOGNAME", "")
+	stubDarwinSecurityCommands(t, map[string]string{
+		"softwareupdate -l": "Software Update found the following new or updated software:\n* Label: Security Update 2026-004\n",
+		darwinCmdFdeStatus:  "FileVault is On.\n",
+		darwinCmdCsrutil:    "System Integrity Protection status: enabled.\n",
+	})
+	stubDarwinSecurityFS(t, nil, nil)
+	meet := rendezvous(t, "softwareupdate -l", darwinCmdFdeStatus, darwinCmdCsrutil)
+	run := darwinRunCommand
+	darwinRunCommand = func(name string, args ...string) (string, error) {
+		meet(strings.Join(append([]string{name}, args...), " "))
+		return run(name, args...)
+	}
+
+	info := collectSecurity()
+
+	assertCheckTimings(t, []string{
+		"software_update", "device_encryption", "hardware_security", "identity_access", "firewall",
+		"antivirus", "xprotect", "mrt", "core_isolation", "secure_boot", "listening_ports",
+		"usb_storage", "edr",
+		"screen_lock", "password_policy", "login_window", "remote_access", "patching",
+		"audit_logging", "time_sync", "backup", "app_control",
+	})
+	if id := info.IdentityAccessControl; id.PatchComplianceStatus != "Non-Compliant" || id.TouchIDStatus != "Disabled" {
+		t.Errorf("identity = %+v, want the security update from its own check", id)
+	}
+	if info.DeviceEncryption.EncryptionProvider != "FileVault" || info.CoreIsolation.SIPEnabled != "enabled" {
+		t.Errorf("encryption = %+v, SIP = %q", info.DeviceEncryption, info.CoreIsolation.SIPEnabled)
+	}
+}

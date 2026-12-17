@@ -12,15 +12,55 @@ import (
 // no pending_reboot or missing_updates: neither has a local source that
 // doesn't need a slow, networked `softwareupdate -l`.
 func applyCompliance(info *shared.SecurityInfo) {
-	info.ScreenLock = collectMacScreenLock()
-	info.PasswordPolicy = collectMacPasswordPolicy()
-	info.AutoLoginEnabled, info.GuestAccountEnabled = collectMacLoginWindow()
-	info.RemoteAccess = collectMacRemoteAccess()
-	info.Patching = collectMacPatching()
-	info.AuditLogging = collectMacAuditLogging()
-	info.TimeSync = collectMacTimeSync()
-	info.Backup = collectMacBackup()
-	info.ApplicationControl = collectMacAppControl()
+	var c macCompliance
+	for _, ch := range c.checks() {
+		ch.run()
+	}
+	c.apply(info)
+}
+
+// macCompliance holds the compliance telemetry while collectSecurity runs
+// its checks (#682); apply then fills the SecurityInfo keys.
+type macCompliance struct {
+	screenLock     *shared.ScreenLockInfo
+	passwordPolicy *shared.PasswordPolicyInfo
+	autoLogin      *bool
+	guest          *bool
+	remoteAccess   *shared.RemoteAccessInfo
+	patching       *shared.PatchingInfo
+	auditLogging   *shared.AuditLoggingInfo
+	timeSync       *shared.TimeSyncInfo
+	backup         *shared.BackupInfo
+	appControl     *shared.ApplicationControlInfo
+}
+
+// checks returns the compliance reads, none of which needs another's
+// result. Each writes only its own fields of c.
+func (c *macCompliance) checks() []check {
+	return []check{
+		{"screen_lock", func() { c.screenLock = collectMacScreenLock() }},
+		{"password_policy", func() { c.passwordPolicy = collectMacPasswordPolicy() }},
+		{"login_window", func() { c.autoLogin, c.guest = collectMacLoginWindow() }},
+		{"remote_access", func() { c.remoteAccess = collectMacRemoteAccess() }},
+		{"patching", func() { c.patching = collectMacPatching() }},
+		{"audit_logging", func() { c.auditLogging = collectMacAuditLogging() }},
+		{"time_sync", func() { c.timeSync = collectMacTimeSync() }},
+		{"backup", func() { c.backup = collectMacBackup() }},
+		{"app_control", func() { c.appControl = collectMacAppControl() }},
+	}
+}
+
+// apply fills the compliance telemetry keys of info once the checks have run.
+func (c *macCompliance) apply(info *shared.SecurityInfo) {
+	info.ScreenLock = c.screenLock
+	info.PasswordPolicy = c.passwordPolicy
+	info.AutoLoginEnabled, info.GuestAccountEnabled = c.autoLogin, c.guest
+	info.RemoteAccess = c.remoteAccess
+	info.Patching = c.patching
+	info.AuditLogging = c.auditLogging
+	info.TimeSync = c.timeSync
+	info.Backup = c.backup
+	info.ApplicationControl = c.appControl
 }
 
 // collectMacAppControl reports Gatekeeper. spctl exits 1 when assessments
