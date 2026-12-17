@@ -69,7 +69,7 @@ func CollectFor(cfg *config.Config) *shared.SystemInfo {
 		AgentVersion: cfg.CurrentVersion,
 	}
 
-	timings := runSteps(si, collectSteps(cfg), collectWorkers)
+	timings := runSteps(si, collectStepsFn(cfg), collectWorkers)
 	logTimings(time.Since(start), timings)
 	setLastTimings(timings)
 	return si
@@ -78,6 +78,10 @@ func CollectFor(cfg *config.Config) *shared.SystemInfo {
 // collectWorkers is how many collectors run at once. A few, not all: on
 // Windows most of them start a PowerShell process. A var so tests can change it.
 var collectWorkers = 4
+
+// collectStepsFn is collectSteps; tests replace it to run CollectFor without
+// the real collectors.
+var collectStepsFn = collectSteps
 
 // step is one collector. run writes only the SystemInfo fields it owns, so
 // steps can run concurrently.

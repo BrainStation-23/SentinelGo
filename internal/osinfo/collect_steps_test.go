@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -159,5 +160,71 @@ func TestCollectFor_LiveTimings(t *testing.T) {
 				t.Logf("  %-18s %6dms panicked=%v", tm.Name, tm.Millis, tm.Panicked)
 			}
 		}
+	}
+}
+
+// useFakeSteps makes CollectFor run steps instead of the real collectors.
+func useFakeSteps(t *testing.T, steps []step) {
+	t.Helper()
+	prev := collectStepsFn
+	collectStepsFn = func(*config.Config) []step { return steps }
+	t.Cleanup(func() { collectStepsFn = prev })
+}
+
+// CollectFor fills the host fields, runs the steps and keeps their timings.
+func TestCollectFor_RunsStepsAndKeepsTimings(t *testing.T) {
+	useFakeSteps(t, fakeSteps(0))
+	si := CollectFor(&config.Config{CurrentVersion: "v9.9.9"})
+	if si == nil {
+		t.Skip("host.Info failed on this machine")
+	}
+	if si.AgentVersion != "v9.9.9" || si.Hostname == "" || si.SerialNumber != "SN1" || si.AssetTag != "tag" {
+		t.Fatalf("CollectFor = %+v, want the host fields, the version and the steps' fields", si)
+	}
+	timings := LastTimings()
+	if len(timings) != len(fakeSteps(0)) || timings[0].Name != "a" {
+		t.Fatalf("LastTimings() = %+v, want the six fake steps in order", timings)
+	}
+	if CollectFor(nil) == nil {
+		t.Fatal("CollectFor(nil) = nil, want an empty config to be used")
+	}
+}
+
+func TestCollectWithTimeout(t *testing.T) {
+	useFakeSteps(t, fakeSteps(0))
+	si, err := CollectWithTimeout(context.Background(), &config.Config{}, time.Minute)
+	if err != nil {
+		if si == nil && strings.Contains(err.Error(), "no data") {
+			t.Skip("host.Info failed on this machine")
+		}
+		t.Fatalf("CollectWithTimeout: %v", err)
+	}
+	if si.SerialNumber != "SN1" {
+		t.Fatalf("CollectWithTimeout = %+v, want the steps' fields", si)
+	}
+
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	useFakeSteps(t, []step{{"hang", func(*shared.SystemInfo) { <-block }}})
+	if _, err := CollectWithTimeout(context.Background(), &config.Config{}, 20*time.Millisecond); !errors.Is(err, ErrCollectTimeout) {
+		t.Fatalf("hung collector: err = %v, want ErrCollectTimeout", err)
+	}
+}
+
+// Every real collector runs once without a panic. Under -short it runs only
+// on Linux, where the collectors read /proc and /sys and finish in seconds;
+// on Windows and macOS many start PowerShell or system_profiler.
+func TestCollectSteps_RealCollectorsRun(t *testing.T) {
+	if testing.Short() && runtime.GOOS != "linux" {
+		t.Skip("runs every collector on this machine")
+	}
+	var si shared.SystemInfo
+	for _, tm := range runSteps(&si, collectSteps(&config.Config{}), collectWorkers) {
+		if tm.Panicked {
+			t.Errorf("collector %s panicked", tm.Name)
+		}
+	}
+	if si.OSInformation.OSName == "" {
+		t.Error("os_information left empty")
 	}
 }

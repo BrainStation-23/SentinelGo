@@ -836,6 +836,9 @@ const (
 	sendTimeout    = 2 * time.Minute
 )
 
+// collectAgentInfo collects the agent-info payload; tests replace it.
+var collectAgentInfo = osinfo.CollectWithTimeout
+
 func handleAgentInfoUpdate(ctx context.Context, cfg *config.Config, authSvc *authsvc.Service) error {
 	// Sample on every tick, including ones that skip the upload, so the
 	// window covers all the time since the last successful upload.
@@ -853,7 +856,7 @@ func handleAgentInfoUpdate(ctx context.Context, cfg *config.Config, authSvc *aut
 
 	// Recovers a collector panic (#677) and bounds the collection; the upload
 	// gets its own budget below.
-	sysInfo, err := osinfo.CollectWithTimeout(ctx, cfg, collectTimeout)
+	sysInfo, err := collectAgentInfo(ctx, cfg, collectTimeout)
 	if err != nil {
 		return fmt.Errorf("agent info: %w; skipping this cycle", err)
 	}
