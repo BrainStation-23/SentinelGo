@@ -65,9 +65,11 @@ const (
 	rolledBackMarkerName = "update_rolledback_marker.json"
 )
 
-// Health check timing. HealthWindow covers a restart, sign-in, the startup
-// update check's jitter (up to 5 min, it runs before agent-info-update) and
-// the agent-info collection (up to 90 s).
+// Health check timing. HealthWindow covers a restart, sign-in and the first
+// agent-info upload. That upload runs first at start, in parallel with the
+// software and services uploads (#673), so it needs about the agent-info
+// collection (up to 90 s) plus one upload; the startup update check waits for
+// it (#675) and the auto-update task has no startup run (#674).
 const (
 	HealthWindow       = 10 * time.Minute
 	MaxBootAttempts    = 3

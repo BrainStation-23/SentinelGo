@@ -358,7 +358,16 @@ func countingRPCServer(t *testing.T, status int, hits *int64) *httptest.Server {
 	return srv
 }
 
+// shortOnlineWait makes StartupUpdateCheck's wait for connectivity short.
+func shortOnlineWait(t *testing.T, retry, wait time.Duration) {
+	t.Helper()
+	prevRetry, prevWait := startupOnlineRetry, startupOnlineWait
+	startupOnlineRetry, startupOnlineWait = retry, wait
+	t.Cleanup(func() { startupOnlineRetry, startupOnlineWait = prevRetry, prevWait })
+}
+
 func TestStartupUpdateCheck_NoConnectivitySkips(t *testing.T) {
+	shortOnlineWait(t, time.Millisecond, 0)
 	fakeDial(t, false)
 	var hits int64
 	srv := countingRPCServer(t, http.StatusOK, &hits)
@@ -377,9 +386,61 @@ func TestStartupUpdateCheck_HTTPFailureSkips(t *testing.T) {
 	url := srv.URL
 	srv.Close()
 	fakeDial(t, false, "127.0.0.1:443")
+	shortOnlineWait(t, time.Millisecond, 0)
 
 	if err := StartupUpdateCheck(t.Context(), &config.Config{SupabaseURL: url, SupabaseKey: "k"}); err != nil {
 		t.Fatalf("StartupUpdateCheck() error: %v", err)
+	}
+}
+
+// A device that starts offline checks once it comes online (#674).
+func TestStartupUpdateCheck_WaitsForConnectivity(t *testing.T) {
+	shortOnlineWait(t, time.Millisecond, time.Minute)
+	var dials int64
+	prev := dialTimeout
+	dialTimeout = func(network, addr string, _ time.Duration) (net.Conn, error) {
+		// The first attempt tries all three endpoints and fails.
+		if atomic.AddInt64(&dials, 1) <= 3 {
+			return nil, errors.New("dial refused")
+		}
+		c, other := net.Pipe()
+		_ = other.Close()
+		return c, nil
+	}
+	t.Cleanup(func() { dialTimeout = prev })
+	var hits int64
+	srv := countingRPCServer(t, http.StatusOK, &hits)
+
+	if err := StartupUpdateCheck(t.Context(), &config.Config{SupabaseURL: srv.URL, SupabaseKey: "k"}); err != nil {
+		t.Fatalf("StartupUpdateCheck() error: %v", err)
+	}
+	if atomic.LoadInt64(&dials) < 4 {
+		t.Errorf("dials = %d, want a retry after the failed first attempt", dials)
+	}
+	if hits != 1 {
+		t.Errorf("RPC hits = %d, want 1 once online", hits)
+	}
+}
+
+func TestStartupUpdateCheck_OfflineStopsOnCancel(t *testing.T) {
+	shortOnlineWait(t, time.Hour, 2*time.Hour)
+	fakeDial(t, false)
+	var hits int64
+	srv := countingRPCServer(t, http.StatusOK, &hits)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- StartupUpdateCheck(ctx, &config.Config{SupabaseURL: srv.URL, SupabaseKey: "k"}) }()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("StartupUpdateCheck() error: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("StartupUpdateCheck did not return after cancel")
+	}
+	if hits != 0 {
+		t.Errorf("RPC hits = %d, want 0", hits)
 	}
 }
 

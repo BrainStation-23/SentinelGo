@@ -15,16 +15,6 @@ long-lived agent process (`cmd/sentinelgo`), driven by a generic task
 `Scheduler` (`internal/scheduler/scheduler.go`). The closest thing to a
 heartbeat is the `agent-info-update` task (inventory upload).
 
-## Known discrepancy in the source
-
-`AgentInfoUpdateInterval`'s own doc-comment says the default is `1h`
-("how often to push inventory to Supabase") — `internal/config/config.go:95`.
-But `Load()` (`config.go:214`) and the getter's zero-value fallback
-(`config.go:165-170`) both actually set `5 * time.Minute`. This document
-follows the code's real behavior (5-minute tick, 1-hour forced-resend
-ceiling), not the comment. Worth fixing the comment or the default, whichever
-was intended.
-
 ## Scheduled tasks and default intervals
 
 | Task | Default interval | Config field | Notes |
@@ -33,8 +23,13 @@ was intended.
 | `agent-info-update` (heartbeat/inventory) | 5 min | `AgentInfoUpdateInterval` | Only *sends* if changed or ≥1h since last send |
 | `software-sync` | 5 min | `UpdateInterval` | |
 | `services-collect` | 5 min | `ServicesUpdateInterval` | |
-| `auto-update` | 1 hr (+ up to 5 min jitter) | `AutoUpdateInterval` | Metadata check only; binary fetch is conditional |
+| `auto-update` | 1 hr (+ up to 5 min jitter) | `AutoUpdateInterval` | Metadata check only; binary fetch is conditional. No run at start: the startup update check covers it |
 | audit-log flush | 5 min | `LogFlushInterval` | Plus a continuous real-time stream (not on a tick) |
+
+At start, `agent-info-update`, `software-sync` and `services-collect` run
+first, in parallel; the other tasks' first runs follow in registration order
+(`InitialRun` in `internal/scheduler/scheduler.go`). The startup update check
+waits until the first inventory is accepted, at most 2 minutes.
 
 Sources: `internal/scheduler/scheduler.go:477-511` (`CreateDefaultTasks`),
 `internal/main_integration.go:166-216`, `internal/config/config.go:207-226`.

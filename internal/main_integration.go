@@ -37,6 +37,7 @@ import (
 	swsvc "sentinelgo/internal/service/software"
 	tasksvc "sentinelgo/internal/service/task"
 	"sentinelgo/internal/service/task/native"
+	"sentinelgo/internal/startup"
 	"sentinelgo/internal/store"
 	"sentinelgo/internal/supabase"
 	"sentinelgo/internal/updater"
@@ -151,6 +152,7 @@ var ErrConfigInvalid = errors.New("configuration validation failed")
 // so the ordering is explicit and individually testable.
 func (mi *MainIntegration) Start(ctx context.Context) error {
 	mi.runCtx = ctx
+	startup.Begin()
 	mi.logStartup()
 
 	// Point the emergency log at the runtime directory (sibling of config.json)
@@ -248,14 +250,32 @@ func (mi *MainIntegration) logStartup() {
 	log.Printf("DLP enabled: %v", mi.cfg.DLPEnabled)
 }
 
+// startupUpdateWait caps how long the startup update check waits for the
+// first inventory upload to be accepted (#675). A var so tests can shorten it.
+var startupUpdateWait = 2 * time.Minute
+
 // maybeStartupUpdateCheck performs an async startup update check when
 // auto-update is enabled. Failures are logged but do not block startup.
+//
+// It first waits until the first hardware/OS inventory upload is accepted, or
+// startupUpdateWait passes (#675): applying an update restarts the agent, and
+// would otherwise drop the first inventory of this start. On a binary that was
+// just self-updated, that upload is also its health check (#503).
 func (mi *MainIntegration) maybeStartupUpdateCheck(ctx context.Context) {
 	if !mi.cfg.AutoUpdate {
 		return
 	}
-	log.Println("Auto-update is enabled, performing startup update check...")
+	log.Println("Auto-update is enabled, performing startup update check once the first inventory is sent...")
 	go func() {
+		timer := time.NewTimer(startupUpdateWait)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-startup.InventoryAccepted():
+		case <-timer.C:
+			log.Printf("Startup update check: no inventory accepted within %v; checking now", startupUpdateWait)
+		}
 		if err := startupUpdateCheck(ctx, mi.cfg); err != nil {
 			log.Printf("Startup update check failed: %v", err)
 		}
@@ -301,6 +321,7 @@ func (mi *MainIntegration) configureScheduledTasks() error {
 			tasks[i].Interval = mi.cfg.GetAgentInfoUpdateInterval()
 		case "software-sync":
 			tasks[i].Interval = mi.cfg.GetSoftwareInfoUpdateInterval()
+			tasks[i].InitialRun = scheduler.InitialRunFirst // #673
 			if h := mi.softwareSyncHandler(); h != nil {
 				tasks[i].Handler = h
 			}
@@ -341,10 +362,11 @@ func (mi *MainIntegration) buildServicesTask() *scheduler.Task {
 	mi.servicesStore = svcStore
 
 	return &scheduler.Task{
-		Name:     "services-collect",
-		Interval: mi.cfg.GetServicesUpdateInterval(),
-		Enabled:  mi.cfg.ServicesSyncEnabled,
-		Handler:  mi.servicesCollectHandler(svcStore),
+		Name:       "services-collect",
+		Interval:   mi.cfg.GetServicesUpdateInterval(),
+		Enabled:    mi.cfg.ServicesSyncEnabled,
+		Handler:    mi.servicesCollectHandler(svcStore),
+		InitialRun: scheduler.InitialRunFirst, // #673
 	}
 }
 
@@ -382,19 +404,26 @@ func (mi *MainIntegration) servicesCollectHandler(svcStore *store.ServicesStore)
 			log.Printf("services-collect: prune stale entries: %v", err)
 		}
 
+		var skipped bool
 		send := func() error {
-			_, err := svc.SendByRPCIfChanged(ctx, cfg.DeviceID, list, cfg)
+			var err error
+			skipped, err = svc.SendByRPCIfChanged(ctx, cfg.DeviceID, list, cfg)
 			return err
 		}
 		if authSvc != nil {
 			send = func() error {
 				return authSvc.DoWithAuthRetry(ctx, cfg, func() error {
-					_, err := svc.SendByRPCIfChanged(ctx, cfg.DeviceID, list, cfg)
+					var err error
+					skipped, err = svc.SendByRPCIfChanged(ctx, cfg.DeviceID, list, cfg)
 					return err
 				})
 			}
 		}
-		return send()
+		if err := send(); err != nil {
+			return err
+		}
+		startup.Uploaded(startup.KindServices, skipped)
+		return nil
 	}
 }
 
@@ -438,19 +467,26 @@ func (mi *MainIntegration) softwareSyncHandler() scheduler.TaskHandler {
 			return nil
 		}
 
+		var skipped bool
 		send := func() error {
-			_, err := svc.SyncCatalog(ctx, swStore, cfg.DeviceID, list, complete, cfg)
+			var err error
+			skipped, err = svc.SyncCatalog(ctx, swStore, cfg.DeviceID, list, complete, cfg)
 			return err
 		}
 		if authSvc != nil {
 			send = func() error {
 				return authSvc.DoWithAuthRetry(ctx, cfg, func() error {
-					_, err := svc.SyncCatalog(ctx, swStore, cfg.DeviceID, list, complete, cfg)
+					var err error
+					skipped, err = svc.SyncCatalog(ctx, swStore, cfg.DeviceID, list, complete, cfg)
 					return err
 				})
 			}
 		}
-		return send()
+		if err := send(); err != nil {
+			return err
+		}
+		startup.Uploaded(startup.KindSoftware, skipped)
+		return nil
 	}
 }
 

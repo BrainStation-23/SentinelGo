@@ -8,7 +8,7 @@ every call re-reads everything from the host.
 > **See also:** the consumer that actually uploads the result,
 > [`internal/service/agent`](../internal/service/agent), which calls
 > `osinfo.Collect()` on the `agent_info_update_interval` cadence
-> (default 1h — see [`docs/02`](02-config-module.md)). The
+> (default 5m — see [`docs/02`](02-config-module.md)). The
 > upload path is described in
 > [`docs/08-project-overview.md`](08-project-overview.md).
 
@@ -89,7 +89,7 @@ A single call touches, roughly in this order:
 
 The whole call typically takes 200-600 ms on a modern host, dominated
 by `osquery` / `system_profiler` / `wmic` invocations. It is run on
-the `agent_info_update_interval` (default 1h), not on every
+the `agent_info_update_interval` (default 5m), not on every
 heartbeat, to keep the per-tick overhead bounded.
 
 ## Where the result goes

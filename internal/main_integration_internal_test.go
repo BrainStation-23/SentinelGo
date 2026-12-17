@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"sentinelgo/internal/config"
+	"sentinelgo/internal/scheduler"
 	authsvc "sentinelgo/internal/service/auth"
 )
 
@@ -101,6 +102,44 @@ func TestBuildServicesTask_ReturnsConfiguredTask(t *testing.T) {
 	}
 	if mi.servicesStore == nil {
 		t.Error("buildServicesTask() should have set mi.servicesStore")
+	}
+	if task.InitialRun != scheduler.InitialRunFirst {
+		t.Error("services-collect should run first at start (#673)")
+	}
+}
+
+// configureScheduledTasks runs the inventory uploads first at start (#673)
+// and gives auto-update no startup run (#674).
+func TestConfigureScheduledTasks_StartupModes(t *testing.T) {
+	var tasks []*scheduler.Task
+	orig := defaultTasks
+	defaultTasks = func() []*scheduler.Task {
+		tasks = scheduler.CreateDefaultTasks()
+		return tasks
+	}
+	t.Cleanup(func() { defaultTasks = orig })
+
+	cfg := miTestConfig(t)
+	cfg.SoftwareSyncEnabled = false // keep the default handler; no catalog file
+	mi := NewMainIntegration(cfg)
+	if err := mi.configureScheduledTasks(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if mi.servicesStore != nil {
+			_ = mi.servicesStore.Close()
+		}
+	})
+	want := map[string]scheduler.InitialRun{
+		"agent-info-update": scheduler.InitialRunFirst,
+		"software-sync":     scheduler.InitialRunFirst,
+		"auto-update":       scheduler.InitialRunSkip,
+		"token-refresh":     scheduler.InitialRunQueued,
+	}
+	for _, task := range tasks {
+		if w, ok := want[task.Name]; ok && task.InitialRun != w {
+			t.Errorf("%s: InitialRun = %v, want %v", task.Name, task.InitialRun, w)
+		}
 	}
 }
 

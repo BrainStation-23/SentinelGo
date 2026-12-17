@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,6 +25,7 @@ import (
 	authsvc "sentinelgo/internal/service/auth"
 	"sentinelgo/internal/service/rpcutil"
 	swsvc "sentinelgo/internal/service/software"
+	"sentinelgo/internal/startup"
 	"sentinelgo/internal/updater"
 )
 
@@ -144,6 +146,28 @@ func stableSecurityInfo(sec shared.SecurityInfo) shared.SecurityInfo {
 	return sec
 }
 
+// InitialRun says how the scheduler runs a task once at start (#673, #674).
+type InitialRun int
+
+const (
+	// InitialRunQueued (the default) runs the task in the startup queue, one
+	// task after another in registration order (dependencies first).
+	InitialRunQueued InitialRun = iota
+	// InitialRunFirst runs the task at once, in parallel with the other
+	// InitialRunFirst tasks, before the startup queue. For the inventory
+	// uploads, so the console sees a device as soon as it starts. A task with
+	// Dependencies runs queued instead, after its dependencies.
+	InitialRunFirst
+	// InitialRunSkip gives the task no startup run: it first runs on its
+	// first periodic tick.
+	InitialRunSkip
+)
+
+// firstGroupWait caps how long the startup queue waits for the
+// InitialRunFirst tasks, so a hung collector can't hold back the rest. A var
+// so tests can shorten it.
+var firstGroupWait = 2 * time.Minute
+
 // Task represents a scheduled task with dependencies
 type Task struct {
 	Name         string
@@ -152,6 +176,8 @@ type Task struct {
 	Handler      TaskHandler
 	Running      atomic.Bool
 	Enabled      bool
+	// InitialRun says how the task runs once at start; the zero value queues it.
+	InitialRun InitialRun
 
 	// lastRun is the completion time of the most recent run as Unix nanoseconds
 	// (0 = never run). It is written by task goroutines and read by
@@ -192,12 +218,15 @@ type TaskHandler func(ctx context.Context, cfg *config.Config, authSvc *authsvc.
 
 // Scheduler manages centralized task execution with dependencies
 type Scheduler struct {
-	tasks     map[string]*Task
-	taskOrder []string // Execution order based on dependencies
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	mu        sync.RWMutex
-	running   atomic.Bool
+	tasks map[string]*Task
+	// registered lists task names in AddTask order. The startup order is built
+	// from it, not from the tasks map, whose iteration order is random.
+	registered []string
+	taskOrder  []string // Execution order based on dependencies
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	mu         sync.RWMutex
+	running    atomic.Bool
 	// started is set (under mu) by the first Start and never cleared. Once set,
 	// tasks and taskOrder are frozen: the scheduler goroutines read them without
 	// the lock, so AddTask rejects further additions.
@@ -281,17 +310,20 @@ func (s *Scheduler) AddTask(task *Task) error {
 	}
 
 	s.tasks[task.Name] = task
+	s.registered = append(s.registered, task.Name)
 
 	// Recalculate task order based on dependencies
 	if err := s.calculateTaskOrder(); err != nil {
 		delete(s.tasks, task.Name)
+		s.registered = s.registered[:len(s.registered)-1]
 		return err
 	}
 
 	return nil
 }
 
-// calculateTaskOrder determines execution order based on dependencies
+// calculateTaskOrder determines the startup order: registration order, with
+// each task's dependencies moved ahead of it. The same on every start.
 func (s *Scheduler) calculateTaskOrder() error {
 	visited := make(map[string]bool)
 	visiting := make(map[string]bool)
@@ -327,7 +359,7 @@ func (s *Scheduler) calculateTaskOrder() error {
 		return nil
 	}
 
-	for name := range s.tasks {
+	for _, name := range s.orderedNames() {
 		if !visited[name] {
 			if err := visit(name); err != nil {
 				return err
@@ -337,6 +369,27 @@ func (s *Scheduler) calculateTaskOrder() error {
 
 	s.taskOrder = order
 	return nil
+}
+
+// orderedNames returns the task names in registration order, followed by any
+// task put in the map without AddTask (tests do), sorted by name.
+func (s *Scheduler) orderedNames() []string {
+	names := make([]string, 0, len(s.tasks))
+	seen := make(map[string]bool, len(s.tasks))
+	for _, name := range s.registered {
+		if _, ok := s.tasks[name]; ok && !seen[name] {
+			names = append(names, name)
+			seen[name] = true
+		}
+	}
+	var rest []string
+	for name := range s.tasks {
+		if !seen[name] {
+			rest = append(rest, name)
+		}
+	}
+	sort.Strings(rest)
+	return append(names, rest...)
 }
 
 // Start begins the scheduler execution
@@ -407,48 +460,101 @@ func observeTaskResult(t *Task, err error) {
 	}
 }
 
-// runInitialTasks executes all enabled tasks once in dependency order using a
-// single background goroutine so the ordering is respected without blocking
-// Scheduler.Start. If a task fails its LastRun is still recorded so dependent
-// tasks are not permanently blocked by a one-off failure.
+// runsFirst reports whether t's startup run belongs to the parallel group
+// that runs before the startup queue.
+func runsFirst(t *Task) bool {
+	return t.InitialRun == InitialRunFirst && len(t.Dependencies) == 0
+}
+
+// runInitialTasks runs every enabled task once at start, in the background so
+// Scheduler.Start returns at once:
+//
+//  1. The InitialRunFirst tasks (the inventory uploads) start together, each
+//     in its own goroutine.
+//  2. The startup queue waits for them, at most firstGroupWait, then runs the
+//     remaining tasks one after another in taskOrder.
+//
+// InitialRunSkip tasks get no startup run. If a task fails its LastRun is
+// still recorded so dependent tasks are not permanently blocked by a one-off
+// failure.
 func (s *Scheduler) runInitialTasks(ctx context.Context, cfg *config.Config, authSvc *authsvc.Service) {
+	var first sync.WaitGroup
+	for _, taskName := range s.taskOrder {
+		task := s.tasks[taskName]
+		if !runsFirst(task) || !task.Enabled {
+			continue
+		}
+		first.Add(1)
+		s.wg.Add(1)
+		go func(name string, t *Task) {
+			defer s.wg.Done()
+			defer first.Done()
+			s.runInitialTask(ctx, cfg, authSvc, name, t)
+		}(taskName, task)
+	}
+	firstDone := make(chan struct{})
+	go func() {
+		first.Wait()
+		close(firstDone)
+	}()
+
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		log.Printf("Running initial tasks in dependency order")
+		timer := time.NewTimer(firstGroupWait)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-firstDone:
+		case <-timer.C:
+			log.Printf("Startup: inventory tasks still running after %v; starting the other tasks", firstGroupWait)
+		}
 
+		log.Printf("Running initial tasks in dependency order")
 		for _, taskName := range s.taskOrder {
 			select {
 			case <-ctx.Done():
 				return
 			default:
 			}
-
 			task := s.tasks[taskName]
-			if !task.Enabled {
-				log.Printf("Task %s is disabled, skipping initial run", taskName)
+			switch {
+			case runsFirst(task):
+				continue // started above
+			case task.InitialRun == InitialRunSkip:
+				log.Printf("Task %s has no startup run; it first runs on its first periodic tick", taskName)
 				continue
 			}
-
-			if !task.Running.CompareAndSwap(false, true) {
-				log.Printf("Task %s is already running, skipping initial run", taskName)
-				continue
-			}
-
-			log.Printf("Running initial task: %s", taskName)
-			err := runTaskHandler(ctx, taskName, task.Handler, cfg, authSvc)
-			if err != nil {
-				log.Printf("Initial task %s failed: %v", taskName, err)
-			} else {
-				log.Printf("Initial task %s completed successfully", taskName)
-			}
-			observeTaskResult(task, err)
-			// Always record LastRun so dependent tasks are not permanently
-			// blocked by a failure in this dependency.
-			task.recordRun(time.Now())
-			task.Running.Store(false)
+			s.runInitialTask(ctx, cfg, authSvc, taskName, task)
 		}
 	}()
+}
+
+// runInitialTask runs one task's startup run, unless it is disabled or
+// already running.
+func (s *Scheduler) runInitialTask(ctx context.Context, cfg *config.Config, authSvc *authsvc.Service, taskName string, task *Task) {
+	if !task.Enabled {
+		log.Printf("Task %s is disabled, skipping initial run", taskName)
+		return
+	}
+	if !task.Running.CompareAndSwap(false, true) {
+		log.Printf("Task %s is already running, skipping initial run", taskName)
+		return
+	}
+
+	log.Printf("Running initial task: %s", taskName)
+	err := runTaskHandler(ctx, taskName, task.Handler, cfg, authSvc)
+	if err != nil {
+		log.Printf("Initial task %s failed: %v", taskName, err)
+	} else {
+		log.Printf("Initial task %s completed successfully", taskName)
+	}
+	observeTaskResult(task, err)
+	// Always record LastRun so dependent tasks are not permanently
+	// blocked by a failure in this dependency.
+	task.recordRun(time.Now())
+	task.Running.Store(false)
 }
 
 // setupPeriodicTickers starts one ticker per enabled task with a positive
@@ -658,6 +764,10 @@ func CreateDefaultTasks() []*Task {
 			Dependencies: []string{},
 			Handler:      handleAutoUpdate,
 			Enabled:      true,
+			// No startup run (#674): MainIntegration's startup update check
+			// already checks at start, and this handler's 0-5 min jitter
+			// would hold back every task queued behind it.
+			InitialRun: InitialRunSkip,
 		},
 		{
 			Name:         "agent-info-update",
@@ -665,6 +775,7 @@ func CreateDefaultTasks() []*Task {
 			Dependencies: []string{},
 			Handler:      handleAgentInfoUpdate,
 			Enabled:      true,
+			InitialRun:   InitialRunFirst, // #673: inventory goes out first
 		},
 		{
 			Name:         "software-sync",
@@ -818,6 +929,7 @@ var retireImportsFn = func(cfg *config.Config) error {
 func afterAgentInfoSend(cfg *config.Config, sendErr error) error {
 	switch {
 	case sendErr == nil:
+		startup.Uploaded(startup.KindAgentInfo, false)
 		confirmHealthyFn(cfg)
 		// After the update is confirmed: a rollback still finds the
 		// previous version's config until then. A failure is retried on
@@ -858,19 +970,26 @@ func handleSoftwareSync(ctx context.Context, cfg *config.Config, authSvc *authsv
 
 	log.Printf("Software sync: %s items collected", sanitize.ForLog(fmt.Sprintf("%d", len(freshList))))
 
+	var skipped bool
 	sendSoftware := func() error {
-		_, err := svc.SendByRPCIfChanged(ctx, cfg.DeviceID, freshList, cfg)
+		var err error
+		skipped, err = svc.SendByRPCIfChanged(ctx, cfg.DeviceID, freshList, cfg)
 		return err
 	}
 	if authSvc != nil {
 		sendSoftware = func() error {
 			return authSvc.DoWithAuthRetry(ctx, cfg, func() error {
-				_, err := svc.SendByRPCIfChanged(ctx, cfg.DeviceID, freshList, cfg)
+				var err error
+				skipped, err = svc.SendByRPCIfChanged(ctx, cfg.DeviceID, freshList, cfg)
 				return err
 			})
 		}
 	}
-	return sendSoftware()
+	if err := sendSoftware(); err != nil {
+		return err
+	}
+	startup.Uploaded(startup.KindSoftware, skipped)
+	return nil
 }
 
 // cryptoInt63n returns a non-negative random int64 in [0, n) using crypto/rand.
