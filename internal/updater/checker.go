@@ -369,17 +369,43 @@ func CheckInternetWithHTTP(supabaseURL string) bool {
 	return false
 }
 
-// StartupUpdateCheck checks connectivity then attempts an update if connected.
+// startupOnlineRetry and startupOnlineWait say how often, and for how long,
+// StartupUpdateCheck retries the connectivity check when the device starts
+// offline (#674), e.g. a laptop that boots before Wi-Fi. Without it the next
+// check would be one auto_update_interval later. Vars so tests can shorten
+// them.
+var (
+	startupOnlineRetry = 30 * time.Second
+	startupOnlineWait  = 10 * time.Minute
+)
+
+// waitOnline reports whether the Supabase host became reachable within
+// startupOnlineWait, checking every startupOnlineRetry.
+func waitOnline(ctx context.Context, supabaseURL string) bool {
+	start := time.Now()
+	for {
+		if CheckInternetConnectivity(supabaseURL) && CheckInternetWithHTTP(supabaseURL) {
+			return true
+		}
+		if time.Since(start)+startupOnlineRetry > startupOnlineWait {
+			return false
+		}
+		log.Printf("Startup update check: offline, retrying in %v", startupOnlineRetry)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(startupOnlineRetry):
+		}
+	}
+}
+
+// StartupUpdateCheck waits for connectivity (up to startupOnlineWait), then
+// attempts an update.
 func StartupUpdateCheck(ctx context.Context, cfg *config.Config) error {
 	log.Println("Performing startup update check...")
 
-	if !CheckInternetConnectivity(cfg.SupabaseURL) {
-		log.Println("No internet connection on startup, skipping update check")
-		return nil
-	}
-
-	if !CheckInternetWithHTTP(cfg.SupabaseURL) {
-		log.Println("HTTP connectivity check failed on startup, skipping update check")
+	if !waitOnline(ctx, cfg.SupabaseURL) {
+		log.Printf("Startup update check: still offline after %v, skipping; the auto-update task checks again later", startupOnlineWait)
 		return nil
 	}
 

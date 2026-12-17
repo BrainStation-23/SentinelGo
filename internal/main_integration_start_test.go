@@ -35,6 +35,7 @@ import (
 	servicessvc "sentinelgo/internal/service/services"
 	swsvc "sentinelgo/internal/service/software"
 	"sentinelgo/internal/service/task/native"
+	"sentinelgo/internal/startup"
 	"sentinelgo/internal/taskstore"
 	"sentinelgo/internal/updater"
 )
@@ -173,6 +174,9 @@ func rejectedAuthSvc(t *testing.T) *authsvc.Service {
 func TestStart_FullFlow(t *testing.T) {
 	stubDefaultTasks(t)
 	resetUpdaterRetrier(t)
+	// The stub agent-info handler never reports an upload, so the startup
+	// update check runs at the (shortened) cap (#675).
+	shortStartupUpdateWait(t, 100*time.Millisecond)
 
 	updateChecked := make(chan struct{})
 	origCheck := startupUpdateCheck
@@ -317,7 +321,81 @@ func TestMaybeStartupUpdateCheck_DisabledDoesNotCheck(t *testing.T) {
 	mi.maybeStartupUpdateCheck(context.Background())
 }
 
+// shortStartupUpdateWait shortens how long the startup update check waits
+// for the first inventory, and resets the startup signals.
+func shortStartupUpdateWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	startup.Reset()
+	prev := startupUpdateWait
+	startupUpdateWait = d
+	t.Cleanup(func() { startupUpdateWait = prev; startup.Reset() })
+}
+
+// The startup update check waits for the first accepted inventory (#675).
+func TestMaybeStartupUpdateCheck_WaitsForFirstInventory(t *testing.T) {
+	shortStartupUpdateWait(t, time.Hour)
+	checked := make(chan struct{})
+	origCheck := startupUpdateCheck
+	startupUpdateCheck = func(context.Context, *config.Config) error {
+		close(checked)
+		return nil
+	}
+	t.Cleanup(func() { startupUpdateCheck = origCheck })
+
+	mi := &MainIntegration{cfg: &config.Config{AutoUpdate: true}}
+	mi.maybeStartupUpdateCheck(t.Context())
+	select {
+	case <-checked:
+		t.Fatal("update check ran before the first inventory was accepted")
+	case <-time.After(100 * time.Millisecond):
+	}
+	startup.Uploaded(startup.KindAgentInfo, false)
+	select {
+	case <-checked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("update check did not run after the first inventory was accepted")
+	}
+}
+
+// Without an accepted inventory the check still runs once the cap passes.
+func TestMaybeStartupUpdateCheck_RunsAtCap(t *testing.T) {
+	shortStartupUpdateWait(t, 50*time.Millisecond)
+	checked := make(chan struct{})
+	origCheck := startupUpdateCheck
+	startupUpdateCheck = func(context.Context, *config.Config) error {
+		close(checked)
+		return nil
+	}
+	t.Cleanup(func() { startupUpdateCheck = origCheck })
+
+	mi := &MainIntegration{cfg: &config.Config{AutoUpdate: true}}
+	mi.maybeStartupUpdateCheck(t.Context())
+	select {
+	case <-checked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("update check did not run at the cap")
+	}
+}
+
+// Cancelling while waiting returns without checking.
+func TestMaybeStartupUpdateCheck_CancelWhileWaiting(t *testing.T) {
+	shortStartupUpdateWait(t, 100*time.Millisecond)
+	origCheck := startupUpdateCheck
+	startupUpdateCheck = func(context.Context, *config.Config) error {
+		t.Error("update check must not run after cancel")
+		return nil
+	}
+	t.Cleanup(func() { startupUpdateCheck = origCheck })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	mi := &MainIntegration{cfg: &config.Config{AutoUpdate: true}}
+	mi.maybeStartupUpdateCheck(ctx)
+	time.Sleep(300 * time.Millisecond) // past the cap: the goroutine has returned
+}
+
 func TestMaybeStartupUpdateCheck_SuccessIsQuiet(t *testing.T) {
+	shortStartupUpdateWait(t, time.Millisecond)
 	done := make(chan struct{})
 	origCheck := startupUpdateCheck
 	startupUpdateCheck = func(context.Context, *config.Config) error {

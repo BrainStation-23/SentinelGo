@@ -24,27 +24,72 @@ var lookupHomeDir = func(uid string) (string, error) {
 
 // applyCompliance fills the compliance telemetry keys (#172).
 func applyCompliance(info *shared.SecurityInfo) {
-	active := systemdUnits("list-units", "--state=active")
-	unitFiles := systemdUnits("list-unit-files")
-	procs := runningProcNames()
+	var c linuxCompliance
+	for _, ch := range c.checks() {
+		ch.run()
+	}
+	c.apply(info)
+}
 
-	info.ScreenLock = collectLinuxScreenLock()
-	info.PasswordPolicy = linuxPasswordPolicy(readLinuxPasswordSources())
-	info.AutoLoginEnabled, info.GuestAccountEnabled = collectLinuxAutoLogin()
-	if active != nil {
-		smbConf, _ := readHostFile("/etc/samba/smb.conf")
-		info.RemoteAccess = linuxRemoteAccess(active, smbConf)
+// linuxCompliance holds the compliance telemetry while collectSecurity runs
+// its checks (#682); apply then fills the SecurityInfo keys.
+type linuxCompliance struct {
+	screenLock     *shared.ScreenLockInfo
+	passwordPolicy *shared.PasswordPolicyInfo
+	autoLogin      *bool
+	guest          *bool
+	remoteAccess   *shared.RemoteAccessInfo
+	patching       *shared.PatchingInfo
+	auditLogging   *shared.AuditLoggingInfo
+	timeSync       *shared.TimeSyncInfo
+	backup         *shared.BackupInfo
+	appControl     *shared.ApplicationControlInfo
+}
+
+// checks returns the compliance reads. Most of them need the systemd units
+// or the running processes, so those are listed first inside the check that
+// needs them, keeping each group in one check. Each writes only its own
+// fields of c.
+func (c *linuxCompliance) checks() []check {
+	return []check{
+		{"screen_lock", func() { c.screenLock = collectLinuxScreenLock() }},
+		{"password_policy", func() { c.passwordPolicy = linuxPasswordPolicy(readLinuxPasswordSources()) }},
+		{"auto_login", func() { c.autoLogin, c.guest = collectLinuxAutoLogin() }},
+		{"systemd_units", func() {
+			active := systemdUnits("list-units", "--state=active")
+			unitFiles := systemdUnits("list-unit-files")
+			if active != nil {
+				smbConf, _ := readHostFile("/etc/samba/smb.conf")
+				c.remoteAccess = linuxRemoteAccess(active, smbConf)
+			}
+			c.patching = collectLinuxPatching(unitFiles)
+			if unitFiles != nil {
+				c.backup = linuxBackup(unitFiles)
+			}
+			if active != nil && unitFiles != nil {
+				conf, err := readHostFile("/etc/fapolicyd/fapolicyd.conf")
+				c.appControl = fapolicydControl(active, unitFiles, conf, err == nil)
+			}
+		}},
+		{"processes", func() {
+			procs := runningProcNames()
+			c.auditLogging = collectLinuxAuditLogging(procs)
+			c.timeSync = collectLinuxTimeSync(procs)
+		}},
 	}
-	info.Patching = collectLinuxPatching(unitFiles)
-	info.AuditLogging = collectLinuxAuditLogging(procs)
-	info.TimeSync = collectLinuxTimeSync(procs)
-	if unitFiles != nil {
-		info.Backup = linuxBackup(unitFiles)
-	}
-	if active != nil && unitFiles != nil {
-		conf, err := readHostFile("/etc/fapolicyd/fapolicyd.conf")
-		info.ApplicationControl = fapolicydControl(active, unitFiles, conf, err == nil)
-	}
+}
+
+// apply fills the compliance telemetry keys of info once the checks have run.
+func (c *linuxCompliance) apply(info *shared.SecurityInfo) {
+	info.ScreenLock = c.screenLock
+	info.PasswordPolicy = c.passwordPolicy
+	info.AutoLoginEnabled, info.GuestAccountEnabled = c.autoLogin, c.guest
+	info.RemoteAccess = c.remoteAccess
+	info.Patching = c.patching
+	info.AuditLogging = c.auditLogging
+	info.TimeSync = c.timeSync
+	info.Backup = c.backup
+	info.ApplicationControl = c.appControl
 }
 
 // readHostFile reads an absolute path under securityHostRoot.

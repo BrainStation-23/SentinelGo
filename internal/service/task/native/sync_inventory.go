@@ -30,28 +30,17 @@ func (h *syncInventoryHandler) Slugs() []string {
 }
 
 func (h *syncInventoryHandler) Run(ctx context.Context, cfg *config.Config, _ taskstore.Task) (string, error) {
+	// Read the hook before collecting: on timeout the collection outlives
+	// Run, and must not pick up a hook swapped in afterwards. CollectBounded
+	// recovers a collector panic (#677).
+	collect := collectSysInfoFn
+	sysInfo, err := osinfo.CollectBounded(ctx, syncInventoryTimeout, func() *shared.SystemInfo { return collect(cfg) })
+	if err != nil {
+		return "", fmt.Errorf("sync-inventory: %w", err)
+	}
+
 	tctx, cancel := context.WithTimeout(ctx, syncInventoryTimeout)
 	defer cancel()
-
-	type collectResult struct{ info *shared.SystemInfo }
-	ch := make(chan collectResult, 1)
-	// Read the hook before starting the goroutine: on timeout the goroutine
-	// outlives Run, and must not pick up a hook swapped in afterwards.
-	collect := collectSysInfoFn
-	go func() { ch <- collectResult{collect(cfg)} }()
-
-	var sysInfo *shared.SystemInfo
-	select {
-	case <-tctx.Done():
-		return "", fmt.Errorf("sync-inventory: osinfo.Collect timed out after %v", syncInventoryTimeout)
-	case r := <-ch:
-		sysInfo = r.info
-	}
-
-	if sysInfo == nil {
-		return "", fmt.Errorf("sync-inventory: system info collection returned no data")
-	}
-
 	if err := updateAgentInfoFn(tctx, cfg, sysInfo); err != nil {
 		return "", fmt.Errorf("sync-inventory: %w", err)
 	}

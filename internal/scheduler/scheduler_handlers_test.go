@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"sentinelgo/internal/config"
+	"sentinelgo/internal/osinfo"
 	"sentinelgo/internal/osinfo/shared"
 	authsvc "sentinelgo/internal/service/auth"
 )
@@ -188,10 +190,27 @@ func TestHandleAgentInfoUpdate_AuthDegradedSkips(t *testing.T) {
 	}
 }
 
-func TestHandleAgentInfoUpdate_RunsCollectionWithoutAuthSvc(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping real OS info collection in -short mode")
+// fakeAgentInfo makes handleAgentInfoUpdate use info and err instead of
+// collecting this machine.
+func fakeAgentInfo(t *testing.T, info *shared.SystemInfo, err error) {
+	t.Helper()
+	prev := collectAgentInfo
+	collectAgentInfo = func(context.Context, *config.Config, time.Duration) (*shared.SystemInfo, error) {
+		return info, err
 	}
+	t.Cleanup(func() { collectAgentInfo = prev })
+}
+
+func TestHandleAgentInfoUpdate_CollectErrorSkipsCycle(t *testing.T) {
+	fakeAgentInfo(t, nil, osinfo.ErrCollectTimeout)
+	err := handleAgentInfoUpdate(context.Background(), schedTestConfig(), nil)
+	if !errors.Is(err, osinfo.ErrCollectTimeout) {
+		t.Fatalf("err = %v, want the collection error", err)
+	}
+}
+
+func TestHandleAgentInfoUpdate_RunsCollectionWithoutAuthSvc(t *testing.T) {
+	fakeAgentInfo(t, &shared.SystemInfo{Hostname: "sched-test-host"}, nil)
 	cfg := schedTestConfig()
 
 	// An empty SupabaseURL builds a relative request URL, which

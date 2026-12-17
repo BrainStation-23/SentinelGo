@@ -48,20 +48,48 @@ var knownAVServices = []struct {
 	{"eset-daemon", "ESET"},
 }
 
+// collectSecurity runs its checks at the same time and times each one
+// (#682, as #680 did on Windows), then derives the summaries from their
+// results. Each check writes only its own variables. The pending security
+// patch count (apt-check, apt-get or yum, which may ask the repositories)
+// is a check of its own so its time shows in -debug-dump. The firewall
+// verdict needs the profiles and the listening ports, so it runs after.
 func collectSecurity() shared.SecurityInfo {
-	profiles := collectFirewallProfiles()
+	var (
+		profiles       []shared.FirewallProfile
+		avProducts     []shared.AntivirusProduct
+		avProtection   shared.AntivirusProtectionInfo
+		coreIsolation  shared.CoreIsolationInfo
+		secureBoot     string
+		ports          []shared.ListeningPort
+		usb            string
+		edrXdr         shared.EDRXDRDetectionInfo
+		devEnc         shared.DeviceEncryptionInfo
+		hwSec          shared.HardwareSecurityInfo
+		ssh            sshSettings
+		pendingPatches int
+		comp           linuxCompliance
+	)
+	runChecks(append([]check{
+		{"pending_security_patches", func() { pendingPatches = pendingSecurityPatchCount() }},
+		{"device_encryption", func() { devEnc = collectDeviceEncryption() }},
+		{"hardware_security", func() { hwSec = collectHardwareSecurity() }},
+		{"ssh_config", func() { ssh = collectSSHConfig() }},
+		{"firewall_profiles", func() { profiles = collectFirewallProfiles() }},
+		{"antivirus", func() {
+			avProducts = collectAV()
+			avProtection = buildAVProtection(avProducts)
+		}},
+		{"core_isolation", func() { coreIsolation = collectCoreIsolation() }},
+		{"secure_boot", func() { secureBoot = collectSecureBoot() }},
+		{"listening_ports", func() { ports = collectListeningPorts() }},
+		{"usb_storage", func() { usb = collectUSBMassStorage() }},
+		{"edr", func() { edrXdr = collectEDRInfo() }},
+	}, comp.checks()...)...)
+
 	fwEnabled := anyFirewallEnabled(profiles)
-
-	avProducts := collectAV()
-	coreIsolation := collectCoreIsolation()
-	secureBoot := collectSecureBoot()
-	ports := collectListeningPorts()
-	usb := collectUSBMassStorage()
-
 	fwSec := collectFirewallSecurity(profiles)
-	avProtection := buildAVProtection(avProducts)
 
-	edrXdr := collectEDRInfo()
 	kernelHard := shared.KernelHardeningInfo{
 		MemoryIntegrityEnabled: false,
 		VBSEnabled:             false,
@@ -70,10 +98,7 @@ func collectSecurity() shared.SecurityInfo {
 		KernelLockdown:         coreIsolation.KernelLockdown,
 		USBMassStorageEnabled:  usb,
 	}
-	devEnc := collectDeviceEncryption()
-	hwSec := collectHardwareSecurity()
-	ssh := collectSSHConfig()
-	idAccess := collectIdentityAccessControl(ssh)
+	idAccess := identityAccessControl(ssh, pendingPatches)
 	netExposure := collectNetworkExposure(ports, ssh, linuxFirewallCheck(profiles, ports))
 
 	posture := generatePostureSummary(fwSec, avProtection, edrXdr, devEnc, hwSec, idAccess, netExposure)
@@ -97,7 +122,7 @@ func collectSecurity() shared.SecurityInfo {
 		NetworkExposureAccess: netExposure,
 		PostureSummary:        posture,
 	}
-	applyCompliance(&info)
+	comp.apply(&info)
 	return info
 }
 
@@ -663,6 +688,13 @@ func countYumSecurityUpdates(output string) int {
 }
 
 func collectIdentityAccessControl(ssh sshSettings) shared.IdentityAccessControlInfo {
+	return identityAccessControl(ssh, pendingSecurityPatchCount())
+}
+
+// identityAccessControl builds the identity summary from the SSH settings
+// and the pending security patch count, which collectSecurity gets from
+// separate checks.
+func identityAccessControl(ssh sshSettings, pendingPatches int) shared.IdentityAccessControlInfo {
 	var id shared.IdentityAccessControlInfo
 	id.SSHRootLogin = ssh.rootLogin
 	id.SSHPasswordAuth = ssh.passwordAuth
@@ -670,7 +702,7 @@ func collectIdentityAccessControl(ssh sshSettings) shared.IdentityAccessControlI
 	id.SudoPrivilege = detectSudoPrivilegeState()
 
 	id.PatchComplianceStatus = "Compliant"
-	id.PendingSecurityPatches = pendingSecurityPatchCount()
+	id.PendingSecurityPatches = pendingPatches
 	if id.PendingSecurityPatches > 0 {
 		id.PatchComplianceStatus = "Non-Compliant"
 	}

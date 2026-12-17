@@ -11,22 +11,52 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
-// applyCompliance fills the compliance telemetry keys (#172). updates is the
-// Windows Update search collectSecurity already ran.
-func applyCompliance(info *shared.SecurityInfo, updates missingUpdatesResult) {
-	probe, _ := parseWinComplianceProbe(runWinComplianceProbe())
+// winCompliance holds the compliance telemetry (#172) while collectSecurity
+// runs its checks; apply then fills the SecurityInfo keys.
+type winCompliance struct {
+	probe          winComplianceProbe
+	screenLock     *shared.ScreenLockInfo
+	passwordPolicy *shared.PasswordPolicyInfo
+	autoLogin      *bool
+	auditLogging   *shared.AuditLoggingInfo
+	timeSync       *shared.TimeSyncInfo
+	backup         *shared.BackupInfo
+	autoRun        *shared.AutoRunInfo
+}
 
-	info.ScreenLock = collectWindowsScreenLock()
-	info.PasswordPolicy = collectWindowsPasswordPolicy()
-	info.AutoLoginEnabled = collectWindowsAutoLogin()
-	info.GuestAccountEnabled = probe.GuestEnabled
-	info.RemoteAccess = collectWindowsRemoteAccess(probe.SMB1)
-	info.Patching = collectWindowsPatching(probe.LastUpdate, updates)
-	info.AuditLogging = collectWindowsAuditLogging()
-	info.TimeSync = collectWindowsTimeSync()
-	info.Backup = collectWindowsBackup()
-	info.AutoRun = collectWindowsAutoRun()
-	info.ApplicationControl = collectWindowsAppControl(probe)
+// checks returns the compliance reads that need no other result, for
+// collectSecurity to run with its own checks (#680). Each writes only its
+// own fields of c.
+func (c *winCompliance) checks() []check {
+	return []check{
+		{"compliance_probe", func() { c.probe, _ = parseWinComplianceProbe(runWinComplianceProbe()) }},
+		{"password_policy", func() { c.passwordPolicy = collectWindowsPasswordPolicy() }},
+		{"audit_logging", func() { c.auditLogging = collectWindowsAuditLogging() }},
+		{"compliance_registry", func() {
+			c.screenLock = collectWindowsScreenLock()
+			c.autoLogin = collectWindowsAutoLogin()
+			c.timeSync = collectWindowsTimeSync()
+			c.backup = collectWindowsBackup()
+			c.autoRun = collectWindowsAutoRun()
+		}},
+	}
+}
+
+// apply fills the compliance telemetry keys of info once the checks have
+// run. The reads that need the probe, or updates (the Windows Update search
+// collectSecurity ran), run here; they only read the registry and services.
+func (c *winCompliance) apply(info *shared.SecurityInfo, updates missingUpdatesResult) {
+	info.ScreenLock = c.screenLock
+	info.PasswordPolicy = c.passwordPolicy
+	info.AutoLoginEnabled = c.autoLogin
+	info.GuestAccountEnabled = c.probe.GuestEnabled
+	info.RemoteAccess = collectWindowsRemoteAccess(c.probe.SMB1)
+	info.Patching = collectWindowsPatching(c.probe.LastUpdate, updates)
+	info.AuditLogging = c.auditLogging
+	info.TimeSync = c.timeSync
+	info.Backup = c.backup
+	info.AutoRun = c.autoRun
+	info.ApplicationControl = collectWindowsAppControl(c.probe)
 }
 
 // winComplianceScript reads the values that have no registry source in one

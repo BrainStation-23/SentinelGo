@@ -3,15 +3,52 @@ package security
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"golang.org/x/sys/windows/registry"
 
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// collectSecurity runs the checks that need nothing else at the same time
+// (#680), then derives the summaries from their results. One after another
+// they took 35-50 s on a Windows 11 test machine, most of it the Windows
+// Update search and manage-bde.
 func collectSecurity() shared.SecurityInfo {
-	profiles := collectFirewallProfiles()
+	var (
+		profiles      []shared.FirewallProfile
+		avProducts    []shared.AntivirusProduct
+		coreIsolation shared.CoreIsolationInfo
+		secureBoot    string
+		ports         []shared.ListeningPort
+		usb           string
+		fw            winFirewall
+		fwOK          bool
+		defender      *shared.WindowsDefenderDetails
+		edrXdr        shared.EDRXDRDetectionInfo
+		devEnc        shared.DeviceEncryptionInfo
+		hwSec         shared.HardwareSecurityInfo
+		updates       missingUpdatesResult
+		comp          winCompliance
+	)
+	runChecks(append([]check{
+		{"missing_updates", func() { updates = cachedMissingUpdates() }},
+		{"device_encryption", func() { devEnc = collectDeviceEncryption() }},
+		{"hardware_security", func() { hwSec = collectHardwareSecurity() }},
+		{"defender", func() { defender = collectWindowsDefenderDetails() }},
+		{"windows_firewall", func() { fw, fwOK = collectWindowsFirewall() }},
+		{"firewall_profiles", func() { profiles = collectFirewallProfiles() }},
+		{"antivirus", func() { avProducts = collectAV() }},
+		{"core_isolation", func() { coreIsolation = collectCoreIsolation() }},
+		{"secure_boot", func() { secureBoot = collectSecureBoot() }},
+		{"listening_ports", func() { ports = collectListeningPorts() }},
+		{"usb_storage", func() { usb = collectUSBMassStorage() }},
+		{"edr", func() { edrXdr = collectEDRInfo() }},
+	}, comp.checks()...)...)
+
 	fwEnabled := false
 	for _, p := range profiles {
 		if p.Enabled {
@@ -20,15 +57,9 @@ func collectSecurity() shared.SecurityInfo {
 		}
 	}
 
-	avProducts := collectAV()
-	coreIsolation := collectCoreIsolation()
-	secureBoot := collectSecureBoot()
-	ports := collectListeningPorts()
-	usb := collectUSBMassStorage()
-
 	fwSec := collectFirewallSecurity(profiles)
 	fwCheck := constantCheck(firewallUnknown)
-	if fw, ok := collectWindowsFirewall(); ok {
+	if fwOK {
 		fwCheck = fw.checker(systemInterfaceIndex)
 		fwSec.NetworkProfiles = fw.networkProfiles()
 	}
@@ -57,17 +88,13 @@ func collectSecurity() shared.SecurityInfo {
 		}
 		avProtection.Products = append(avProtection.Products, details)
 	}
-	avProtection.WindowsDefenderDetails = collectWindowsDefenderDetails()
+	avProtection.WindowsDefenderDetails = defender
 
-	edrXdr := collectEDRInfo()
 	kernelHard := shared.KernelHardeningInfo{
 		MemoryIntegrityEnabled: coreIsolation.MemoryIntegrityEnabled,
 		VBSEnabled:             coreIsolation.VBSEnabled,
 		USBMassStorageEnabled:  usb,
 	}
-	devEnc := collectDeviceEncryption()
-	hwSec := collectHardwareSecurity()
-	updates := searchMissingUpdates()
 	idAccess := collectIdentityAccessControl(coreIsolation, updates)
 	netExposure := analyzeNetworkExposure(ports, fwCheck)
 
@@ -92,7 +119,7 @@ func collectSecurity() shared.SecurityInfo {
 		NetworkExposureAccess: netExposure,
 		PostureSummary:        posture,
 	}
-	applyCompliance(&info, updates)
+	comp.apply(&info, updates)
 	return info
 }
 
@@ -542,6 +569,39 @@ func searchMissingUpdates() missingUpdatesResult {
 	}
 	updates, critical, ok := parseWindowsMissingUpdates(out)
 	return missingUpdatesResult{updates: updates, critical: critical, ok: ok}
+}
+
+// missingUpdatesTTL is how long a successful Windows Update search is reused
+// (#680). The search takes 20-30 s (it may ask Windows Update), installed
+// updates change slowly, and the agent-info upload runs every 5 minutes.
+// A pending reboot and the last install time are still read each time.
+const missingUpdatesTTL = time.Hour
+
+var (
+	searchMissingUpdatesFn = searchMissingUpdates
+
+	updatesMu     sync.Mutex
+	updatesCached missingUpdatesResult
+	updatesAt     time.Time
+)
+
+// cachedMissingUpdates returns the last successful search while it is
+// younger than missingUpdatesTTL, and searches otherwise. A failed search is
+// not kept, so the next collection tries again. The lock is held during the
+// search: a second caller waits for it instead of starting another one.
+func cachedMissingUpdates() missingUpdatesResult {
+	updatesMu.Lock()
+	defer updatesMu.Unlock()
+	if !updatesCached.ok || time.Since(updatesAt) >= missingUpdatesTTL {
+		r := searchMissingUpdatesFn()
+		if !r.ok {
+			return r
+		}
+		updatesCached, updatesAt = r, time.Now()
+	}
+	r := updatesCached
+	r.updates = slices.Clone(r.updates)
+	return r
 }
 
 func queryRegistry(keyPath, valueName string) string {
