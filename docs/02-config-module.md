@@ -86,7 +86,7 @@ replaced with defaults on the next load.
   "auto_update_interval":     "24h0m0s",
 
   "update_interval":          "5m0s",
-  "agent_info_update_interval": "1h0m0s",
+  "agent_info_update_interval": "5m0s",
   "log_flush_interval":       "5m0s",
 
   "enable_task_polling":      true,
@@ -124,7 +124,7 @@ agent never reports a version it is not actually running — see
 | `auto_update`               | `bool`      | `true`                 | Enables startup + scheduled release checks (see [`docs/07`](07-updater-module.md)). |
 | `auto_update_interval`      | `Duration`  | `"1h0m0s"`             | Cadence of the scheduler `auto-update` task.           |
 | `update_interval`           | `Duration`  | `"5m0s"`               | Legacy software-sync interval (kept for back-compat).  |
-| `agent_info_update_interval`| `Duration`  | `"1h0m0s"`             | How often `internal/service/agent` pushes inventory.   |
+| `agent_info_update_interval`| `Duration`  | `"5m0s"`               | How often `internal/service/agent` pushes inventory.   |
 | `log_flush_interval`        | `Duration`  | `"5m0s"`               | Audit-log batch flush interval.                        |
 | `enable_task_polling`       | `bool`      | `true`                 | Enables the Supabase task queue poller.                |
 | `task_polling_interval`     | `Duration`  | `"5m0s"`               | Task queue poll cadence.                               |
