@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,10 +204,22 @@ func TestCollectWithTimeout(t *testing.T) {
 		t.Fatalf("CollectWithTimeout = %+v, want the steps' fields", si)
 	}
 
-	block := make(chan struct{})
-	t.Cleanup(func() { close(block) })
-	useFakeSteps(t, []step{{"hang", func(*shared.SystemInfo) { <-block }}})
-	if _, err := CollectWithTimeout(context.Background(), &config.Config{}, 20*time.Millisecond); !errors.Is(err, ErrCollectTimeout) {
+	started, block := make(chan struct{}), make(chan struct{})
+	useFakeSteps(t, []step{{"hang", func(*shared.SystemInfo) { close(started); <-block }}})
+	_, err = CollectWithTimeout(context.Background(), &config.Config{}, 20*time.Millisecond)
+	// The timed-out collection goes on in the background, reading
+	// collectStepsFn and collectWorkers. Let it finish before the cleanup
+	// restores them: it has once it stored its timings.
+	<-started
+	close(block)
+	deadline := time.Now().Add(5 * time.Second)
+	for !slices.ContainsFunc(LastTimings(), func(tm Timing) bool { return tm.Name == "hang" }) {
+		if time.Now().After(deadline) {
+			t.Fatal("the timed-out collection did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !errors.Is(err, ErrCollectTimeout) {
 		t.Fatalf("hung collector: err = %v, want ErrCollectTimeout", err)
 	}
 }
