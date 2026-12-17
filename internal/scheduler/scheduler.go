@@ -498,17 +498,18 @@ func (s *Scheduler) runInitialTasks(ctx context.Context, cfg *config.Config, aut
 		close(firstDone)
 	}()
 
+	wait := firstGroupWait // read before the goroutine; tests swap it
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		timer := time.NewTimer(firstGroupWait)
+		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
 			return
 		case <-firstDone:
 		case <-timer.C:
-			log.Printf("Startup: inventory tasks still running after %v; starting the other tasks", firstGroupWait)
+			log.Printf("Startup: inventory tasks still running after %v; starting the other tasks", wait)
 		}
 
 		log.Printf("Running initial tasks in dependency order")

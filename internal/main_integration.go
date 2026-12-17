@@ -266,17 +266,20 @@ func (mi *MainIntegration) maybeStartupUpdateCheck(ctx context.Context) {
 		return
 	}
 	log.Println("Auto-update is enabled, performing startup update check once the first inventory is sent...")
+	// Read the hooks here, not in the goroutine, which can outlive a test
+	// that swaps them back.
+	wait, accepted, check := startupUpdateWait, startup.InventoryAccepted(), startupUpdateCheck
 	go func() {
-		timer := time.NewTimer(startupUpdateWait)
+		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
 			return
-		case <-startup.InventoryAccepted():
+		case <-accepted:
 		case <-timer.C:
-			log.Printf("Startup update check: no inventory accepted within %v; checking now", startupUpdateWait)
+			log.Printf("Startup update check: no inventory accepted within %v; checking now", wait)
 		}
-		if err := startupUpdateCheck(ctx, mi.cfg); err != nil {
+		if err := check(ctx, mi.cfg); err != nil {
 			log.Printf("Startup update check failed: %v", err)
 		}
 	}()
