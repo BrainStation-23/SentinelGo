@@ -1,1 +1,0 @@
-- Windows: UAC set to **Never notify** now reports `uac_status: "Disabled"`. That setting leaves UAC technically on but lets admin apps elevate without a prompt (#654).

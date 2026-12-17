@@ -1,1 +1,0 @@
-- On Windows, the security checks of an inventory run at the same time, and the Windows Update search for missing updates is reused for up to an hour, so collecting the security posture takes about 10–12 s instead of 35–50 s on a test machine. `-debug-dump` lists each check's time under `security_timings` (#680).
