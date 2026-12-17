@@ -1,3 +1,0 @@
-- At start, the agent now sends its hardware/OS, software and services inventory first, in parallel, before its other startup work. A new device shows up in the console within seconds instead of after a random delay of up to about 5 minutes, and the update health check no longer depends on that delay (#673).
-- The auto-update check no longer runs a second time, with a random 0–5 minute wait, at start; the startup update check covers it, and now keeps trying for up to 10 minutes when the device starts offline (#674).
-- The startup update check waits until the first inventory is accepted (at most 2 minutes), so applying an update no longer restarts the agent before that inventory is sent (#675).

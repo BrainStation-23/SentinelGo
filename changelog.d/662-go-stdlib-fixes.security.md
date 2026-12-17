@@ -1,1 +1,0 @@
-- Built with Go 1.27.5, which fixes standard library vulnerabilities in `net/http`, `mime/multipart` and `encoding/json` that the agent reaches (GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051, GO-2026-7052) (#662).

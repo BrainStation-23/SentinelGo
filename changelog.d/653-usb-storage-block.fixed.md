@@ -1,1 +1,0 @@
-- USB storage blocked by Windows MDM or Group Policy (removable storage "Deny all access") now reports `usb_mass_storage_enabled: "disabled"`, as does a Mac blocked by the console's `usb-storage-disable` script (#653).

@@ -1,1 +1,0 @@
-- Linux: ClamAV run as the `clamd@scan` unit (Fedora, RHEL and other EPEL-based systems) is now detected as antivirus, so the antivirus check passes there (#652).
