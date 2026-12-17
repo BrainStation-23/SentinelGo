@@ -101,3 +101,31 @@ func TestCachedMissingUpdates_OneSearchForConcurrentCallers(t *testing.T) {
 		t.Fatalf("searched %d times for concurrent callers, want 1", calls())
 	}
 }
+
+// collectSecurity runs every check once, at the same time, without a panic
+// (#680). The Windows Update search is faked: it can take half a minute.
+// Under -race this is also the test that runs the real checks together.
+func TestCollectSecurity_RunsEveryCheck(t *testing.T) {
+	fakeUpdatesSearch(t, okUpdates("KB1"))
+	info := collectSecurity()
+	timings := LastTimings()
+	if len(timings) < 16 {
+		t.Fatalf("ran %d checks, want at least 16: %+v", len(timings), timings)
+	}
+	seen := map[string]bool{}
+	for _, tm := range timings {
+		if tm.Panicked {
+			t.Errorf("check %s panicked", tm.Name)
+		}
+		if seen[tm.Name] {
+			t.Errorf("check %s listed twice", tm.Name)
+		}
+		seen[tm.Name] = true
+	}
+	if info.Patching == nil || info.Patching.MissingUpdates == nil || len(*info.Patching.MissingUpdates) != 1 {
+		t.Errorf("Patching = %+v, want the faked missing update", info.Patching)
+	}
+	if info.PostureSummary.OverallScore == "" {
+		t.Error("posture summary left empty")
+	}
+}
