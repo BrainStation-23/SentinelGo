@@ -13,6 +13,34 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 ## [Unreleased]
 
+## [v6.0.1] - 2026-12-17
+
+### Changed
+
+- YARA: the engine is go-yara v0.12.0 (was v0.11.1), and the status reports `engine_version` `0.12.0` (#659).
+- At start, the agent now sends its hardware/OS, software and services inventory first, in parallel, before its other startup work. A new device shows up in the console within seconds instead of after a random delay of up to about 5 minutes, and the update health check no longer depends on that delay (#673).
+- The auto-update check no longer runs a second time, with a random 0–5 minute wait, at start; the startup update check covers it, and now keeps trying for up to 10 minutes when the device starts offline (#674).
+- The startup update check waits until the first inventory is accepted (at most 2 minutes), so applying an update no longer restarts the agent before that inventory is sent (#675).
+- The hardware/OS inventory runs its collectors four at a time instead of one after another (on a Windows test machine, 48 s instead of 71 s), logs the slowest ones on each run, and `sentinelgo -debug-dump` shows each collector's time under `osinfo_timings`. The upload now has its own time limit instead of sharing the collection's 90 seconds (#677).
+- On Windows, the security checks of an inventory run at the same time, and the Windows Update search for missing updates is reused for up to an hour, so collecting the security posture takes about 10–12 s instead of 35–50 s on a test machine. `-debug-dump` lists each check's time under `security_timings` (#680).
+- On macOS and Linux, the security checks of an inventory also run at the same time, and `-debug-dump` lists each check's time under `security_timings`, as on Windows. The Software Update list (macOS) and the pending security patch query (Linux) are timed as checks of their own (#682).
+
+### Fixed
+
+- Windows: Controlled folder access turned on now reports on. It is read from `Get-MpPreference`, and a new `controlled_folder_access_mode` reports off, block, audit, block_disk or audit_disk (#649).
+- Windows: SmartScreen turned on in Windows Security, by Group Policy or by Windows MDM now reports on, following Windows' precedence. When nothing is set, `smart_screen_enabled` is left out (unknown) instead of reported off (#650).
+- Windows: the ASR rule count covers Intune and local rules and counts only rules in Block mode; new `asr_rules_audit_count` and `asr_rules_warn_count` report the others (#651).
+- Linux: ClamAV run as the `clamd@scan` unit (Fedora, RHEL and other EPEL-based systems) is now detected as antivirus, so the antivirus check passes there (#652).
+- USB storage blocked by Windows MDM or Group Policy (removable storage "Deny all access") now reports `usb_mass_storage_enabled: "disabled"`, as does a Mac blocked by the console's `usb-storage-disable` script (#653).
+- Windows: UAC set to **Never notify** now reports `uac_status: "Disabled"`. That setting leaves UAC technically on but lets admin apps elevate without a prompt (#654).
+- Windows: a user who sets up a Windows Hello PIN, face or fingerprint now reports `windows_hello_status: "Enabled"` without a Windows Hello for Business policy. A policy that turns Hello off still reports `Disabled`, and `Unknown` is reported when the agent can't read the credentials (#655).
+- Windows: VBS, memory integrity and Credential Guard are now reported from what is running (`Win32_DeviceGuard`). Before, the agent read registry keys that the Windows Security memory integrity switch, `LsaCfgFlags` and default-on Credential Guard never set. Turning on memory integrity now passes the memory integrity check. The registry is still read when the query isn't available (#656).
+- A panic in a hardware/OS inventory collector no longer crashes the agent, whether the inventory runs on its schedule or from the console's sync-inventory command; that collector's fields are left empty and the rest are still sent (#677).
+
+### Security
+
+- Built with Go 1.27.5, which fixes standard library vulnerabilities in `net/http`, `mime/multipart` and `encoding/json` that the agent reaches (GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051, GO-2026-7052) (#662).
+
 ## [v6.0.0] - 2026-12-10
 
 ### Added
@@ -873,7 +901,8 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 - First release recorded in this repository: the cross-platform agent that reports system metrics to Supabase as a heartbeat and runs as a Windows Service, systemd unit or launchd daemon.
 
-[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.0...HEAD
+[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.1...HEAD
+[v6.0.1]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.0...v6.0.1
 [v6.0.0]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.2...v6.0.0
 [v5.1.2]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.1...v5.1.2
 [v5.1.1]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.0...v5.1.1

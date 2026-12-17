@@ -1,1 +1,0 @@
-- The hardware/OS inventory runs its collectors four at a time instead of one after another (on a Windows test machine, 48 s instead of 71 s), logs the slowest ones on each run, and `sentinelgo -debug-dump` shows each collector's time under `osinfo_timings`. The upload now has its own time limit instead of sharing the collection's 90 seconds (#677).

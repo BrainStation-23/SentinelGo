@@ -1,1 +1,0 @@
-- On macOS and Linux, the security checks of an inventory also run at the same time, and `-debug-dump` lists each check's time under `security_timings`, as on Windows. The Software Update list (macOS) and the pending security patch query (Linux) are timed as checks of their own (#682).

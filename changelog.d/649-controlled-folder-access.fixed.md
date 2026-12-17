@@ -1,1 +1,0 @@
-- Windows: Controlled folder access turned on now reports on. It is read from `Get-MpPreference`, and a new `controlled_folder_access_mode` reports off, block, audit, block_disk or audit_disk (#649).
