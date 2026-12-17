@@ -159,6 +159,40 @@ func TestCollectSecurity_EndToEnd(t *testing.T) {
 	}
 }
 
+// collectSecurity runs its checks at the same time and times each of them
+// (#682): the package-manager query, Secure Boot and the firewall each wait
+// until all three have started, which never happens one after another.
+func TestCollectSecurity_RunsChecksTogether(t *testing.T) {
+	root := stubLinuxSecurityRoot(t)
+	writeRootFile(t, root, "/usr/bin/apt-get", "")
+	stubLinuxSecurityCommands(t, map[string]linuxCmdResult{
+		"apt-get -s upgrade": cmdOK("Inst openssl [3.0.2-0ubuntu1.15] (3.0.2-0ubuntu1.16 Ubuntu:22.04/jammy-security [amd64])\n"),
+		"mokutil --sb-state": cmdOK("SecureBoot enabled\n"),
+		"ufw status":         cmdOK("Status: active\n"),
+	})
+	meet := rendezvous(t, "apt-get -s upgrade", "mokutil --sb-state", "ufw status")
+	run := securityRunCommand
+	securityRunCommand = func(name string, args ...string) (string, error) {
+		meet(strings.Join(append([]string{name}, args...), " "))
+		return run(name, args...)
+	}
+
+	info := collectSecurity()
+
+	assertCheckTimings(t, []string{
+		"pending_security_patches", "device_encryption", "hardware_security", "ssh_config",
+		"firewall_profiles", "antivirus", "core_isolation", "secure_boot", "listening_ports",
+		"usb_storage", "edr",
+		"screen_lock", "password_policy", "auto_login", "systemd_units", "processes",
+	})
+	if id := info.IdentityAccessControl; id.PendingSecurityPatches != 1 || id.PatchComplianceStatus != "Non-Compliant" {
+		t.Errorf("identity = %+v, want the pending patch from its own check", id)
+	}
+	if info.SecureBootEnabled != "enabled" || !info.FirewallEnabled {
+		t.Errorf("secure boot = %q, firewall = %v", info.SecureBootEnabled, info.FirewallEnabled)
+	}
+}
+
 func TestCollectFirewallProfiles(t *testing.T) {
 	cases := []struct {
 		name    string

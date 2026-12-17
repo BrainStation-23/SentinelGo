@@ -73,7 +73,7 @@ func setLastTimings(t []CheckTiming) {
 
 // LastTimings returns each security check's time on the latest collection,
 // in the order the checks are listed (for -debug-dump). Nil before the
-// first collection, and on platforms that don't time their checks yet.
+// first collection.
 func LastTimings() []CheckTiming {
 	timingsMu.Lock()
 	defer timingsMu.Unlock()
