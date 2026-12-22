@@ -128,6 +128,27 @@ func fakeBundle(t *testing.T) string {
 	return b
 }
 
+// copyTree keeps symlinks as symlinks, with their targets as written.
+func TestCopyTree_Symlink(t *testing.T) {
+	bundle := fakeBundle(t)
+	if err := os.Symlink("Info.plist", filepath.Join(bundle, "Contents", "PkgInfo")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	dst := filepath.Join(t.TempDir(), "copy")
+	if err := os.Mkdir(dst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyTree(bundle, dst); err != nil {
+		t.Fatal(err)
+	}
+	if link, err := os.Readlink(filepath.Join(dst, "Contents", "PkgInfo")); err != nil || link != "Info.plist" {
+		t.Errorf("link = %q, %v", link, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "Contents", "MacOS", "sentinelgo")); string(b) != "old binary" {
+		t.Errorf("copied binary = %q", b)
+	}
+}
+
 // exitError is a real *exec.ExitError: what a tool that ran and failed
 // returns. The test binary runs itself as a helper that exits 1.
 func exitError(t *testing.T) error {

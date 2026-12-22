@@ -74,6 +74,9 @@ func VerifyWithBinary(ctx context.Context, bundle, binary string) error {
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	trial := filepath.Join(tmp, filepath.Base(bundle))
+	if err := os.Mkdir(trial, 0o700); err != nil {
+		return fmt.Errorf("bundle check: %w", err)
+	}
 	if err := copyTree(bundle, trial); err != nil {
 		return fmt.Errorf("bundle check: copying %s: %w", bundle, err)
 	}
@@ -168,37 +171,62 @@ func parseProfileExpiry(plist []byte) (time.Time, error) {
 	}
 }
 
-// copyTree copies the directory src to dst: folders, regular files with
-// their modes, and symlinks as symlinks. An app bundle holds nothing else.
+// copyTree copies the directory src to dst (which must exist): folders,
+// regular files with their modes, and symlinks as symlinks. An app bundle
+// holds nothing else. Both sides go through os.Root, so a symlink swapped in
+// while the copy runs can't lead it outside either folder.
 func copyTree(src, dst string) error {
-	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+	from, err := os.OpenRoot(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = from.Close() }()
+	to, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = to.Close() }()
+	return fs.WalkDir(from.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(src, p)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-		info, err := d.Info()
+		info, err := from.Lstat(p)
 		if err != nil {
 			return err
 		}
 		switch {
-		case d.IsDir():
-			return os.MkdirAll(target, info.Mode().Perm()|0o700)
+		case info.IsDir():
+			return to.MkdirAll(p, info.Mode().Perm()|0o700)
 		case info.Mode()&fs.ModeSymlink != 0:
-			link, err := os.Readlink(p)
+			link, err := from.Readlink(p)
 			if err != nil {
 				return err
 			}
-			return os.Symlink(link, target)
+			return to.Symlink(link, p)
 		case info.Mode().IsRegular():
-			return copyFile(p, target, info.Mode().Perm())
+			return copyRootFile(from, to, p, info.Mode().Perm())
 		default:
-			return fmt.Errorf("%s isn't a file, folder or symlink", p)
+			return fmt.Errorf("%s isn't a file, folder or symlink", filepath.Join(src, p))
 		}
 	})
+}
+
+// copyRootFile copies the regular file name from one root to the other.
+func copyRootFile(from, to *os.Root, name string, mode fs.FileMode) error {
+	in, err := from.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := to.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 func copyFile(src, dst string, mode fs.FileMode) error {
