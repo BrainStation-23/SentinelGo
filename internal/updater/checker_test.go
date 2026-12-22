@@ -53,7 +53,7 @@ func TestFetchLatestRelease_Happy(t *testing.T) {
 	defer srv.Close()
 
 	cfg := &config.Config{SupabaseURL: srv.URL, SupabaseKey: "test-key"}
-	got, err := fetchLatestRelease(t.Context(), cfg)
+	got, err := fetchLatestRelease(t.Context(), cfg, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestFetchLatestRelease_Empty(t *testing.T) {
 	defer srv.Close()
 
 	cfg := &config.Config{SupabaseURL: srv.URL, SupabaseKey: "test-key"}
-	got, err := fetchLatestRelease(t.Context(), cfg)
+	got, err := fetchLatestRelease(t.Context(), cfg, "")
 	if err != nil {
 		t.Fatalf("unexpected error on empty result: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestFetchLatestRelease_RPCError(t *testing.T) {
 	defer srv.Close()
 
 	cfg := &config.Config{SupabaseURL: srv.URL, SupabaseKey: "test-key"}
-	_, err := fetchLatestRelease(t.Context(), cfg)
+	_, err := fetchLatestRelease(t.Context(), cfg, "")
 	if err == nil {
 		t.Error("expected error for 500 RPC response, got nil")
 	}

@@ -1,12 +1,15 @@
 package mdm
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
+	"sentinelgo/internal/macbundle"
 	"sentinelgo/internal/osinfo/shared"
 )
 
@@ -17,6 +20,7 @@ var (
 	now              = time.Now
 	openFile         = func(name string) (*os.File, error) { return os.Open(name) } // #nosec G304 -- fixed system path
 	codeSignature    = func() *shared.AgentCodeSignature { return selfSignature() }
+	installStatus    = cachedBundleStatus
 )
 
 // tccDB is the system TCC database. Opening it needs Full Disk Access, even
@@ -26,6 +30,44 @@ const tccDB = "/Library/Application Support/com.apple.TCC/TCC.db"
 // adeRefresh is how long a `profiles show -type enrollment` result is reused.
 // The command asks Apple's servers, so it isn't run on every inventory.
 const adeRefresh = 24 * time.Hour
+
+// bundleRefresh is how long a bundle check is reused. It runs codesign over
+// the whole bundle, and the result only changes when a pkg reinstalls it.
+const bundleRefresh = 6 * time.Hour
+
+var bundleCache struct {
+	mu sync.Mutex
+	at time.Time
+	st bundleStatus
+}
+
+// cachedBundleStatus is the agent's bundleStatus, checked at most once per
+// bundleRefresh; an incomplete result (a check that couldn't run) is
+// retried on the next inventory.
+func cachedBundleStatus() bundleStatus {
+	bundleCache.mu.Lock()
+	defer bundleCache.mu.Unlock()
+	if !bundleCache.at.IsZero() && now().Sub(bundleCache.at) < bundleRefresh {
+		return bundleCache.st
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return bundleStatus{}
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	ctx := context.Background()
+	st := readBundleStatus(exe,
+		func(bundle string) error { return macbundle.Verify(ctx, bundle) },
+		func(bundle string) (time.Time, error) {
+			return macbundle.ProfileExpiry(ctx, filepath.Join(bundle, "Contents", "embedded.provisionprofile"))
+		})
+	if st.layout == macbundle.LayoutBare || (st.valid != nil && st.expires != nil) {
+		bundleCache.at, bundleCache.st = now(), st
+	}
+	return st
+}
 
 var adeCache struct {
 	mu  sync.Mutex
@@ -55,9 +97,15 @@ func collect(ourHost string) *shared.MDMInfo {
 	// The agent's own code signature (#339), for the server's Full Disk
 	// Access grant. Full Disk Access is checked on every inventory, so a
 	// grant or revocation shows up without a restart.
+	// How it's installed (#693): only the bundle can hold the Endpoint
+	// Security entitlement.
+	inst := installStatus()
 	info.Agent = &shared.MDMAgent{
 		CodeSignature:  codeSignature(),
 		FullDiskAccess: fdaState(info.Grants.FullDiskAccess),
+		Layout:         inst.layout,
+		BundleValid:    inst.valid,
+		ProfileExpires: inst.expires,
 	}
 	return info
 }

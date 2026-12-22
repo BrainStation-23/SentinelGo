@@ -1,6 +1,11 @@
 package macsign
 
-import "testing"
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
 
 func TestHasAuthority(t *testing.T) {
 	tests := []struct {
@@ -69,5 +74,69 @@ Signature=adhoc
 				t.Errorf("hasAuthority() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// fakeTools records the tools PrepareBinary runs; signed says whether
+// codesign reports a certificate signature.
+func fakeTools(t *testing.T, signed bool) *[]string {
+	t.Helper()
+	var ran []string
+	prev := run
+	run = func(name string, args ...string) ([]byte, error) {
+		ran = append(ran, name+" "+strings.Join(args, " "))
+		if name == "codesign" && len(args) > 0 && args[0] == "-dv" && signed {
+			return []byte("Authority=Developer ID Application: Brain Station-23 (MG2L3YQ533)\n"), nil
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { run = prev })
+	return &ran
+}
+
+// A bare binary without a certificate signature is signed ad-hoc; one with
+// a certificate signature keeps it.
+func TestPrepareBinary_Bare(t *testing.T) {
+	ran := fakeTools(t, false)
+	if PrepareBinary("/opt/sentinelgo/sentinelgo") {
+		t.Error("kept a signature it doesn't have")
+	}
+	if !slices.Contains(*ran, "codesign --force --sign - /opt/sentinelgo/sentinelgo") {
+		t.Errorf("no ad-hoc signature: %q", *ran)
+	}
+
+	ran = fakeTools(t, true)
+	if !PrepareBinary("/opt/sentinelgo/sentinelgo") {
+		t.Error("didn't keep the certificate signature")
+	}
+	for _, r := range *ran {
+		if strings.HasPrefix(r, "codesign --force") {
+			t.Errorf("re-signed a certificate-signed binary: %q", r)
+		}
+	}
+}
+
+// A binary in the bundle is never re-signed, even when its signature looks
+// missing: that would strip the Endpoint Security entitlement (#693).
+func TestPrepareBinary_Bundle(t *testing.T) {
+	for _, signed := range []bool{true, false} {
+		ran := fakeTools(t, signed)
+		kept := PrepareBinary("/opt/sentinelgo/SentinelGo.app/Contents/MacOS/sentinelgo")
+		if kept != signed {
+			t.Errorf("signed %v: kept = %v", signed, kept)
+		}
+		for _, r := range *ran {
+			if strings.HasPrefix(r, "codesign --force") {
+				t.Errorf("re-signed inside the bundle: %q", r)
+			}
+		}
+		cmds := make([]string, len(*ran))
+		for i, r := range *ran {
+			cmds[i] = filepath.ToSlash(r)
+		}
+		if !slices.Contains(cmds, "xattr -dr com.apple.quarantine /opt/sentinelgo/SentinelGo.app") ||
+			!slices.Contains(cmds, "codesign -dv --verbose=2 /opt/sentinelgo/SentinelGo.app") {
+			t.Errorf("didn't treat the bundle as a whole: %q", *ran)
+		}
 	}
 }

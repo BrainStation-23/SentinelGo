@@ -10,6 +10,7 @@ import (
 
 	"sentinelgo/internal/enrollment"
 	"sentinelgo/internal/lockfile"
+	"sentinelgo/internal/macbundle"
 	"sentinelgo/internal/osinfo/shared"
 )
 
@@ -122,7 +123,7 @@ func TestRunUntilSignal_FailedStartReturns(t *testing.T) {
 
 // The LaunchDaemon starts the agent in service mode, never with -run.
 func TestLaunchdPlist_ServiceMode(t *testing.T) {
-	plist := launchdPlist("1.2.3")
+	plist := launchdPlist("1.2.3", macbundle.LegacyBinary)
 	if strings.Contains(plist, "<string>-run</string>") {
 		t.Error("the LaunchDaemon still starts the agent with -run")
 	}
@@ -132,6 +133,11 @@ func TestLaunchdPlist_ServiceMode(t *testing.T) {
 	}
 	if !strings.Contains(plist, "SentinelGo Agent v1.2.3") {
 		t.Error("version missing from the plist comment")
+	}
+	// From the bundle (#693), launchd runs the bundle's executable.
+	if p := launchdPlist("1.2.3", macbundle.BundleBinary); !strings.Contains(p,
+		"<string>/opt/sentinelgo/SentinelGo.app/Contents/MacOS/sentinelgo</string>\n        <string>-config</string>") {
+		t.Errorf("bundle ProgramArguments wrong:\n%s", p)
 	}
 }
 

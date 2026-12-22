@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"sentinelgo/internal/binpath"
+	"sentinelgo/internal/macbundle"
 )
 
 // launchdPlistPath is where the macOS launchd job definition is installed,
@@ -25,7 +26,7 @@ func createLaunchdPlist() error {
 	}
 
 	// #nosec G306 - LaunchDaemon plist files need to be readable by launchd
-	if err := os.WriteFile(launchdPlistPath, []byte(launchdPlist(version)), 0644); err != nil {
+	if err := os.WriteFile(launchdPlistPath, []byte(launchdPlist(version, macbundle.InstalledBinary())), 0644); err != nil {
 		return fmt.Errorf("write plist file: %w", err)
 	}
 
@@ -37,8 +38,9 @@ func createLaunchdPlist() error {
 // mode (no -run), the same Program.Start path the Windows service and systemd
 // unit use, so first-boot enrollment runs on a generic package (#399).
 // installation-doc/install.sh and the pkg postinstall (#352) write the same
-// arguments.
-func launchdPlist(version string) string {
+// arguments. binary is the installed agent: the bundle's executable once the
+// bundle is installed (#693), else the bare binary.
+func launchdPlist(version, binary string) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -47,7 +49,7 @@ func launchdPlist(version string) string {
     <string>com.sentinelgo.agent</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/sentinelgo/sentinelgo</string>
+        <string>%s</string>
         <string>-config</string>
         <string>/opt/sentinelgo/.sentinelgo/config.json</string>
     </array>
@@ -66,7 +68,7 @@ func launchdPlist(version string) string {
     <key>Comment</key>
     <string>SentinelGo Agent v%s - Cross-platform system monitoring</string>
 </dict>
-</plist>`, version)
+</plist>`, binary, version)
 }
 
 func loadLaunchdService() error {

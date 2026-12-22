@@ -66,7 +66,7 @@ func TestFetchLatestRelease_401IsTyped(t *testing.T) {
 	srv := expiringRPCServer(t, &hits)
 	cfg := &config.Config{SupabaseURL: srv.URL, SupabaseKey: "anon", AccessToken: "expired-token"}
 
-	_, err := fetchLatestRelease(t.Context(), cfg)
+	_, err := fetchLatestRelease(t.Context(), cfg, "")
 	if !supabase.IsUnauthorized(err) {
 		t.Fatalf("err = %v, want a typed 401", err)
 	}
@@ -84,7 +84,7 @@ func TestFetchLatestRelease_RecoversExpiredToken(t *testing.T) {
 	r := &fakeRetrier{cfg: cfg}
 	setRetrier(t, r)
 
-	got, err := fetchLatestRelease(t.Context(), cfg)
+	got, err := fetchLatestRelease(t.Context(), cfg, "")
 	if err != nil {
 		t.Fatalf("fetchLatestRelease: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestFetchLatestRelease_WireShape(t *testing.T) {
 	defer srv.Close()
 
 	cfg := &config.Config{SupabaseURL: srv.URL, SupabaseKey: "anon-key", AccessToken: "jwt"}
-	if _, err := fetchLatestRelease(t.Context(), cfg); err != nil {
+	if _, err := fetchLatestRelease(t.Context(), cfg, ""); err != nil {
 		t.Fatal(err)
 	}
 	if gotMethod != http.MethodPost || gotAuth != "Bearer jwt" || gotKey != "anon-key" {

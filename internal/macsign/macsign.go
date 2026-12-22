@@ -13,25 +13,39 @@ import (
 	"strings"
 
 	"sentinelgo/internal/binpath"
+	"sentinelgo/internal/macbundle"
 )
+
+// run runs a macOS tool and returns its combined output; a var for tests.
+var run = func(name string, args ...string) ([]byte, error) {
+	// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
+	return exec.Command(binpath.Resolve(name), args...).CombinedOutput()
+}
 
 // PrepareBinary removes the download quarantine flag from path, signs it
 // ad-hoc unless it already has a valid certificate signature, and registers
 // it with Gatekeeper. Every step is best effort, as before: a failure leaves
 // the binary as it was. It reports whether the certificate signature was
 // kept.
+//
+// A binary inside an app bundle (the full build's SentinelGo.app, #693) is
+// never re-signed: an ad-hoc signature would strip the Endpoint Security
+// entitlement and break the bundle's seal. Only the quarantine flag is
+// removed, from the whole bundle, and the bundle is registered.
 func PrepareBinary(path string) (keptCertSignature bool) {
-	// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
-	_ = exec.Command(binpath.Resolve("xattr"), "-d", "com.apple.quarantine", path).Run()
+	if bundle, ok := macbundle.Of(path); ok {
+		_, _ = run("xattr", "-dr", "com.apple.quarantine", bundle)
+		_, _ = run("spctl", "--add", bundle)
+		return certSigned(bundle)
+	}
+	_, _ = run("xattr", "-d", "com.apple.quarantine", path)
 	keptCertSignature = certSigned(path)
 	if !keptCertSignature {
 		// An ad-hoc re-sign replaces any signature, so it only runs on
 		// binaries that have none worth keeping.
-		// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
-		_ = exec.Command(binpath.Resolve("codesign"), "--force", "--sign", "-", path).Run()
+		_, _ = run("codesign", "--force", "--sign", "-", path)
 	}
-	// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
-	_ = exec.Command(binpath.Resolve("spctl"), "--add", path).Run()
+	_, _ = run("spctl", "--add", path)
 	return keptCertSignature
 }
 
@@ -40,13 +54,12 @@ func PrepareBinary(path string) (keptCertSignature bool) {
 // ad-hoc is what lets it start, as it did before release signing.
 func certSigned(path string) bool {
 	// codesign -d writes the signature details to stderr.
-	// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
-	out, _ := exec.Command(binpath.Resolve("codesign"), "-dv", "--verbose=2", path).CombinedOutput()
+	out, _ := run("codesign", "-dv", "--verbose=2", path)
 	if !hasAuthority(string(out)) {
 		return false
 	}
-	// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
-	return exec.Command(binpath.Resolve("codesign"), "--verify", "--strict", path).Run() == nil
+	_, err := run("codesign", "--verify", "--strict", path)
+	return err == nil
 }
 
 // hasAuthority reports whether `codesign -dv --verbose=2` output names a
