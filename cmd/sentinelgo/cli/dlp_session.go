@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -108,6 +109,11 @@ func helperOptions(setProxy func(string) error) session.HelperOptions {
 		// The badge while requests wait (#581), in its own process.
 		o.NewTray = func(open func()) session.TrayBadge { return tray.NewManager(open) }
 	}
+	if dialog.Available() {
+		// The first-connect question before a self-service enrollment
+		// (#631), in every build: it comes before the agent is enrolled.
+		o.AskConnect = askConnect
+	}
 	if buildflavor.NotifyUser {
 		// notify-user's modal mode (#600): an admin's message in a native
 		// dialog that waits for the user.
@@ -168,6 +174,37 @@ func openHelperLog() io.WriteCloser {
 		return nil
 	}
 	return f
+}
+
+// The first-connect question's buttons. Don't connect is first, so it is
+// the default: Return never connects the device by accident.
+const (
+	connectDecline = "Don't connect"
+	connectAccept  = "Connect"
+)
+
+// askConnect asks whether to connect this device to a console (#631) with
+// the native dialog: ipc.ConnectYes, ipc.ConnectNo, or "" when the user
+// closed it. The dialog closes itself when ctx ends.
+func askConnect(ctx context.Context, a ipc.AskConnect) (string, error) {
+	choice, err := dialog.Confirm(ctx, dialog.Confirmation{
+		Title: a.Title, Body: a.Message, Decline: connectDecline, Accept: connectAccept,
+	})
+	if errors.Is(err, dialog.ErrNoAnswer) {
+		return "", nil
+	}
+	return connectChoice(choice), err
+}
+
+// connectChoice maps the clicked button to the answer's choice.
+func connectChoice(button string) string {
+	switch button {
+	case connectAccept:
+		return ipc.ConnectYes
+	case connectDecline:
+		return ipc.ConnectNo
+	}
+	return ""
 }
 
 // showModalMessage shows a notify-user modal (#600) with the native dialog;

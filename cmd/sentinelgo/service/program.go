@@ -89,6 +89,9 @@ type Program struct {
 	mu              sync.Mutex // guards mainIntegration, started late after first-boot enrollment
 	mainIntegration *internal.MainIntegration
 	enrollWG        sync.WaitGroup
+	// connect asks the signed-in user before a self-service enrollment
+	// connects (#631); set in Start.
+	connect *firstConnect
 }
 
 // First-boot enrollment (#351). Vars so tests can stub them.
@@ -180,6 +183,7 @@ func (p *Program) Start(_ AgentService) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
+	p.connect = newFirstConnect(ctx)
 
 	// A generic package has no config.json: enroll with a token first. With
 	// no token yet where one can still arrive (the MDM can install the
@@ -187,23 +191,38 @@ func (p *Program) Start(_ AgentService) error {
 	// keep the service up and retry instead of exiting into a restart loop.
 	// With no token where none will come, start as before: config
 	// validation fails and the service exits with ExitConfigInvalid.
+	//
+	// This attempt never asks the first-connect question (#631): Start must
+	// return promptly, and the user may take minutes. A self-service code
+	// that needs it goes to the background at once and is asked there.
 	if enrollment.Needed(p.Cfg) {
-		if err := p.tryEnroll(ctx); err != nil && (tokenMayArriveLater || !errors.Is(err, enrollment.ErrNoToken)) {
+		if err := p.tryEnroll(ctx, false); err != nil && (tokenMayArriveLater || !errors.Is(err, enrollment.ErrNoToken)) {
 			log.Printf("First-boot enrollment: %s; retrying in the background", sanitize.ForLog(err.Error()))
 			emergencylog.Record("startup", "waiting for first-boot enrollment: %v", err)
 			p.enrollWG.Add(1)
-			go p.enrollThenStart(ctx)
+			go p.enrollThenStart(ctx, errors.Is(err, enrollment.ErrNotConfirmed))
 			return nil
 		}
 	}
 	return p.startIntegration(ctx)
 }
 
-// tryEnroll makes one first-boot enrollment attempt.
-func (p *Program) tryEnroll(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	if err := enroll(ctx, p.Cfg, enrollIdentity()); err != nil {
+// tryEnroll makes one first-boot enrollment attempt. Its network steps are
+// bounded by enrollment.Enroll. With ask, a self-service code first asks the
+// signed-in user (#631), which waits for them up to its own limit; without,
+// it stops at ErrNotConfirmed.
+func (p *Program) tryEnroll(ctx context.Context, ask bool) error {
+	var confirm enrollment.Confirm
+	if ask && p.connect != nil {
+		confirm = p.connect.confirm
+	}
+	if err := enroll(ctx, p.Cfg, enrollIdentity(), confirm); err != nil {
+		if errors.Is(err, enrollment.ErrDeclined) {
+			// Visible to an administrator, like the enrollment itself.
+			if lerr := logger.Info(sanitize.ForLog("First-boot enrollment: " + err.Error())); lerr != nil {
+				log.Printf("First-boot enrollment: system log: %v", lerr)
+			}
+		}
 		return err
 	}
 	log.Printf("First-boot enrollment: enrolled as agent %s", sanitize.ForLog(p.Cfg.AgentID))
@@ -225,19 +244,24 @@ func (p *Program) tryEnroll(ctx context.Context) error {
 }
 
 // enrollThenStart retries enrollment with backoff until it succeeds or the
-// service stops, then starts the agent.
-func (p *Program) enrollThenStart(ctx context.Context) {
+// service stops, then starts the agent. askNow skips the first wait: a code
+// is waiting for the signed-in user's answer (#631), so ask at once.
+func (p *Program) enrollThenStart(ctx context.Context, askNow bool) {
 	defer p.enrollWG.Done()
 	var lastLogged string
 	for n := 1; ; n++ {
-		t := time.NewTimer(enrollRetry(n))
+		wait := enrollRetry(n)
+		if n == 1 && askNow {
+			wait = 0
+		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			t.Stop()
 			return
 		case <-t.C:
 		}
-		err := p.tryEnroll(ctx)
+		err := p.tryEnroll(ctx, true)
 		if err == nil {
 			break
 		}
@@ -259,6 +283,11 @@ func (p *Program) enrollThenStart(ctx context.Context) {
 
 // startIntegration starts the agent proper.
 func (p *Program) startIntegration(ctx context.Context) error {
+	// The agent runs its own session helpers; end the ones that asked the
+	// first-connect question (#631).
+	if p.connect != nil {
+		p.connect.stop()
+	}
 	mi := internal.NewMainIntegration(p.Cfg)
 	p.mu.Lock()
 	p.mainIntegration = mi
@@ -295,6 +324,9 @@ func (p *Program) Stop(_ AgentService) error {
 		p.cancel()
 	}
 	p.enrollWG.Wait() // a pending first-boot enrollment ends with the context
+	if p.connect != nil {
+		p.connect.stop()
+	}
 
 	p.mu.Lock()
 	mi := p.mainIntegration

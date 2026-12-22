@@ -90,6 +90,10 @@ type Service interface {
 	// AskConsent asks the user of one session whether a command may run
 	// (#581) and waits for their choice.
 	AskConsent(ctx context.Context, sessionID string, a ipc.AskConsent) (string, error)
+	// AskConnect asks every signed-in user whether to connect this device
+	// to a console before a self-service enrollment (#631) and returns the
+	// first choice: ipc.ConnectYes or ipc.ConnectNo.
+	AskConnect(ctx context.Context, a ipc.AskConnect) (string, error)
 	// SetTray shows the consent badge in one session, or removes it with a
 	// count of 0 (#581). ErrNoHelper when no helper is connected there.
 	SetTray(sessionID string, t ipc.Tray) error

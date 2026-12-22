@@ -181,7 +181,7 @@ func TestEnroll_FromConsole(t *testing.T) {
 
 	cfg := tempConfig(t)
 	tokenFile := writeToken(t, cfg, map[string]string{"enrollment_token": "tagcode", "console_url": srv.URL, "enrolled_via": ViaTag})
-	if err := Enroll(context.Background(), cfg, Identity{Serial: "S"}); err != nil {
+	if err := Enroll(context.Background(), cfg, Identity{Serial: "S"}, connectYes); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := config.Load(cfg.Path)
@@ -203,7 +203,7 @@ func TestEnroll_ConsoleUnreachable(t *testing.T) {
 	stubPlatform(t, Source{}, ErrNoToken)
 	cfg := tempConfig(t)
 	writeToken(t, cfg, map[string]string{"enrollment_token": "tagcode", "console_url": srv.URL, "enrolled_via": ViaFileName})
-	err := Enroll(context.Background(), cfg, Identity{})
+	err := Enroll(context.Background(), cfg, Identity{}, nil)
 	if err == nil || errors.Is(err, ErrRejected) || errors.Is(err, ErrNoToken) {
 		t.Errorf("Enroll = %v, want a retryable error", err)
 	}

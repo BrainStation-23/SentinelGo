@@ -172,7 +172,7 @@ func TestEnroll_AttestedConsole(t *testing.T) {
 	})
 	cfg := tempConfig(t)
 	writeToken(t, cfg, map[string]string{"enrollment_token": "code", "console_url": srv.URL, "enrolled_via": ViaFileName})
-	if err := Enroll(context.Background(), cfg, Identity{}); err != nil {
+	if err := Enroll(context.Background(), cfg, Identity{}, connectYes); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := config.Load(cfg.Path)
@@ -197,7 +197,7 @@ func TestEnroll_UnattestedConsole(t *testing.T) {
 			})
 			cfg := tempConfig(t)
 			tokenFile := writeToken(t, cfg, map[string]string{"enrollment_token": "code", "console_url": srv.URL, "enrolled_via": via})
-			err := Enroll(context.Background(), cfg, Identity{})
+			err := Enroll(context.Background(), cfg, Identity{}, nil)
 			if !errors.Is(err, ErrNotAttested) || errors.Is(err, ErrRejected) {
 				t.Errorf("Enroll = %v, want ErrNotAttested", err)
 			}
@@ -218,7 +218,7 @@ func TestEnroll_UnattestedConsole(t *testing.T) {
 		srv, calls := consoleServer(t, func(string) map[string]any { return nil })
 		cfg := tempConfig(t)
 		writeToken(t, cfg, map[string]string{"enrollment_token": "tok", "console_url": srv.URL})
-		if err := Enroll(context.Background(), cfg, Identity{}); err != nil || *calls != 1 {
+		if err := Enroll(context.Background(), cfg, Identity{}, nil); err != nil || *calls != 1 {
 			t.Errorf("Enroll = %v, %d calls; an admin's console needs no attestation", err, *calls)
 		}
 	})
