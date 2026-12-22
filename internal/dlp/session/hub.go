@@ -427,6 +427,76 @@ func (h *Hub) AskConsent(ctx context.Context, sessionID string, a ipc.AskConsent
 	return ans.Choice, nil
 }
 
+// ErrNoConnectAnswer means every signed-in user's dialog ended without
+// Connect or Don't connect (closed, timed out, couldn't be shown, the
+// helper went away) or ctx ended first: ask again later.
+var ErrNoConnectAnswer = errors.New("no one chose Connect or Don't connect")
+
+// AskConnect asks every signed-in user with a connected helper whether to
+// connect this device to a console (#631) and returns the first choice:
+// ipc.ConnectYes or ipc.ConnectNo. The device has one owner, but before it
+// enrolls the agent can't tell which user that is, so whoever answers first
+// decides. ErrNoHelper when no helper is connected; ErrNoConnectAnswer when
+// nobody chose. The text is never logged.
+func (h *Hub) AskConnect(ctx context.Context, a ipc.AskConnect) (string, error) {
+	if a.ID == "" {
+		a.ID = newNotifyID()
+	}
+	h.mu.Lock()
+	targets := make([]*helper, 0, len(h.helpers))
+	for hp := range h.helpers {
+		targets = append(targets, hp)
+	}
+	// One buffered channel per helper: an answer never blocks the read loop.
+	chans := make(map[*helper]chan ipc.OverrideAnswer, len(targets))
+	for _, hp := range targets {
+		if hp.asks == nil {
+			hp.asks = map[string]chan ipc.OverrideAnswer{}
+		}
+		chans[hp] = make(chan ipc.OverrideAnswer, 1)
+		hp.asks[a.ID] = chans[hp]
+	}
+	h.mu.Unlock()
+	if len(targets) == 0 {
+		return "", ErrNoHelper
+	}
+	defer func() {
+		h.mu.Lock()
+		for _, hp := range targets {
+			delete(hp.asks, a.ID)
+		}
+		h.mu.Unlock()
+	}()
+
+	// Fan in: each helper ends with its answer or by going away ("").
+	results := make(chan string, len(targets))
+	stop := make(chan struct{})
+	defer close(stop)
+	for _, hp := range targets {
+		h.send(hp, ipc.Message{Type: ipc.TypeAskConnect, AskConnect: &a})
+		go func(hp *helper, ch chan ipc.OverrideAnswer) {
+			select {
+			case ans := <-ch:
+				results <- ans.Choice
+			case <-hp.done:
+				results <- ""
+			case <-stop:
+			}
+		}(hp, chans[hp])
+	}
+	for range targets {
+		select {
+		case choice := <-results:
+			if choice == ipc.ConnectYes || choice == ipc.ConnectNo {
+				return choice, nil
+			}
+		case <-ctx.Done():
+			return "", ErrNoConnectAnswer
+		}
+	}
+	return "", ErrNoConnectAnswer
+}
+
 // ask sends m, a dialog, to the helper of one session and waits for the
 // user's answer with the given id.
 func (h *Hub) ask(ctx context.Context, sessionID, id string, m ipc.Message) (ipc.OverrideAnswer, error) {
@@ -832,16 +902,10 @@ func (h *Hub) handle(hp *helper, m ipc.Message) {
 		h.answer(hp, m.OpenURLResult.ID, m.OpenURLResult.Error)
 	case m.Type == ipc.TypeSetProxyResult && m.SetProxyResult != nil:
 		h.proxyAnswer(hp, *m.SetProxyResult)
-	case m.Type == ipc.TypeOverrideAnswer && m.OverrideAnswer != nil:
-		h.overrideAnswer(hp, *m.OverrideAnswer)
-	case m.Type == ipc.TypeConsentAnswer && m.ConsentAnswer != nil:
-		a := m.ConsentAnswer
-		h.overrideAnswer(hp, ipc.OverrideAnswer{ID: a.ID, Choice: a.Choice, Error: a.Error})
 	case m.Type == ipc.TypeMessageAnswer && m.MessageAnswer != nil:
 		h.messageAnswer(hp, *m.MessageAnswer)
-	case m.Type == ipc.TypeOfferEnrollAnswer && m.OfferEnrollAnswer != nil:
-		a := m.OfferEnrollAnswer
-		h.overrideAnswer(hp, ipc.OverrideAnswer{ID: a.ID, Choice: a.Choice, Error: a.Error})
+	case isDialogAnswer(m):
+		h.overrideAnswer(hp, dialogAnswer(m))
 	case m.Type == ipc.TypeTrayOpen:
 		h.mu.Lock()
 		fn := h.trayOpen
@@ -857,6 +921,38 @@ func (h *Hub) handle(hp *helper, m ipc.Message) {
 		}
 		h.mu.Unlock()
 	}
+}
+
+// isDialogAnswer reports whether m answers a dialog that waits in a
+// helper's asks: AskOverride, AskConsent, OfferEnroll or AskConnect.
+func isDialogAnswer(m ipc.Message) bool {
+	switch m.Type {
+	case ipc.TypeOverrideAnswer:
+		return m.OverrideAnswer != nil
+	case ipc.TypeConsentAnswer:
+		return m.ConsentAnswer != nil
+	case ipc.TypeOfferEnrollAnswer:
+		return m.OfferEnrollAnswer != nil
+	case ipc.TypeConnectAnswer:
+		return m.ConnectAnswer != nil
+	}
+	return false
+}
+
+// dialogAnswer is a dialog answer (isDialogAnswer) as the asks deliver it.
+func dialogAnswer(m ipc.Message) ipc.OverrideAnswer {
+	switch m.Type {
+	case ipc.TypeConsentAnswer:
+		a := m.ConsentAnswer
+		return ipc.OverrideAnswer{ID: a.ID, Choice: a.Choice, Error: a.Error}
+	case ipc.TypeOfferEnrollAnswer:
+		a := m.OfferEnrollAnswer
+		return ipc.OverrideAnswer{ID: a.ID, Choice: a.Choice, Error: a.Error}
+	case ipc.TypeConnectAnswer:
+		a := m.ConnectAnswer
+		return ipc.OverrideAnswer{ID: a.ID, Choice: a.Choice, Error: a.Error}
+	}
+	return *m.OverrideAnswer
 }
 
 // takeFile gives a handed-over file to the receiver, then acks it so the

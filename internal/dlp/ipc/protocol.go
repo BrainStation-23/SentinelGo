@@ -74,6 +74,9 @@ const (
 	TypeShowMessage   = "show_message"   // service → helper: an admin's message as a modal dialog that waits for the user (#600)
 	TypeMessageAnswer = "message_answer" // helper → service: what the user did with it
 
+	TypeAskConnect    = "ask_connect"    // service → helper: ask the user before a self-service enrollment connects (#631)
+	TypeConnectAnswer = "connect_answer" // helper → service: the user's choice
+
 	TypeTray     = "tray"      // service → helper: the consent badge in the tray; a count of 0 removes it (#581)
 	TypeTrayOpen = "tray_open" // helper → service: the user clicked the badge
 )
@@ -123,6 +126,9 @@ type Message struct {
 	ShowMessage   *ShowMessage   `json:"show_message,omitempty"`
 	// MessageAnswer answers a ShowMessage with the same ID.
 	MessageAnswer *MessageAnswer `json:"message_answer,omitempty"`
+	AskConnect    *AskConnect    `json:"ask_connect,omitempty"`
+	// ConnectAnswer answers an AskConnect with the same ID.
+	ConnectAnswer *ConnectAnswer `json:"connect_answer,omitempty"`
 	Tray          *Tray          `json:"tray,omitempty"`
 }
 
@@ -214,6 +220,32 @@ type MessageAnswer struct {
 	Choice     string    `json:"choice,omitempty"`
 	AnsweredAt time.Time `json:"answered_at,omitempty"`
 	Error      string    `json:"error,omitempty"`
+}
+
+// AskConnect asks the signed-in user whether to connect this device to the
+// console a self-service download named (#631), before the agent enrolls:
+// a dialog with Title/Message and the buttons Don't connect and Connect.
+// The service writes the text; the console's host and organization in it
+// come from the broker's attestation, so the dialog shows it as plain text.
+type AskConnect struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Message string `json:"message"`
+}
+
+// Choices in a ConnectAnswer.
+const (
+	ConnectYes = "connect"
+	ConnectNo  = "decline"
+)
+
+// ConnectAnswer is the user's choice: ConnectYes, ConnectNo, or "" when
+// they closed the dialog, it timed out or couldn't be shown (Error says
+// why); the service then asks again later.
+type ConnectAnswer struct {
+	ID     string `json:"id"`
+	Choice string `json:"choice,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // SetProxy asks a Linux helper to point its user's desktop proxy setting

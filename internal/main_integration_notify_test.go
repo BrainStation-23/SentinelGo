@@ -88,6 +88,10 @@ func (f *fakeSessions) AskConsent(context.Context, string, ipc.AskConsent) (stri
 	return "", session.ErrNoHelper
 }
 
+func (f *fakeSessions) AskConnect(context.Context, ipc.AskConnect) (string, error) {
+	return "", session.ErrNoHelper
+}
+
 func (f *fakeSessions) SetTray(string, ipc.Tray) error { return session.ErrNoHelper }
 
 func (f *fakeSessions) OnTrayOpen(func(string)) {}

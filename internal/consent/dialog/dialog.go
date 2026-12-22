@@ -194,3 +194,36 @@ func ShowMessage(ctx context.Context, m Msg) (string, error) {
 	}
 	return choice, nil
 }
+
+// Confirmation is a question the agent itself asks, with two buttons:
+// Decline, the default (so Return never accepts), and Accept. Unlike Msg it
+// isn't an admin's message: the agent writes the text (the first-connect
+// question before a self-service enrollment, #631), so every build has it,
+// the read-only build too, which leaves out ShowMessage (#547).
+type Confirmation struct {
+	Title, Body     string
+	Decline, Accept string
+}
+
+// confirmShow is showMessage; a var so tests can answer Confirm.
+var confirmShow = showMessage
+
+// Confirm shows c as a warning dialog in the helper's (the user's) session
+// and waits until the user clicks a button or ctx ends. It returns the
+// clicked label: c.Accept or c.Decline; "" with a nil error when the user
+// closed the dialog without one; ErrNoAnswer when ctx closed it first. The
+// text is never logged.
+func Confirm(ctx context.Context, c Confirmation) (string, error) {
+	buttons := MsgButtons([]string{c.Decline, c.Accept})
+	choice, err := confirmShow(ctx, Msg{Title: clip(c.Title), Body: clip(c.Body), Level: LevelWarning, Buttons: buttons})
+	if err != nil {
+		return "", err
+	}
+	if !slices.Contains(buttons, choice) {
+		choice = ""
+	}
+	if choice == "" && ctx.Err() != nil {
+		return "", ErrNoAnswer
+	}
+	return choice, nil
+}
