@@ -35,6 +35,11 @@ type LatestRelease struct {
 	// (#548): the one the server assigned this device. Missing (an older
 	// server) means this agent's own build, so nothing changes.
 	Flavor string `json:"flavor"`
+	// Package is "app" for the bundle-signed macOS binary a Mac running
+	// from SentinelGo.app asked for (#693), "bare" for the plain binary.
+	// Missing (an older server, or one without the bundle's binary for
+	// this release) means bare.
+	Package string `json:"package"`
 }
 
 var updateMutex sync.Mutex
@@ -107,7 +112,7 @@ func CheckAndApply(ctx context.Context, cfg *config.Config) error {
 	updateMutex.Lock()
 	defer updateMutex.Unlock()
 
-	latest, err := fetchLatestRelease(ctx, cfg)
+	latest, err := fetchLatestRelease(ctx, cfg, releasePackage())
 	if err != nil {
 		return fmt.Errorf("fetch latest release: %w", err)
 	}
@@ -181,6 +186,11 @@ func CheckAndApply(ctx context.Context, cfg *config.Config) error {
 		_ = removeFile(newPath)
 		_ = removeFile(backupPath)
 		return fmt.Errorf("checksum mismatch: expected %s, got %s", latest.SHA256, actualChecksum)
+	}
+	// From the macOS bundle, the new binary must fit its frame (#693).
+	if latest, newPath, err = fitBundle(ctx, cfg, latest, newPath); err != nil {
+		_ = removeFile(backupPath)
+		return err
 	}
 
 	// For an upgrade or a switch of build the backup stays until the new
@@ -295,12 +305,14 @@ func backoffDuration(n int) time.Duration {
 
 // fetchLatestRelease calls the get_latest_agent_release RPC and returns the
 // result, or nil when no release is configured yet. The platform and arch are
-// derived from runtime.GOOS / runtime.GOARCH.
+// derived from runtime.GOOS / runtime.GOARCH. pkg, when set, asks for that
+// package (packageApp from the macOS bundle, #693); a server whose RPC
+// doesn't take p_package yet answers 404 and is asked again without it.
 //
 // The HTTP status is checked (postgrest-go did not, so a 401 or 500 surfaced
 // as a JSON parse error), and an expired token is recovered via the
 // AuthRetrier, so an agent can still self-update after its token expires.
-func fetchLatestRelease(ctx context.Context, cfg *config.Config) (*LatestRelease, error) {
+func fetchLatestRelease(ctx context.Context, cfg *config.Config, pkg string) (*LatestRelease, error) {
 	ctx, cancel := context.WithTimeout(ctx, releaseRPCTimeout)
 	defer cancel()
 
@@ -308,11 +320,23 @@ func fetchLatestRelease(ctx context.Context, cfg *config.Config) (*LatestRelease
 		"p_platform": runtime.GOOS,
 		"p_arch":     runtime.GOARCH,
 	}
+	if pkg != "" {
+		params["p_package"] = pkg
+	}
 	var rows []LatestRelease
-	err := withAuthRetry(ctx, cfg, func() error {
-		rows = nil
-		return supabase.FromConfig(cfg).RPC(ctx, "get_latest_agent_release", params, &rows)
-	})
+	call := func() error {
+		return withAuthRetry(ctx, cfg, func() error {
+			rows = nil
+			return supabase.FromConfig(cfg).RPC(ctx, "get_latest_agent_release", params, &rows)
+		})
+	}
+	err := call()
+	if err != nil && pkg != "" && supabase.IsNotFound(err) {
+		// PostgREST answers 404 for a function with no such parameter.
+		log.Printf("Updater: the server doesn't serve the bundle's binary yet; asking for the bare one")
+		delete(params, "p_package")
+		err = call()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("get_latest_agent_release RPC: %w", err)
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 
 	"sentinelgo/internal/config"
+	"sentinelgo/internal/macbundle"
 )
 
 // versionFlag is the flag that makes a SentinelGo binary print its version.
@@ -73,8 +74,11 @@ func InstallPaths() []string {
 		// agent still running from there is found as this binary when it is
 		// the one run, and moves to Program Files when it's reinstalled.
 		return []string{filepath.Join(pf, "SentinelGo", "sentinelgo.exe")} // MSI, install.bat
-	case "linux", "darwin":
-		return []string{"/opt/sentinelgo/sentinelgo"}
+	case "darwin":
+		// The full build's bundle (#693), then the bare binary.
+		return []string{macbundle.BundleBinary, macbundle.LegacyBinary}
+	case "linux":
+		return []string{macbundle.LegacyBinary}
 	default:
 		return nil
 	}

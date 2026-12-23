@@ -879,6 +879,17 @@ type MDMAgent struct {
 	// FullDiskAccess is "granted", "denied" or "unknown", checked on every
 	// inventory (the same check as Grants.FullDiskAccess).
 	FullDiskAccess string `json:"full_disk_access"`
+	// Layout is "bundle" when the agent runs from SentinelGo.app (#693), the
+	// only way it can hold the Endpoint Security entitlement, else "bare".
+	Layout string `json:"layout"`
+	// BundleValid is whether the bundle's signature verifies (the binary
+	// fits the frame: Info.plist, provisioning profile); null when bare or
+	// when it couldn't be checked.
+	BundleValid *bool `json:"bundle_valid"`
+	// ProfileExpires is when the bundle's provisioning profile expires
+	// (RFC 3339, UTC); after that macOS stops honouring the entitlement.
+	// Null when bare or unreadable.
+	ProfileExpires *string `json:"profile_expires"`
 }
 
 // AgentCodeSignature is the running agent's code signature, as macOS's

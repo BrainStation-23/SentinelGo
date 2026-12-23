@@ -15,6 +15,7 @@ import (
 	"sentinelgo/internal/dlp/scanworker"
 	"sentinelgo/internal/dlp/session"
 	"sentinelgo/internal/dlp/uploadproxy"
+	"sentinelgo/internal/macbundle"
 	"sentinelgo/internal/macsign"
 	"sentinelgo/internal/yara/scan"
 )
@@ -28,11 +29,14 @@ func HandleInstall(svc AgentService) {
 		// Remove the quarantine flag macOS attaches to downloaded binaries,
 		// sign ad-hoc unless the release already carries a certificate
 		// signature (#352), and register the binary with Gatekeeper, so the
-		// daemon starts without an "unidentified developer" prompt.
-		const binaryPath = "/opt/sentinelgo/sentinelgo"
+		// daemon starts without an "unidentified developer" prompt. The
+		// full build runs from its bundle once the pkg installed it (#693),
+		// and nothing inside the bundle is ever re-signed.
+		binaryPath := macbundle.InstalledBinary()
 		if macsign.PrepareBinary(binaryPath) {
 			fmt.Println("Keeping the binary's certificate signature.")
 		}
+		removeLegacyBinary()
 
 		if err := createLaunchdPlist(); err != nil {
 			log.Fatalf("Failed to create launchd plist: %v", err)
@@ -175,5 +179,31 @@ func RunAsService(svc AgentService) {
 			log.Printf("Warning: failed to log service error: %v", lerr)
 		}
 		os.Exit(int(StartExitCode(err)))
+	}
+}
+
+// Seams for tests.
+var (
+	selfExe = os.Executable
+	// legacyBinaries are the bare binary and its update backup.
+	legacyBinaries = []string{macbundle.LegacyBinary, macbundle.LegacyBinary + ".backup"}
+)
+
+// removeLegacyBinary deletes the bare /opt/sentinelgo/sentinelgo, and its
+// update backup, once the agent installs itself from its bundle (#693): the
+// pkg's postinstall runs `-install` from the bundle, and the old binary
+// would only confuse a later install script or status check. A bare binary
+// that installs itself leaves everything as it is.
+func removeLegacyBinary() {
+	exe, err := selfExe()
+	if err != nil || exe != macbundle.BundleBinary {
+		return
+	}
+	for _, p := range legacyBinaries {
+		if err := os.Remove(p); err == nil {
+			fmt.Printf("Removed the previous binary %s; the agent now runs from %s\n", p, macbundle.BundlePath)
+		} else if !os.IsNotExist(err) {
+			log.Printf("Warning: could not remove the previous binary %s: %v", p, err)
+		}
 	}
 }

@@ -48,6 +48,7 @@ var knownPaths = absoluteOnly(func() map[string][]string {
 		"sh":              {"/bin/sh"},
 		"xattr":           {"/usr/bin/xattr"},
 		"codesign":        {"/usr/bin/codesign"},
+		"security":        {"/usr/bin/security"},
 		"spctl":           {"/usr/sbin/spctl"},
 		"system_profiler": {"/usr/sbin/system_profiler"},
 		"defaults":        {"/usr/bin/defaults"},

@@ -197,7 +197,7 @@ journalctl -u sentinelgo -f         # View logs
 
 ### macOS
 - Uses **launchd** for service management
-- Binary location: `/opt/sentinelgo/sentinelgo`
+- Binary location: `/opt/sentinelgo/sentinelgo`, or `/opt/sentinelgo/SentinelGo.app/Contents/MacOS/sentinelgo` once the full agent is installed as an app bundle (#693). The bundle is what lets the agent hold the Endpoint Security entitlement; installing it removes the old binary, and auto-update keeps the bundle intact. The read-only build stays a plain binary.
 - Config location: `/opt/sentinelgo/.sentinelgo/`
 - Service name: `com.sentinelgo.agent`
 - Runs as **current user** for better compatibility

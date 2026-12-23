@@ -116,10 +116,17 @@ func TestCollect_AgentBlock(t *testing.T) {
 	team := "ABCDE12345"
 	want := &shared.AgentCodeSignature{Path: "/opt/sentinelgo/SentinelGo.app", Signature: SigDeveloperID, TeamID: &team}
 	codeSignature = func() *shared.AgentCodeSignature { return want }
+	prevInst := installStatus
+	t.Cleanup(func() { installStatus = prevInst })
+	expires := "2027-12-21T09:00:00Z"
+	installStatus = func() bundleStatus { return bundleStatus{layout: "bundle", valid: boolPtr(true), expires: &expires} }
 
 	info := collect("")
 	if info.Agent == nil || info.Agent.CodeSignature != want || info.Agent.FullDiskAccess != FDADenied {
 		t.Fatalf("agent = %+v", info.Agent)
+	}
+	if a := info.Agent; a.Layout != "bundle" || a.BundleValid == nil || !*a.BundleValid || a.ProfileExpires != &expires {
+		t.Errorf("install status = %q %v %v", a.Layout, a.BundleValid, a.ProfileExpires)
 	}
 	openFile = func(string) (*os.File, error) { return os.Open(os.DevNull) }
 	if got := collect("").Agent.FullDiskAccess; got != FDAGranted {
