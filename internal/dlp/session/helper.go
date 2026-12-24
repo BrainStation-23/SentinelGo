@@ -81,6 +81,12 @@ type HelperOptions struct {
 	// closed it, dialog.ErrNoAnswer when ctx ended first. nil means this
 	// helper can't, and answers with an error.
 	ShowMessage func(ctx context.Context, m ipc.ShowMessage) (choice string, err error)
+	// AskConnect asks the user whether to connect this device to the
+	// console a self-service download named (#631): ipc.ConnectYes,
+	// ipc.ConnectNo, or "" when they closed it or ctx ended first. nil
+	// means this helper can't, and answers with an error. Every build has
+	// it: the question comes before enrollment, so it never runs a command.
+	AskConnect func(ctx context.Context, a ipc.AskConnect) (choice string, err error)
 	// SetProxy points the user's desktop proxy at a PAC URL, and with ""
 	// puts their own setting back (#426, Linux: desktopproxy.Manager.Set);
 	// nil means this platform doesn't. Errors are desktopproxy's. The
@@ -248,7 +254,7 @@ func (r *helperRuntime) dispatch(ctx context.Context, m ipc.Message) {
 		if m.OpenURL != nil {
 			go r.openURL(*m.OpenURL)
 		}
-	case ipc.TypeOfferEnroll, ipc.TypeAskConsent, ipc.TypeAskOverride, ipc.TypeShowMessage:
+	case ipc.TypeOfferEnroll, ipc.TypeAskConsent, ipc.TypeAskOverride, ipc.TypeShowMessage, ipc.TypeAskConnect:
 		r.dispatchDialog(ctx, m)
 	case ipc.TypeSetProxy:
 		if m.SetProxy != nil {
@@ -279,6 +285,8 @@ func (r *helperRuntime) dispatchDialog(ctx context.Context, m ipc.Message) {
 		go r.askOverride(ctx, *m.AskOverride)
 	case m.Type == ipc.TypeShowMessage && m.ShowMessage != nil:
 		go r.showMessage(ctx, *m.ShowMessage)
+	case m.Type == ipc.TypeAskConnect && m.AskConnect != nil:
+		go r.askConnect(ctx, *m.AskConnect)
 	}
 }
 
@@ -553,6 +561,31 @@ func (r *helperRuntime) askConsent(ctx context.Context, a ipc.AskConsent) {
 		}
 	}
 	r.send(ipc.Message{Type: ipc.TypeConsentAnswer, ConsentAnswer: ans})
+}
+
+// askConnectWait bounds how long the first-connect question (#631) stays
+// open; unanswered, the service asks again later.
+const askConnectWait = 10 * time.Minute
+
+// askConnect asks the user whether to connect this device to a console and
+// answers with their choice; a dialog nobody answered is no choice.
+func (r *helperRuntime) askConnect(ctx context.Context, a ipc.AskConnect) {
+	ans := &ipc.ConnectAnswer{ID: a.ID}
+	if r.o.AskConnect == nil {
+		ans.Error = "this helper can't ask to connect on this platform"
+	} else {
+		ctx, cancel := context.WithTimeout(ctx, askConnectWait)
+		choice, err := r.o.AskConnect(ctx, a)
+		cancel()
+		switch {
+		case err != nil:
+			log.Printf("Session helper: connect question %s failed: %v", a.ID, err)
+			ans.Error = err.Error()
+		case choice == ipc.ConnectYes || choice == ipc.ConnectNo:
+			ans.Choice = choice
+		}
+	}
+	r.send(ipc.Message{Type: ipc.TypeConnectAnswer, ConnectAnswer: ans})
 }
 
 // maxMessageWait caps how long a modal message stays open, whatever the

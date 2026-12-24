@@ -17,6 +17,10 @@
 // managed preferences, the Windows policy key, the Linux admin file), then the installer's tag, then its
 // file name. A code typed into the MSI's dialog (#613) is used instead of
 // the tag and file name, at their level.
+//
+// A self-service source (tag, file name, typed code) enrolls only with a
+// console a broker attests (#632), and only after the signed-in user agrees
+// to connect (#631). Admin channels need neither.
 package enrollment
 
 import (
@@ -34,6 +38,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"sentinelgo/internal/buildflavor"
 	"sentinelgo/internal/config"
@@ -411,23 +416,41 @@ func Apply(cfg *config.Config, src Source, creds Credentials) error {
 	return nil
 }
 
+// networkTimeout bounds each network step of Enroll: the console's
+// discovery document, then the token exchange. The user's answer to the
+// first-connect question (#631) isn't a network step and has its own bound.
+const networkTimeout = time.Minute
+
 // Enroll finds a token and, if there is one, exchanges it and saves the
 // result. ErrNoToken means there's nothing to do yet. A token that names a
 // console gets the API URL and key from its discovery document first; a
 // console that can't be reached is retried like an outage.
-func Enroll(ctx context.Context, cfg *config.Config, id Identity) error {
+//
+// A self-service source (an installer's file name or tag, a typed code)
+// is used only once the signed-in user agrees, through confirm (#631),
+// after the broker has verified its console. ErrNotConfirmed means no
+// answer yet; ErrDeclined means they said no, and the code was deleted.
+func Enroll(ctx context.Context, cfg *config.Config, id Identity, confirm Confirm) error {
 	src, err := Find(cfg)
 	if err != nil {
 		return err
 	}
-	if src, err = Resolve(ctx, src); err != nil {
+	resolveCtx, cancel := context.WithTimeout(ctx, networkTimeout)
+	src, err = Resolve(resolveCtx, src)
+	cancel()
+	if err != nil {
 		return err
 	}
 	key := requestKey(src, id)
 	if wasRejected(key) {
 		return fmt.Errorf("the token from %s was already refused; waiting for a new one: %w", src.Origin, ErrRejected)
 	}
-	creds, err := Exchange(ctx, src, id)
+	if err := confirmSource(ctx, src, key, confirm); err != nil {
+		return err
+	}
+	exchangeCtx, cancel := context.WithTimeout(ctx, networkTimeout)
+	defer cancel()
+	creds, err := Exchange(exchangeCtx, src, id)
 	if err != nil {
 		if errors.Is(err, ErrRejected) {
 			setRejected(key)

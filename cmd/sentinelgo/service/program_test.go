@@ -34,7 +34,9 @@ func useTempLock(t *testing.T) (lockPath string, cfg *config.Config) {
 	logger = nopLogger{}
 	// No enrollment token anywhere, and none can arrive later: the config
 	// is used as it is (the pre-#351 behaviour on every platform).
-	enroll = func(context.Context, *config.Config, enrollment.Identity) error { return enrollment.ErrNoToken }
+	enroll = func(context.Context, *config.Config, enrollment.Identity, enrollment.Confirm) error {
+		return enrollment.ErrNoToken
+	}
 	enrollIdentity = func() enrollment.Identity { return enrollment.Identity{} }
 	enrollRetry = func(int) time.Duration { return time.Millisecond }
 	tokenMayArriveLater = false
@@ -128,7 +130,7 @@ func TestStartExitCode(t *testing.T) {
 func countingEnroll(n int, err error) (*int, *sync.Mutex) {
 	var mu sync.Mutex
 	calls := 0
-	enroll = func(context.Context, *config.Config, enrollment.Identity) error {
+	enroll = func(context.Context, *config.Config, enrollment.Identity, enrollment.Confirm) error {
 		mu.Lock()
 		defer mu.Unlock()
 		calls++
@@ -203,7 +205,7 @@ func TestProgramStart_EnrollThenStart(t *testing.T) {
 func TestProgramStart_ExistingInstallSkipsEnrollment(t *testing.T) {
 	_, cfg := useTempLock(t)
 	cfg.SupabaseURL = "https://api.example.com"
-	enroll = func(context.Context, *config.Config, enrollment.Identity) error {
+	enroll = func(context.Context, *config.Config, enrollment.Identity, enrollment.Confirm) error {
 		t.Error("an existing install tried to enroll")
 		return nil
 	}

@@ -1,8 +1,10 @@
 package mdm
 
 import (
-	"path"
-	"strings"
+	"errors"
+	"time"
+
+	"sentinelgo/internal/macbundle"
 )
 
 // The agent's own code signature and Full Disk Access state (#339). The
@@ -58,15 +60,9 @@ func classifySignature(f sigFacts) string {
 
 // bundlePath returns the app bundle an executable runs from
 // (/x/SentinelGo.app for /x/SentinelGo.app/Contents/MacOS/sentinelgo), or
-// the executable itself when it isn't in a bundle. Paths are macOS paths,
-// so this uses slash-separated path handling on every OS.
+// the executable itself when it isn't in a bundle.
 func bundlePath(exe string) string {
-	macOS := path.Dir(exe)
-	contents := path.Dir(macOS)
-	bundle := path.Dir(contents)
-	name := path.Base(bundle)
-	if path.Base(macOS) == "MacOS" && path.Base(contents) == "Contents" &&
-		strings.HasSuffix(name, ".app") && len(name) > len(".app") {
+	if bundle, ok := macbundle.Of(exe); ok {
 		return bundle
 	}
 	return exe
@@ -83,4 +79,36 @@ func fdaState(granted *bool) string {
 	default:
 		return FDADenied
 	}
+}
+
+// bundleStatus is how the agent is installed (#693): its layout and, from
+// the bundle, whether the bundle verifies and when its provisioning profile
+// expires.
+type bundleStatus struct {
+	layout  string
+	valid   *bool
+	expires *string
+}
+
+// readBundleStatus works out the status of the agent at exe. verify checks
+// a bundle's signature and expiry reads its profile; neither runs for a
+// bare binary. A check that couldn't run, or a failed expiry read, leaves
+// that value unknown (null).
+func readBundleStatus(exe string, verify func(bundle string) error, expiry func(bundle string) (time.Time, error)) bundleStatus {
+	bundle, ok := macbundle.Of(exe)
+	if !ok {
+		return bundleStatus{layout: macbundle.LayoutBare}
+	}
+	st := bundleStatus{layout: macbundle.LayoutBundle}
+	switch err := verify(bundle); {
+	case err == nil:
+		st.valid = boolPtr(true)
+	case errors.Is(err, macbundle.ErrInvalid):
+		st.valid = boolPtr(false)
+	}
+	if t, err := expiry(bundle); err == nil && !t.IsZero() {
+		s := t.UTC().Format(time.RFC3339)
+		st.expires = &s
+	}
+	return st
 }

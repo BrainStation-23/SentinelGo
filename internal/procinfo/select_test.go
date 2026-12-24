@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -92,7 +93,13 @@ func TestSelectAgents_PlatformPathRules(t *testing.T) {
 func TestInstallPaths(t *testing.T) {
 	paths := InstallPaths()
 	switch runtime.GOOS {
-	case "linux", "darwin":
+	case "darwin":
+		// The app bundle's binary first, then the bare one (#693).
+		want := []string{"/opt/sentinelgo/SentinelGo.app/Contents/MacOS/sentinelgo", "/opt/sentinelgo/sentinelgo"}
+		if !slices.Equal(paths, want) {
+			t.Errorf("InstallPaths() = %v, want %v", paths, want)
+		}
+	case "linux":
 		if len(paths) != 1 || paths[0] != "/opt/sentinelgo/sentinelgo" {
 			t.Errorf("InstallPaths() = %v", paths)
 		}

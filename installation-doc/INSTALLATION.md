@@ -133,6 +133,7 @@ sudo ./install.sh install --readonly
 install.bat install --readonly
 ```
 - Installs `sentinelgo-readonly-<os>-<arch>` instead of the full binary
+- Without `--readonly`, a folder with only the read-only binary (the console's read-only download) installs it too, so a double-click works; with both binaries present the full one is installed
 - The read-only agent reports inventory but runs no scripts or device commands, and DLP only monitors
 - The console can switch a device between the two builds later; the agent follows on its next update check
 
@@ -197,7 +198,7 @@ journalctl -u sentinelgo -f         # View logs
 
 ### macOS
 - Uses **launchd** for service management
-- Binary location: `/opt/sentinelgo/sentinelgo`
+- Binary location: `/opt/sentinelgo/sentinelgo`, or `/opt/sentinelgo/SentinelGo.app/Contents/MacOS/sentinelgo` once the full agent is installed as an app bundle (#693). The bundle is what lets the agent hold the Endpoint Security entitlement; installing it removes the old binary, and auto-update keeps the bundle intact. The read-only build stays a plain binary.
 - Config location: `/opt/sentinelgo/.sentinelgo/`
 - Service name: `com.sentinelgo.agent`
 - Runs as **current user** for better compatibility
@@ -502,6 +503,7 @@ At install time, `sentinelgo enroll -from-installer <package>` reads the code an
   - Admin channels (MSI properties, the policy key, managed preferences, a Linux package's environment or `/etc/sentinelgo/enrollment.json`) never need a broker: the device's administrator chose the server.
   - A build from source trusts no broker, so it does no self-service enrollment. To run your own broker, set it up on your Compliance-OS (see its `docs/sentinelgo-broker.md`) and build the agent with your root key: `go run ./scripts/broker roots -keys <your root public key> -out internal/enrollment/brokerroots.go`, then build. The same tool makes the keys (`gen-root`, `gen-intermediate`).
   - The agent checks the attestation only when it enrolls. If a console is later suspended, or the broker is unreachable, devices already enrolled are unaffected.
+- **The signed-in user confirms (#631).** Before a tag, file name or typed code is used, the agent asks the signed-in user: *Connect this device to `<console host>`?*, naming the organization the broker verified. **Connect** enrolls. **Don't connect** deletes the code, and the agent stays installed but unenrolled (a new download or an admin channel can still enroll it). Don't connect is the default button, so pressing Return never connects. With no one signed in, or no answer within 10 minutes, the agent keeps the code and asks again later. Admin channels never ask. On a Mac or PC with several signed-in users, the first to answer decides.
 - **Tag and file name must agree.** A double-clicked MSI shows its file name, with the console in it, before it installs. If the package's tag names a different console from its file name, the install fails instead of enrolling with a console the person wasn't shown. Download the installer again from the console.
 - **Needs a backend that accepts the codes (Compliance-OS#1379).** An older backend accepts only the console's 64-character enrollment tokens and refuses any other code from a tag, a file name or the MSI's dialog; the agent logs the refusal and doesn't retry that code.
 

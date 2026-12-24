@@ -30,9 +30,10 @@ env:
 
 jobs:
   # ── what changed ─────────────────────────────────────────────────────────────
-  # A pull request that only touches the website, docs or Markdown can't affect
-  # the build, so the Go jobs are skipped. "CI passed" counts a skipped job as
-  # a pass, which is why it, not the individual jobs, is the required check.
+  # A pull request into dev that only touches the website, docs or Markdown
+  # can't affect the build, so the Go jobs are skipped. "CI passed" counts a
+  # skipped job as a pass, which is why it, not the individual jobs, is the
+  # required check.
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
@@ -47,12 +48,17 @@ jobs:
 
       # On a pull request HEAD is the merge commit, so HEAD^1..HEAD is exactly
       # the PR's change. Anything unrecognised (or an empty diff) runs the jobs.
+      # A pull request into main always runs them: main's ruleset waits for
+      # SonarCloud code scanning and coverage results, which only the test and
+      # SonarQube jobs produce, so skipping them leaves a docs-only release PR
+      # blocked forever (#686).
       - name: Filter paths
         id: filter
         env:
           EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
         run: |
-          if [ "$EVENT" != "pull_request" ]; then
+          if [ "$EVENT" != "pull_request" ] || [ "$BASE" = "main" ]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -175,7 +181,7 @@ jobs:
         continue-on-error: true
 
       - name: Upload Gosec SARIF
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: always()
         with:
           sarif_file: gosec-results.sarif
@@ -759,7 +765,7 @@ jobs:
             coverage-windows-latest/coverage.out > coverage.out
 
       - name: SonarQube Scan
-        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 

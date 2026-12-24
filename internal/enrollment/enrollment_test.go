@@ -229,7 +229,7 @@ func TestEnrollAndApply(t *testing.T) {
 
 	cfg := tempConfig(t)
 	tokenFile := writeToken(t, cfg, map[string]string{"enrollment_token": "tok", "server_url": srv.URL, "anon_key": "anon"})
-	if err := Enroll(context.Background(), cfg, Identity{Serial: "S"}); err != nil {
+	if err := Enroll(context.Background(), cfg, Identity{Serial: "S"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(tokenFile); !errors.Is(err, os.ErrNotExist) {
@@ -248,10 +248,10 @@ func TestEnrollAndApply(t *testing.T) {
 
 	// No token: nothing happens.
 	cfg2 := tempConfig(t)
-	if err := Enroll(context.Background(), cfg2, Identity{}); !errors.Is(err, ErrNoToken) {
+	if err := Enroll(context.Background(), cfg2, Identity{}, nil); !errors.Is(err, ErrNoToken) {
 		t.Errorf("no token: %v", err)
 	}
-	if err := Enroll(context.Background(), cfg2, Identity{}); err != nil && strings.Contains(err.Error(), "s3cret") {
+	if err := Enroll(context.Background(), cfg2, Identity{}, nil); err != nil && strings.Contains(err.Error(), "s3cret") {
 		t.Error("an error carries the secret")
 	}
 }
@@ -331,7 +331,7 @@ func TestEnroll_RejectedTokenNotResent(t *testing.T) {
 	cfg := tempConfig(t)
 	writeToken(t, cfg, map[string]string{"enrollment_token": "old", "server_url": srv.URL, "anon_key": "anon"})
 	for i := range 3 {
-		if err := Enroll(context.Background(), cfg, Identity{Serial: "S"}); !errors.Is(err, ErrRejected) {
+		if err := Enroll(context.Background(), cfg, Identity{Serial: "S"}, nil); !errors.Is(err, ErrRejected) {
 			t.Fatalf("attempt %d: %v, want ErrRejected", i+1, err)
 		}
 	}
@@ -344,7 +344,7 @@ func TestEnroll_RejectedTokenNotResent(t *testing.T) {
 	status = http.StatusOK
 	mu.Unlock()
 	writeToken(t, cfg, map[string]string{"enrollment_token": "new", "server_url": srv.URL, "anon_key": "anon"})
-	if err := Enroll(context.Background(), cfg, Identity{Serial: "S"}); err != nil {
+	if err := Enroll(context.Background(), cfg, Identity{Serial: "S"}, nil); err != nil {
 		t.Fatalf("new token: %v", err)
 	}
 	if n := count(); n != 2 {
