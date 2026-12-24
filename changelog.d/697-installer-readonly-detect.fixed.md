@@ -1,1 +1,0 @@
-- `install.bat` and `install.sh` install the read-only binary without `--readonly` when it is the only SentinelGo binary next to them, as in the console's read-only download. Double-clicking `install.bat` in that download used to stop with "Required binary not found: sentinelgo-windows-amd64.exe". With both binaries present the full one is still the default (#697).
