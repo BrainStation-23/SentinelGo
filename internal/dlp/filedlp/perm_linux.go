@@ -88,11 +88,8 @@ var (
 	}
 )
 
-// Blocking states, reported in Health.Blocking.
-const (
-	blockingOff      = "off" // no policy enforces block, or nothing is mounted
-	blockingWatchdog = "stopped:watchdog"
-)
+// blockingWatchdog is the Linux hook's state after its watchdog tripped.
+const blockingWatchdog = "stopped:watchdog"
 
 // permHook is one permission group. Owned by the mount loop; stopped by it
 // or by stopLocked after the loops ended.
@@ -108,30 +105,11 @@ type permHook struct {
 	tripped   atomic.Bool
 }
 
-// blockingWanted reports whether a policy may block a file on a Linux
-// channel: the module enforces and some policy's action is block.
-func blockingWanted(c *policy.Compiled) bool {
-	if c == nil || c.Modules.Files.IsAuditOnly() {
-		return false
-	}
-	for ch := range linuxChannels {
-		if !c.ChannelEnabled(ch) {
-			continue
-		}
-		for _, p := range c.For(ch) {
-			if p.Action == policy.ActionBlock {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // reconcilePerm starts, stops and re-marks the permission group to match
 // the current destinations. Called from the mount loop only.
 func (e *linuxEnforcer) reconcilePerm(c *policy.Compiled, off bool) {
 	dests := *e.dests.Load()
-	want := blockingWanted(c) && !off && len(dests) > 0 && e.permFailure.Load() == nil
+	want := blockingWanted(c, linuxChannels) && !off && len(dests) > 0 && e.permFailure.Load() == nil
 	h := e.perm.Load()
 	if h != nil && h.tripped.Load() {
 		e.stopPerm() // the watchdog closed it; it stays off until the hook restarts
@@ -321,9 +299,10 @@ func (h *permHook) judge(ctx context.Context, c *policy.Compiled, fd, pid int) b
 // blockingHealth reports the permission hook.
 func (e *linuxEnforcer) blockingHealth() *BlockingHealth {
 	if h := e.perm.Load(); h != nil {
-		return &BlockingHealth{State: stateRunning, Marks: len(*e.dests.Load()), PermStats: h.gate.stats()}
+		dests := *e.dests.Load()
+		return &BlockingHealth{State: stateRunning, Channels: destChannels(dests), Marks: len(dests), PermStats: h.gate.stats()}
 	}
-	b := &BlockingHealth{State: blockingOff}
+	b := &BlockingHealth{State: blockingOff, Channels: []string{}}
 	if r := e.permFailure.Load(); r != nil {
 		b.State = *r
 	}

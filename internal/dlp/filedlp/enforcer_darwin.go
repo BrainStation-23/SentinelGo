@@ -9,9 +9,11 @@ package filedlp
 //   - layer 2: untrusted removable volumes are mounted read-only again with
 //     diskutil (copy_correlation.untrusted_devices).
 //
-// Blocking a copy before it lands needs Endpoint Security (layer 3), which
-// needs Apple's entitlement (#325); until then macOS detects and removes,
-// like Windows. Nothing here waits on the agent.
+//   - layer 3: with the Endpoint Security entitlement (the agent runs from
+//     SentinelGo.app, #693), files created on those volumes are held until
+//     the agent has judged them by their sources (es.go, es_darwin.go,
+//     es_enforcer_darwin.go, #694). Without it, macOS detects and removes,
+//     like Windows.
 
 import (
 	"context"
@@ -28,6 +30,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"sentinelgo/internal/buildflavor"
 	"sentinelgo/internal/dlp/filescan"
 	"sentinelgo/internal/dlp/policy"
 	"sentinelgo/internal/dlp/scanworker"
@@ -81,6 +84,18 @@ type darwinEnforcer struct {
 
 	wmu     sync.Mutex
 	watches map[string]*macWatch
+
+	// Endpoint Security (es_enforcer_darwin.go). Only the volume loop
+	// starts and stops the client; the rest is read by the status.
+	esStart  func(self string, handle func(int, esEvent)) (esClient, string)
+	esRun    atomic.Pointer[esRunning]
+	esDests  atomic.Pointer[[]Destination]
+	esFail   atomic.Pointer[string]
+	esModeAt atomic.Int32 // the switch's esMode, last read
+	esLast   atomic.Pointer[BlockingHealth]
+	esFailAt time.Time
+	esFailIn esMode // the mode the failed start was for
+	esGuard  esGuard
 }
 
 type macWatch struct {
@@ -105,6 +120,19 @@ func New(o Options) Enforcer {
 	}
 	empty := []Destination{}
 	e.dests.Store(&empty)
+	esEmpty := []Destination{}
+	e.esDests.Store(&esEmpty)
+	if buildflavor.DLPEnforcement {
+		e.decider.SetSourceOpener(openSourceDarwin)
+		e.esGuard = newESGuard(o.ConfigDir)
+		e.esStart = func(self string, handle func(int, esEvent)) (esClient, string) {
+			c, reason := startDarwinES(self, handle)
+			if c == nil {
+				return nil, reason
+			}
+			return c, ""
+		}
+	}
 	return e
 }
 
@@ -182,6 +210,9 @@ func (e *darwinEnforcer) stopLocked() {
 	e.running = false
 	e.cancel()
 	e.wg.Wait()
+	if buildflavor.DLPEnforcement {
+		e.stopES()
+	}
 	e.wmu.Lock()
 	roots := make([]string, 0, len(e.watches))
 	for root := range e.watches {
@@ -220,6 +251,9 @@ func (e *darwinEnforcer) volumeLoop(ctx context.Context, kick <-chan struct{}) {
 		vols := listVolumes()
 		e.devices.reconcile(c, devVolumes(vols), off)
 		e.reconcileWatches(c, vols, off)
+		if buildflavor.DLPEnforcement {
+			e.reconcileES(c, vols, off)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -233,8 +267,17 @@ func (e *darwinEnforcer) volumeLoop(ctx context.Context, kick <-chan struct{}) {
 // network shares whose channel is on, not trusted and writable; none when
 // scanning after the write is off or the emergency switch is on.
 func (e *darwinEnforcer) monitoredVolumes(c *policy.Compiled, vols []macVolume, off bool) map[string]Destination {
+	if c == nil || !c.Modules.Files.CopyCorrelation.ScansOnClose() {
+		return map[string]Destination{}
+	}
+	return e.policyVolumes(c, vols, off)
+}
+
+// policyVolumes are the mounts c covers, whatever the method: the
+// destinations of the Endpoint Security client, too.
+func (e *darwinEnforcer) policyVolumes(c *policy.Compiled, vols []macVolume, off bool) map[string]Destination {
 	out := map[string]Destination{}
-	if c == nil || off || !c.Modules.Files.CopyCorrelation.ScansOnClose() {
+	if c == nil || off {
 		return out
 	}
 	files := c.Modules.Files
@@ -439,13 +482,20 @@ func consoleUserDarwin() Process {
 	return Process{UID: uid, User: name}
 }
 
-// darwinMethods: process taint and OS copy events need Endpoint Security
-// (layer 3, #332), which needs Apple's entitlement.
-var darwinMethods = map[string]string{
-	MethodScanOnClose:      "",
-	MethodUntrustedDevices: "",
-	MethodProcessTaint:     esReason,
-	MethodOSCopyEvents:     esReason,
+// darwinMethods: process taint needs Endpoint Security events this hook
+// doesn't subscribe to yet; OS copy events come with the Endpoint Security
+// client when it enforces (#694).
+func (e *darwinEnforcer) darwinMethods() map[string]string {
+	osCopy := esReason
+	if run := e.esRun.Load(); run != nil && run.mode == esEnforce {
+		osCopy = ""
+	}
+	return map[string]string{
+		MethodScanOnClose:      "",
+		MethodUntrustedDevices: "",
+		MethodProcessTaint:     esReason,
+		MethodOSCopyEvents:     osCopy,
+	}
 }
 
 func (e *darwinEnforcer) CopyCorrelation() map[string]string {
@@ -455,7 +505,7 @@ func (e *darwinEnforcer) CopyCorrelation() map[string]string {
 	if state == stateStopped {
 		state = stateRunning
 	}
-	return copyCorrelationCapabilities(e.compiled.Load(), darwinMethods, state, workers)
+	return copyCorrelationCapabilities(e.compiled.Load(), e.darwinMethods(), state, workers)
 }
 
 func (e *darwinEnforcer) Capabilities() map[string]string {
@@ -482,7 +532,8 @@ func (e *darwinEnforcer) stateLocked() (string, scanworker.Health) {
 	}
 }
 
-// Health has no Blocking part until Endpoint Security (#332 layer 3).
+// Health's Blocking part is the Endpoint Security client (#694); the
+// read-only build has none.
 func (e *darwinEnforcer) Health() *Health {
 	e.mu.Lock()
 	state, workers := e.stateLocked()
@@ -491,6 +542,10 @@ func (e *darwinEnforcer) Health() *Health {
 	if !tried {
 		return nil
 	}
-	return &Health{State: state, Mounts: len(*e.dests.Load()), Dropped: e.dropped.Load(), Overflows: e.overflows.Load(),
+	h := &Health{State: state, Mounts: len(*e.dests.Load()), Dropped: e.dropped.Load(), Overflows: e.overflows.Load(),
 		Unreadable: e.unreadable.Load(), Stats: e.decider.Stats(), Workers: workers}
+	if buildflavor.DLPEnforcement {
+		h.Blocking = e.esBlockingHealth()
+	}
+	return h
 }

@@ -45,12 +45,28 @@ While it exists:
 - Removable drives the agent made read-only (`untrusted_devices`) become writable again.
 - Process taint stops, and with it taint blocks (`network_control.taint_block`).
 - Upload inspection stops redirecting uploads to the inspection proxy.
+- On macOS, the Endpoint Security client stops (whatever `dlp-endpoint-security` says).
 - The status reports the hook as `disabled_locally`, and each file channel as `unsupported:disabled_locally`, so the console shows the device as degraded rather than protected.
 
 What it does **not** stop:
 
 - **Blocked apps** (`network_control.blocked_apps`, Windows). Those WFP filters stay. Turn network controls off in the console, or stop the service (the filters live in a dynamic WFP session and disappear with the agent).
 - Clipboard DLP. Use `dlp_enabled: false` for that.
+
+## macOS: the Endpoint Security switch `dlp-endpoint-security`
+
+On a Mac running from `SentinelGo.app`, blocking copies before they land is off until a file named `dlp-endpoint-security` exists in `<config dir>` (#694). The agent checks for it every 2 seconds.
+
+```sh
+# observe: judge every copy, block nothing, count what would have been blocked
+echo observe | sudo tee /opt/sentinelgo/.sentinelgo/dlp-endpoint-security
+# enforce: refuse copies a block policy matches
+echo enforce | sudo tee /opt/sentinelgo/.sentinelgo/dlp-endpoint-security
+# off
+sudo rm /opt/sentinelgo/.sentinelgo/dlp-endpoint-security
+```
+
+Start with `observe` and read `files.blocking` in the status (`would_block`, `answer_p99_ms`, `answer_max_ms`) before `enforce`. A policy still has to block, and audit-only has to be off, for either mode to run. If the status says `unavailable:crash_loop`, the agent ended three times in a day while the client was running: collect the agent's log, then write the switch file again to try once more.
 
 ## The local switch: `dlp_enabled`
 

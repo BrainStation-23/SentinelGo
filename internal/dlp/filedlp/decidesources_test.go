@@ -61,4 +61,26 @@ func TestDecider_DecideBySources(t *testing.T) {
 	if v, _ := run(taintBundle("block", "")); v.Block {
 		t.Error("blocked without sources")
 	}
+
+	// WouldBlockBySources (the macOS observe mode) decides alike, without
+	// an event, a block or a dialog.
+	would := func(bundle string, sources ...SourceRef) (bool, []events.Event) {
+		sink := &recordingSink{}
+		d := NewDecider(scanner, sink)
+		d.SetSourceOpener(opener)
+		d.Apply(compile(t, bundle))
+		r := usbRequest()
+		r.Ident.Size = 0
+		r.Sources = sources
+		return d.WouldBlockBySources(context.Background(), r, MethodOSCopy), sink.events()
+	}
+	if b, evs := would(taintBundle("block", ""), notes, cards); !b || len(evs) != 0 {
+		t.Errorf("would block: %v %+v", b, evs)
+	}
+	if b, _ := would(taintBundle("block", ""), notes); b {
+		t.Error("would block a clean source")
+	}
+	if b, _ := would(taintBundle("monitor", ""), cards); b {
+		t.Error("would block under a monitor policy")
+	}
 }
