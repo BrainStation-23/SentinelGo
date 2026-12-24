@@ -152,7 +152,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	}
 	res, err := s.fetcher.FetchPolicy(ctx, snap.Version, send)
 	if errors.Is(err, ErrStatusRejected) {
-		log.Printf("DLP: server rejected the status report; polling without it: %v", err)
+		log.Printf("DLP: server rejected the status report; polling without it: %q", err)
 		res, err = s.fetcher.FetchPolicy(ctx, snap.Version, nil)
 		send = nil
 	}

@@ -288,11 +288,13 @@ func TestSync_UnsupportedSchemaKeepsBundleAndIsReported(t *testing.T) {
 	}
 }
 
+// The server's message is quoted in the log, so it can't start a new line.
 func TestSync_StatusRejectedRetriesWithoutStatus(t *testing.T) {
+	logged := captureLog(t)
 	path := filepath.Join(t.TempDir(), policy.CacheFileName)
 	fx := newSyncFixture(t, path, func(_ string, st *Status) (FetchResult, error) {
 		if st != nil {
-			return FetchResult{}, fmt.Errorf("%w: 22023", ErrStatusRejected)
+			return FetchResult{}, fmt.Errorf("%w: 22023\nforged entry", ErrStatusRejected)
 		}
 		return FetchResult{Raw: bundleJSON("v1", true, 300)}, nil
 	})
@@ -301,6 +303,9 @@ func TestSync_StatusRejectedRetriesWithoutStatus(t *testing.T) {
 	}
 	if len(fx.f.calls) != 2 || fx.f.calls[1].status != nil {
 		t.Errorf("calls = %+v, want a retry without status", fx.f.calls)
+	}
+	if got := logged.String(); !strings.Contains(got, `22023\nforged entry`) || strings.Contains(got, "\nforged entry") {
+		t.Errorf("the server's message isn't escaped in the log: %q", got)
 	}
 	if got := fx.mgr.State(); got != StateEnforcing {
 		t.Errorf("state = %s", got)
