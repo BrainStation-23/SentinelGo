@@ -46,6 +46,14 @@ for %%A in (%*) do (
 )
 if not defined COMMAND set COMMAND=install
 if defined FLAVOR_ARG set REQUIRED_BINARY=sentinelgo-readonly-windows-amd64.exe
+REM A download that carries only the read-only binary (the console's
+REM read-only zip) installs it without --readonly: a double-click passes no
+REM options. With both binaries next to the script the full one stays the
+REM default. Setting FLAVOR_ARG also carries it into the elevated relaunch.
+if not defined FLAVOR_ARG if not exist "%REQUIRED_BINARY%" if exist "sentinelgo-readonly-windows-amd64.exe" (
+    set FLAVOR_ARG=--readonly
+    set REQUIRED_BINARY=sentinelgo-readonly-windows-amd64.exe
+)
 
 REM Check administrator privileges and auto-elevate if needed
 net session >nul 2>&1
@@ -551,7 +559,8 @@ echo.
 echo Installation Requirements:
 echo   - Administrator privileges
 echo   - sentinelgo-windows-amd64.exe (or sentinelgo-readonly-windows-amd64.exe
-echo     with --readonly) in current directory
+echo     with --readonly) in current directory; with only the read-only
+echo     binary present, it is installed without --readonly
 echo   - optional, next to install.bat: enrollment.json (a single-use
 echo     enrollment token; saved sealed, then deleted) or config.json
 echo     (imported once by the agent; the newest one wins)
