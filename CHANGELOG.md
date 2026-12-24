@@ -13,6 +13,23 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 ## [Unreleased]
 
+## [v6.0.2] - 2026-12-24
+
+### Added
+
+- Self-service enrollment now asks the signed-in user first. Before a console download's code (file name, signature tag or a code typed into the MSI) is used, the agent asks "Connect this device to <console>?", naming the organization the broker verified. **Don't connect** deletes the code and leaves the agent unenrolled; with no answer, it asks again later. Admin channels (MSI properties, the policy key, managed preferences, the Linux admin file) never ask. (#631)
+- macOS: the full agent can run from `/opt/sentinelgo/SentinelGo.app`, the bundle that will
+  carry the Endpoint Security entitlement (#693). From the bundle, auto-update installs the
+  bundle-signed binary of each release and keeps the bundle intact; if that binary doesn't fit
+  the installed bundle, it installs the release's plain binary instead, so updates never stop.
+  Installing the bundle removes the old `/opt/sentinelgo/sentinelgo`. The device's MDM
+  inventory reports the layout (`bundle` or `bare`), whether the bundle's signature verifies
+  and when its provisioning profile expires. The read-only build stays a plain binary.
+
+### Fixed
+
+- `install.bat` and `install.sh` install the read-only binary without `--readonly` when it is the only SentinelGo binary next to them, as in the console's read-only download. Double-clicking `install.bat` in that download used to stop with "Required binary not found: sentinelgo-windows-amd64.exe". With both binaries present the full one is still the default (#697).
+
 ## [v6.0.1] - 2026-12-17
 
 ### Changed
@@ -901,7 +918,8 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 - First release recorded in this repository: the cross-platform agent that reports system metrics to Supabase as a heartbeat and runs as a Windows Service, systemd unit or launchd daemon.
 
-[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.1...HEAD
+[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.2...HEAD
+[v6.0.2]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.1...v6.0.2
 [v6.0.1]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.0...v6.0.1
 [v6.0.0]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.2...v6.0.0
 [v5.1.2]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.1...v5.1.2
