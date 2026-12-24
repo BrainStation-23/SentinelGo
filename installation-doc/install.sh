@@ -86,7 +86,9 @@ detect_arch() {
 # none. Choosing by OS/arch matters: a full release download contains every
 # platform's binary, and installing the wrong one breaks the service. With
 # --readonly only the read-only asset will do: a plain ./sentinelgo could be
-# either build.
+# either build. Without --readonly, a download that carries only the
+# read-only asset (the console's read-only bundle) installs it: a double-click
+# (install.command, the .desktop file) passes no options.
 select_binary() {
     if [[ "$FLAVOR" != "readonly" && -f "./$BINARY_NAME" ]]; then
         echo "./$BINARY_NAME"
@@ -105,6 +107,14 @@ select_binary() {
     [[ "$goos" == "windows" ]] && candidate="${candidate}.exe"
     if [[ -f "$candidate" ]]; then
         echo "$candidate"
+        return
+    fi
+    if [[ "$FLAVOR" != "readonly" ]]; then
+        candidate="./sentinelgo-readonly-${goos}-$(detect_arch)"
+        [[ "$goos" == "windows" ]] && candidate="${candidate}.exe"
+        if [[ -f "$candidate" ]]; then
+            echo "$candidate"
+        fi
     fi
 }
 

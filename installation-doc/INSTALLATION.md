@@ -133,6 +133,7 @@ sudo ./install.sh install --readonly
 install.bat install --readonly
 ```
 - Installs `sentinelgo-readonly-<os>-<arch>` instead of the full binary
+- Without `--readonly`, a folder with only the read-only binary (the console's read-only download) installs it too, so a double-click works; with both binaries present the full one is installed
 - The read-only agent reports inventory but runs no scripts or device commands, and DLP only monitors
 - The console can switch a device between the two builds later; the agent follows on its next update check
 
