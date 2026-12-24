@@ -217,7 +217,7 @@ func startDarwinES(self string, handle func(id int, ev esEvent)) (c *darwinES, r
 		return nil, r
 	}
 	c = &darwinES{handle: handle, held: map[int]unsafe.Pointer{}, targets: map[string]bool{}}
-	c.block = objc.NewBlock(func(_ objc.Block, _ unsafe.Pointer, msg unsafe.Pointer) { c.onMessage(msg) })
+	c.block = objc.NewBlock(func(_ objc.Block, _, msg unsafe.Pointer) { c.onMessage(msg) })
 	var client uintptr
 	if r := esNewClientFn(&client, uintptr(c.block)); r != esNewClientSuccess || client == 0 {
 		c.block.Release()
@@ -431,7 +431,6 @@ func darwinOpenSources(pid int, isDest func(string) bool, limit int) []SourceRef
 	if n <= 0 {
 		return nil
 	}
-	var vi [vnodeFDInfoPathSize]byte
 	now := time.Now()
 	var out []SourceRef
 	for off := 0; off+procFDInfoSize <= int(n) && len(out) < limit; off += procFDInfoSize {
@@ -439,25 +438,30 @@ func darwinOpenSources(pid int, isDest func(string) bool, limit int) []SourceRef
 		if binary.NativeEndian.Uint32(buf[off+4:]) != proxFDTypeVnode || fd < 0 { // not a file
 			continue
 		}
-		if procPidfdinfoFn(p, fd, procPidFDVnodePathInfo, unsafe.Pointer(&vi[0]), vnodeFDInfoPathSize) != vnodeFDInfoPathSize {
-			continue
+		if src, ok := darwinReadSource(p, fd); ok && macCandidatePath(src.Path) && !isDest(src.Path) {
+			src.At = now
+			out = append(out, src)
 		}
-		if binary.NativeEndian.Uint32(vi[vnodeOpenFlags:])&procFRead == 0 ||
-			binary.NativeEndian.Uint16(vi[vnodeStatMode:])&unix.S_IFMT != unix.S_IFREG {
-			continue
-		}
-		path := vi[vnodePath:]
-		if i := indexByte(path, 0); i >= 0 {
-			path = path[:i]
-		}
-		ps := string(path)
-		if !macCandidatePath(ps) || isDest(ps) {
-			continue
-		}
-		dev := int32(binary.NativeEndian.Uint32(vi[vnodeStatDev:]))                                                           // #nosec G115 -- st_dev is signed in struct stat
-		out = append(out, SourceRef{Path: ps, Dev: uint64(dev), Ino: binary.NativeEndian.Uint64(vi[vnodeStatIno:]), At: now}) // #nosec G115 -- as Stat_t.Dev converts
 	}
 	return out
+}
+
+// darwinReadSource is the regular file pid has open for reading as fd.
+func darwinReadSource(pid, fd int32) (SourceRef, bool) {
+	var vi [vnodeFDInfoPathSize]byte
+	if procPidfdinfoFn(pid, fd, procPidFDVnodePathInfo, unsafe.Pointer(&vi[0]), vnodeFDInfoPathSize) != vnodeFDInfoPathSize {
+		return SourceRef{}, false
+	}
+	if binary.NativeEndian.Uint32(vi[vnodeOpenFlags:])&procFRead == 0 ||
+		binary.NativeEndian.Uint16(vi[vnodeStatMode:])&unix.S_IFMT != unix.S_IFREG {
+		return SourceRef{}, false
+	}
+	path := vi[vnodePath:]
+	if i := indexByte(path, 0); i >= 0 {
+		path = path[:i]
+	}
+	dev := int32(binary.NativeEndian.Uint32(vi[vnodeStatDev:]))                                                      // #nosec G115 -- st_dev is signed in struct stat
+	return SourceRef{Path: string(path), Dev: uint64(dev), Ino: binary.NativeEndian.Uint64(vi[vnodeStatIno:])}, true // #nosec G115 -- as Stat_t.Dev converts
 }
 
 func indexByte(b []byte, c byte) int {

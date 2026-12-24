@@ -26,6 +26,9 @@ import (
 // esRetryAfter is how long a retryable failure waits before the next try.
 var esRetryAfter = time.Minute
 
+// esUnavailable starts a files.blocking.state that names a reason.
+const esUnavailable = "unavailable:"
+
 // esRunning is a started client.
 type esRunning struct {
 	hook   *esHook
@@ -60,7 +63,7 @@ func (e *darwinEnforcer) reconcileES(c *policy.Compiled, vols []macVolume, off b
 	}
 	slices.Sort(prefixes)
 	if run == nil {
-		if f := e.esFail.Load(); f != nil && e.esFailIn == mode && (!esRetryable(*f) || time.Since(e.esFailAt) < esRetryAfter) {
+		if e.esStartHeldOff(mode) {
 			return
 		}
 		if run = e.startES(mode, c, prefixes); run == nil {
@@ -76,6 +79,13 @@ func (e *darwinEnforcer) reconcileES(c *policy.Compiled, vols []macVolume, off b
 		run.prefixes = prefixes
 		run.marks.Store(int32(len(prefixes))) // #nosec G115 -- a few mounts
 	}
+}
+
+// esStartHeldOff reports whether the last failure in this mode rules out
+// another try, for now or for good.
+func (e *darwinEnforcer) esStartHeldOff(mode esMode) bool {
+	f := e.esFail.Load()
+	return f != nil && e.esFailIn == mode && (!esRetryable(*f) || time.Since(e.esFailAt) < esRetryAfter)
 }
 
 // sortedDestinations lists the destinations, longest mount point first, so a
@@ -256,7 +266,7 @@ func (e *darwinEnforcer) esBlockingHealth() *BlockingHealth {
 	if run := e.esRun.Load(); run != nil {
 		b := &BlockingHealth{State: stateRunning, Channels: destChannels(*e.esDests.Load()), Marks: int(run.marks.Load())}
 		if run.mode != esEnforce {
-			b.State, b.Channels = "unavailable:"+esReasonObserveOnly, []string{}
+			b.State, b.Channels = esUnavailable+esReasonObserveOnly, []string{}
 		}
 		run.hook.health(b)
 		return b
@@ -264,9 +274,9 @@ func (e *darwinEnforcer) esBlockingHealth() *BlockingHealth {
 	b := &BlockingHealth{State: blockingOff, Channels: []string{}}
 	switch f := e.esFail.Load(); {
 	case f != nil:
-		b.State = "unavailable:" + *f
+		b.State = esUnavailable + *f
 	case esMode(e.esModeAt.Load()) == esOff:
-		b.State = "unavailable:" + esReasonNotEnabled
+		b.State = esUnavailable + esReasonNotEnabled
 	}
 	if last := e.esLast.Load(); last != nil {
 		b.PermStats, b.AnswerP99Ms, b.AnswerMaxMs, b.WouldBlock = last.PermStats, last.AnswerP99Ms, last.AnswerMaxMs, last.WouldBlock
