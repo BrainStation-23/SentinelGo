@@ -109,7 +109,7 @@ before replacing itself.
 | `SHA256SUMS` | Checksums for every binary and installer |
 | `install.sh`, `install.command`, `install.bat`, `sentinelgo-install.desktop` | Installers. They verify the binary against `SHA256SUMS` before installing. |
 | `sentinelgo-windows-amd64.msi` | Generic Windows MSI for MDM (#358) |
-| `sentinelgo-darwin-universal.pkg` | Generic macOS package for MDM (#352), when its job succeeds |
+| `sentinelgo-darwin-universal.pkg` | Generic macOS package for MDM (#352) |
 | `sentinelgo-readonly-windows-amd64.msi`, `sentinelgo-readonly-darwin-universal.pkg` | The same, from the read-only binaries, for third-party deployment (#550, Compliance-OS#1082) |
 | `sentinelgo-installers.json` | Each MSI's ProductCode and each signed package's identifier, with their SHA-256, for the backend mirror. The top-level `msi` and `pkg` are the full build's; `flavors` lists every build's by name. |
 | `THIRD_PARTY_NOTICES.txt` | Licenses of every linked dependency |
@@ -260,8 +260,9 @@ signed package goes into `sentinelgo-installers.json`, since MDM can't install
 anything else. Without the secrets the package is still published, unsigned,
 for manual installs (Gatekeeper asks before opening it).
 
-The job can't stop a release: if it fails, the release goes out without the
-package. CI builds the package on every pull request, checks its contents and
+A release never goes out without the packages: if the job fails, nothing is
+published until it passes (see
+[If something goes wrong](#if-something-goes-wrong)). CI builds the package on every pull request, checks its contents and
 installs it on the runner (`Build macOS package` in `ci.yml`).
 
 ## Building locally
@@ -325,6 +326,13 @@ only reproduce on a GitHub Actions runner.
 - **Verify CI passed fails.** CI on the tagged commit failed or never ran. If
   the failure was flaky, re-run the failed CI jobs on `main`, then re-run the
   release workflow. Otherwise fix it in a PR and release the next version.
+- **A release job fails for a passing reason** (no free macOS runner, a network
+  error). Use **Re-run failed jobs** on the release run: it repeats those jobs
+  and the ones after them, from the same signed binaries. Nothing was
+  published yet.
+- **Tag Release says there is no `dev` branch.** Merging `dev` into `main`
+  deleted it. Restore it from that pull request, then run **Tag Release**
+  manually to open the back-merge PR.
 - **The release workflow fails after tagging.** Fix the cause in a PR, delete
   the tag (`git push --delete origin vX.Y.Z`) and run **Tag Release** manually
   to tag `main` again. Or release the next patch version instead.
