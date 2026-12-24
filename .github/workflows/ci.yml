@@ -219,6 +219,48 @@ jobs:
           # ~90 MB copy per PR.
           cache: ${{ github.event_name != 'pull_request' }}
 
+  # ── opengrep: fails on new error-level findings ─────────────────────────────
+  # Runs for every pull request, docs-only included. Only what the pull request
+  # adds counts (HEAD is the merge commit, HEAD^1 the base branch). A false
+  # positive is silenced on its line with `// nosemgrep: <rule id>` and a reason.
+  opengrep:
+    name: Opengrep
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 10
+    env:
+      # Pinned by hash; Dependabot doesn't see these, so bump them by hand.
+      OPENGREP_VERSION: v2.2.0
+      OPENGREP_SHA256: c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74
+      RULES_COMMIT: f1d2b562b414783763fd02a6ed2736eaed622efa
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # dangerous-exec-command is left out: running OS commands is how the agent
+      # works (see "no cgo" in CLAUDE.md), and gosec's G204 reports the same.
+      - name: Install opengrep and its rules
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/opengrep" \
+            "https://github.com/opengrep/opengrep/releases/download/$OPENGREP_VERSION/opengrep_linux_x86"
+          echo "$OPENGREP_SHA256  $RUNNER_TEMP/opengrep" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/opengrep"
+          git init -q "$RUNNER_TEMP/rules"
+          git -C "$RUNNER_TEMP/rules" fetch -q --depth 1 https://github.com/opengrep/opengrep-rules "$RULES_COMMIT"
+          git -C "$RUNNER_TEMP/rules" checkout -q FETCH_HEAD
+          rm "$RUNNER_TEMP/rules/go/lang/security/audit/dangerous-exec-command.yaml"
+
+      - name: Scan the pull request's changes
+        run: |
+          rules=()
+          for r in go bash html javascript/browser yaml/github-actions generic/secrets; do
+            rules+=(--config "$RUNNER_TEMP/rules/$r")
+          done
+          "$RUNNER_TEMP/opengrep" scan --error --severity ERROR --baseline-commit "$(git rev-parse HEAD^1)" \
+            --exclude internal/thirdparty "${rules[@]}" .
+
   # ── tests on real OSes ───────────────────────────────────────────────────────
   # On a pull request the tests wait for static checks and lint, so a lint
   # failure doesn't start the macOS and Windows runners. On main those jobs are
@@ -854,7 +896,7 @@ jobs:
   ci-passed:
     name: CI passed
     runs-on: ubuntu-latest
-    needs: [changes, static-checks, lint, security, test, build, msi, pkg, linux-pkg]
+    needs: [changes, static-checks, lint, security, opengrep, test, build, msi, pkg, linux-pkg]
     if: always()
     timeout-minutes: 5
     steps:
