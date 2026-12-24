@@ -115,7 +115,7 @@ How the [Saltzer and Schroeder principles](https://en.wikipedia.org/wiki/Saltzer
 
 ## 7. How the claims are kept true
 
-- **Static analysis on every pull request:** CodeQL (high-severity alerts block merging), Semgrep (required), gosec, `go vet`, golangci-lint and SonarCloud.
+- **Static analysis on every pull request:** CodeQL (high-severity alerts block merging), Opengrep (new error-level findings block merging), gosec, `go vet`, golangci-lint and SonarCloud.
 - **Dynamic analysis:** scheduled fuzzing; the race detector on every pull request.
 - **Supply chain:** reproducible builds, signed releases, build-provenance and SBOM attestations, and OpenSSF Scorecard.
 - **Process:** security-relevant changes are listed under **Security** in [`CHANGELOG.md`](../CHANGELOG.md), and vulnerabilities are handled as described in [`SECURITY.md`](../SECURITY.md).
