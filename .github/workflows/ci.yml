@@ -455,6 +455,9 @@ jobs:
   # release.yml builds it only on a tag: build it here too, unsigned (no
   # secrets on pull requests), check its contents, and install it on the
   # runner so the pre/postinstall scripts and `sentinelgo -install` run.
+  # The full build's app bundle (#693) is built too, signed ad-hoc (no
+  # profile, no Endpoint Security), to test its layout, the swap model, and
+  # the moves between the bare layout and the bundle.
   pkg:
     name: Build macOS package
     runs-on: macos-latest
@@ -484,6 +487,29 @@ jobs:
             echo "a read-only package was built from the full binaries"; exit 1
           fi
 
+      - name: Build the app bundle and its package
+        run: |
+          set -euo pipefail
+          bash scripts/macos-app.sh --adhoc build/darwin/sentinelgo-darwin-amd64 \
+            build/darwin/sentinelgo-darwin-arm64 build/app
+          test -x build/darwin/sentinelgo-darwin-amd64-app
+          test -x build/darwin/sentinelgo-darwin-arm64-app
+          mkdir -p build/app-pkg
+          MACOS_APP_BUNDLE=build/app/SentinelGo.app bash scripts/macos-pkg.sh v0.0.1 \
+            build/darwin/sentinelgo-darwin-amd64-app build/darwin/sentinelgo-darwin-arm64-app \
+            build/app-pkg/sentinelgo-darwin-universal.pkg
+          # The bundle must hold the binaries it is given, and only the full build.
+          if MACOS_APP_BUNDLE=build/app/SentinelGo.app bash scripts/macos-pkg.sh v0.0.1 \
+            build/darwin/sentinelgo-darwin-amd64 build/darwin/sentinelgo-darwin-arm64 \
+            "$RUNNER_TEMP/sentinelgo-darwin-universal.pkg"; then
+            echo "a bundle package was built from binaries the bundle doesn't hold"; exit 1
+          fi
+          if MACOS_APP_BUNDLE=build/app/SentinelGo.app bash scripts/macos-pkg.sh v0.0.1 \
+            build/darwin/sentinelgo-readonly-darwin-amd64 build/darwin/sentinelgo-readonly-darwin-arm64 \
+            "$RUNNER_TEMP/sentinelgo-readonly-darwin-universal.pkg"; then
+            echo "a read-only package was built with the bundle"; exit 1
+          fi
+
       - name: Check the package contents
         run: |
           set -euo pipefail
@@ -502,6 +528,22 @@ jobs:
           test -x "$x/sentinelgo.pkg/Scripts/postinstall"
           grep -q 'hostArchitectures="x86_64,arm64"' "$x/Distribution"
 
+          y="$RUNNER_TEMP/app-pkg"
+          pkgutil --expand-full build/app-pkg/sentinelgo-darwin-universal.pkg "$y"
+          app="$y/sentinelgo.pkg/Payload/opt/sentinelgo/SentinelGo.app"
+          test -f "$app/Contents/Info.plist"
+          test -f "$app/Contents/_CodeSignature/CodeResources"
+          test -x "$app/Contents/MacOS/sentinelgo"
+          test ! -e "$y/sentinelgo.pkg/Payload/opt/sentinelgo/sentinelgo"
+          cmp "$app/Contents/Info.plist" scripts/macos/Info.plist
+          codesign --verify --strict --deep --all-architectures --verbose=2 "$app"
+          archs="$(lipo -archs "$app/Contents/MacOS/sentinelgo" | tr ' ' '\n' | sort | paste -sd' ' -)"
+          [[ "$archs" == "arm64 x86_64" ]] || { echo "bundle archs: $archs"; exit 1; }
+          # A relocatable bundle shows up as <relocate> in PackageInfo.
+          if grep -q '<relocate>' "$y/sentinelgo.pkg/PackageInfo"; then
+            echo "the bundle is relocatable"; sed -n 1,40p "$y/sentinelgo.pkg/PackageInfo"; exit 1
+          fi
+
       - name: Install it and check the launchd job
         run: |
           set -euo pipefail
@@ -513,17 +555,51 @@ jobs:
           sudo installer -pkg build/sentinelgo-darwin-universal.pkg -target /
           sudo launchctl print system/com.sentinelgo.agent > /dev/null
 
+      # The bundle package over the bare install (the move every Mac makes
+      # once), and over itself (a later upgrade). The launchd job must run
+      # the bundle, and the bare binary must be gone.
+      - name: Move to the app bundle with the package
+        run: |
+          set -euo pipefail
+          check_bundle() {
+            test -x /opt/sentinelgo/SentinelGo.app/Contents/MacOS/sentinelgo
+            test ! -e /opt/sentinelgo/sentinelgo
+            prog="$(plutil -extract ProgramArguments.0 raw -o - /Library/LaunchDaemons/com.sentinelgo.agent.plist)"
+            [[ "$prog" == /opt/sentinelgo/SentinelGo.app/Contents/MacOS/sentinelgo ]] || { echo "launchd runs $prog"; exit 1; }
+            codesign --verify --strict --deep /opt/sentinelgo/SentinelGo.app
+            sudo launchctl print system/com.sentinelgo.agent > /dev/null
+          }
+          sudo installer -pkg build/app-pkg/sentinelgo-darwin-universal.pkg -target / -verboseR
+          check_bundle
+          # Installed where launchd expects it, not onto the checkout's copy.
+          cmp build/app/SentinelGo.app/Contents/MacOS/sentinelgo \
+            /opt/sentinelgo/SentinelGo.app/Contents/MacOS/sentinelgo
+          sudo installer -pkg build/app-pkg/sentinelgo-darwin-universal.pkg -target /
+          check_bundle
+
       # Same identifier (#550): the read-only package replaces the full one,
-      # and the other way round.
+      # and the other way round. The read-only build is bare, so its
+      # `-install` registers the bare binary and removes the full build's
+      # bundle (#693); the full package then brings the bundle back.
       - name: Switch builds with the packages
         run: |
           set -euo pipefail
-          for f in readonly full; do
-            p=build/sentinelgo-darwin-universal.pkg
-            [[ "$f" == full ]] || p=build/sentinelgo-$f-darwin-universal.pkg
+          for f in readonly full readonly bundle; do
+            case "$f" in
+              full) p=build/sentinelgo-darwin-universal.pkg flavor=full bin=/opt/sentinelgo/sentinelgo ;;
+              bundle) p=build/app-pkg/sentinelgo-darwin-universal.pkg flavor=full bin=/opt/sentinelgo/SentinelGo.app/Contents/MacOS/sentinelgo ;;
+              *) p=build/sentinelgo-$f-darwin-universal.pkg flavor=$f bin=/opt/sentinelgo/sentinelgo ;;
+            esac
             sudo installer -pkg "$p" -target /
-            ver="$(/opt/sentinelgo/sentinelgo -version 2>&1)"
-            grep -qx "Build flavor: $f" <<<"$ver" || { echo "$ver"; echo "not the $f build"; exit 1; }
+            ver="$("$bin" -version 2>&1)"
+            grep -qx "Build flavor: $flavor" <<<"$ver" || { echo "$ver"; echo "not the $flavor build"; exit 1; }
+            prog="$(plutil -extract ProgramArguments.0 raw -o - /Library/LaunchDaemons/com.sentinelgo.agent.plist)"
+            [[ "$prog" == "$bin" ]] || { echo "after the $f package launchd runs $prog, not $bin"; exit 1; }
+            if [[ "$f" == bundle ]]; then
+              test ! -e /opt/sentinelgo/sentinelgo
+            else
+              test ! -e /opt/sentinelgo/SentinelGo.app || { echo "the $f package left the bundle"; exit 1; }
+            fi
             sudo launchctl print system/com.sentinelgo.agent > /dev/null
             pkgutil --pkg-info com.sentinelgo.agent
           done

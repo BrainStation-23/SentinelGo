@@ -326,6 +326,14 @@ setup_directories() {
             codesign --force --sign - "$INSTALL_DIR/$BINARY_NAME" 2>/dev/null || true
         fi
         spctl --add "$INSTALL_DIR/$BINARY_NAME" 2>/dev/null || true
+        # The pkg installs the full build as $INSTALL_DIR/SentinelGo.app
+        # (#693). This script installs the bare binary, which the launchd
+        # job now runs, so a bundle left from an earlier pkg is another
+        # build that a later `sentinelgo -install` would register again.
+        if [[ -d "$INSTALL_DIR/SentinelGo.app" ]]; then
+            rm -rf "$INSTALL_DIR/SentinelGo.app"
+            print_status "Removed the previous app bundle $INSTALL_DIR/SentinelGo.app"
+        fi
     elif [[ "$os" == "$OS_WINDOWS" ]]; then
         # Windows: Skip ownership change (handled by install.bat via icacls).
         echo "[INFO] Skipping ownership change on Windows"

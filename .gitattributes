@@ -12,3 +12,9 @@
 
 # Binary test fixtures (a signed MSI, #612): never touch line endings.
 *.msi       binary
+
+# The macOS app bundle's frame (#693): Info.plist is sealed into every
+# release's bundle signature, so its bytes must be the same in every
+# checkout, or a self-update's binary won't fit the installed bundle.
+scripts/macos/*.plist        text eol=lf
+scripts/macos/*.entitlements text eol=lf
