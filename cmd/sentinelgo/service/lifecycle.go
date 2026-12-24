@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"runtime"
 	"syscall"
@@ -32,13 +33,13 @@ func HandleInstall(svc AgentService) {
 		// daemon starts without an "unidentified developer" prompt. The
 		// full build runs from its bundle once the pkg installed it (#693),
 		// and nothing inside the bundle is ever re-signed.
-		binaryPath := macbundle.InstalledBinary()
+		binaryPath := installTarget()
 		if macsign.PrepareBinary(binaryPath) {
 			fmt.Println("Keeping the binary's certificate signature.")
 		}
-		removeLegacyBinary()
+		removeOtherLayout()
 
-		if err := createLaunchdPlist(); err != nil {
+		if err := createLaunchdPlist(binaryPath); err != nil {
 			log.Fatalf("Failed to create launchd plist: %v", err)
 		}
 
@@ -187,23 +188,57 @@ var (
 	selfExe = os.Executable
 	// legacyBinaries are the bare binary and its update backup.
 	legacyBinaries = []string{macbundle.LegacyBinary, macbundle.LegacyBinary + ".backup"}
+	// bundleDir is the full build's app bundle.
+	bundleDir = macbundle.BundlePath
 )
 
-// removeLegacyBinary deletes the bare /opt/sentinelgo/sentinelgo, and its
-// update backup, once the agent installs itself from its bundle (#693): the
-// pkg's postinstall runs `-install` from the bundle, and the old binary
-// would only confuse a later install script or status check. A bare binary
-// that installs itself leaves everything as it is.
-func removeLegacyBinary() {
+// installTarget is the binary the LaunchDaemon runs: the one installing
+// itself when it sits at one of the two install locations, else the one
+// installed (#693). So a bare binary that a package or install script just
+// put in place is registered even while an older bundle is still there, and
+// the bundle's binary is registered when the pkg runs it.
+func installTarget() string {
+	if exe, err := selfExe(); err == nil {
+		switch path.Clean(exe) { // macOS paths: slash-separated on every OS
+		case macbundle.BundleBinary:
+			return macbundle.BundleBinary
+		case macbundle.LegacyBinary:
+			return macbundle.LegacyBinary
+		}
+	}
+	return macbundle.InstalledBinary()
+}
+
+// removeOtherLayout deletes the layout the agent no longer runs from (#693).
+// From the bundle (the pkg's postinstall), that is the bare
+// /opt/sentinelgo/sentinelgo and its update backup, which would only
+// confuse a later install script or status check. From the bare binary (the
+// read-only pkg, or install.sh, over a Mac that had the full build's
+// bundle), it is the bundle: left in place, it would hold the other build,
+// and the next `-install` would register it again. Run from anywhere else,
+// it leaves everything as it is.
+func removeOtherLayout() {
 	exe, err := selfExe()
-	if err != nil || exe != macbundle.BundleBinary {
+	if err != nil {
 		return
 	}
-	for _, p := range legacyBinaries {
-		if err := os.Remove(p); err == nil {
-			fmt.Printf("Removed the previous binary %s; the agent now runs from %s\n", p, macbundle.BundlePath)
-		} else if !os.IsNotExist(err) {
-			log.Printf("Warning: could not remove the previous binary %s: %v", p, err)
+	switch path.Clean(exe) { // macOS paths: slash-separated on every OS
+	case macbundle.BundleBinary:
+		for _, p := range legacyBinaries {
+			if err := os.Remove(p); err == nil {
+				fmt.Printf("Removed the previous binary %s; the agent now runs from %s\n", p, macbundle.BundlePath)
+			} else if !os.IsNotExist(err) {
+				log.Printf("Warning: could not remove the previous binary %s: %v", p, err)
+			}
 		}
+	case macbundle.LegacyBinary:
+		if _, err := os.Lstat(bundleDir); err != nil {
+			return
+		}
+		if err := os.RemoveAll(bundleDir); err != nil {
+			log.Printf("Warning: could not remove the previous app bundle %s: %v", bundleDir, err)
+			return
+		}
+		fmt.Printf("Removed the previous app bundle %s; the agent now runs from %s\n", bundleDir, macbundle.LegacyBinary)
 	}
 }

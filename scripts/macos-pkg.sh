@@ -11,6 +11,10 @@
 #     scripts/macos-pkg.sh v4.1.0 dist/sentinelgo-darwin-amd64 dist/sentinelgo-darwin-arm64 \
 #       dist/sentinelgo-darwin-universal.pkg
 #
+#   MACOS_APP_BUNDLE=build/app/SentinelGo.app \
+#     scripts/macos-pkg.sh v4.1.0 dist/sentinelgo-darwin-amd64-app dist/sentinelgo-darwin-arm64-app \
+#       dist/sentinelgo-darwin-universal.pkg
+#
 # The output name sets the build: sentinelgo-<flavor>-darwin-universal.pkg
 # must hold that flavor's binaries (their `-version` says which), and
 # sentinelgo-darwin-universal.pkg the full build's. Both have the same
@@ -20,6 +24,14 @@
 #   - holds one universal binary at /opt/sentinelgo/sentinelgo, made with
 #     lipo from the two binaries the sign job already code-signed (each slice
 #     keeps its signature);
+#   - or, for the full build with MACOS_APP_BUNDLE (#693), the app bundle
+#     scripts/macos-app.sh built, at /opt/sentinelgo/SentinelGo.app. Its
+#     executable must be exactly the lipo of the two given binaries, the
+#     sentinelgo-darwin-<arch>-app files the release publishes for
+#     self-updates. The bundle is installed where it is, never relocated
+#     onto another copy with the same bundle ID. `-install` from the bundle
+#     then removes the bare binary; from the bare binary (the read-only
+#     package over a bundle Mac), it removes the bundle;
 #   - has no config.json: the agent enrolls on first start from the MDM
 #     managed preferences com.sentinelgo.agent (#360, Compliance-OS#543),
 #     or, for a console download named SentinelGo-<console host>_<code>.pkg,
@@ -65,6 +77,15 @@ case "$(basename "$out")" in
         exit 2
         ;;
 esac
+app="${MACOS_APP_BUNDLE:-}"
+if [[ -n "$app" && "$flavor" != full ]]; then
+    echo "macos-pkg: MACOS_APP_BUNDLE is for the full build's package only" >&2
+    exit 2
+fi
+if [[ -n "$app" && ! -f "$app/Contents/MacOS/sentinelgo" ]]; then
+    echo "macos-pkg: $app isn't the agent's app bundle (no Contents/MacOS/sentinelgo)" >&2
+    exit 2
+fi
 
 emit_signed() {
     echo "signed=$1"
@@ -81,15 +102,32 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# ── Payload: the universal binary ────────────────────────────────────────────
+# ── Payload: the app bundle, or the universal binary ────────────────────────
 root="$work/root"
 mkdir -p "$root/opt/sentinelgo"
-lipo -create -output "$root/opt/sentinelgo/sentinelgo" "$amd64" "$arm64"
-chmod 755 "$root/opt/sentinelgo" "$root/opt/sentinelgo/sentinelgo"
-lipo -info "$root/opt/sentinelgo/sentinelgo"
+chmod 755 "$root/opt/sentinelgo"
+if [[ -n "$app" ]]; then
+    installed="/opt/sentinelgo/SentinelGo.app"
+    bin="$installed/Contents/MacOS/sentinelgo"
+    ditto "$app" "$root$installed"
+    # The bundle's executable must be the published -app binaries, which the
+    # updater later drops into this same frame.
+    for pair in "x86_64:$amd64" "arm64:$arm64"; do
+        lipo -thin "${pair%%:*}" -output "$work/slice" "$root$bin"
+        cmp "$work/slice" "${pair#*:}" ||
+            { echo "macos-pkg: the bundle's ${pair%%:*} slice isn't ${pair#*:}" >&2; exit 1; }
+    done
+    codesign --verify --strict --deep --all-architectures --verbose=2 "$root$installed"
+else
+    installed="/opt/sentinelgo/sentinelgo"
+    bin="$installed"
+    lipo -create -output "$root$bin" "$amd64" "$arm64"
+    chmod 755 "$root$bin"
+fi
+lipo -info "$root$bin"
 # The binary must be the build the package is named for. (Captured first,
 # for the same SIGPIPE reason as below.)
-built="$("$root/opt/sentinelgo/sentinelgo" -version 2>&1 || true)"
+built="$("$root$bin" -version 2>&1 || true)"
 if ! grep -qx "Build flavor: $flavor" <<<"$built"; then
     printf '%s\n' "$built" >&2
     echo "macos-pkg: the binaries are not the $flavor build" >&2
@@ -100,10 +138,11 @@ fi
 # leaves amd64 unsigned, and the agent signs the binary ad-hoc at install. So
 # only an Authority (a certificate) on the input means the release signed it.
 # (Captured first: under pipefail, `codesign | grep -q` can fail on SIGPIPE
-# and would then skip the check on a signed build.)
+# and would then skip the check on a signed build.) The bundle was verified
+# above.
 sig="$(codesign -dv --verbose=2 "$amd64" 2>&1 || true)"
-if grep -q '^Authority=' <<<"$sig"; then
-    codesign --verify --strict --all-architectures --verbose=2 "$root/opt/sentinelgo/sentinelgo"
+if [[ -z "$app" ]] && grep -q '^Authority=' <<<"$sig"; then
+    codesign --verify --strict --all-architectures --verbose=2 "$root$bin"
 fi
 
 # ── Scripts ──────────────────────────────────────────────────────────────────
@@ -115,27 +154,57 @@ cat > "$scripts/preinstall" <<'EOF'
 launchctl bootout system/com.sentinelgo.agent >/dev/null 2>&1 || true
 exit 0
 EOF
-cat > "$scripts/postinstall" <<'EOF'
-#!/bin/sh
-set -e
-chown root:wheel /opt/sentinelgo /opt/sentinelgo/sentinelgo
-chmod 755 /opt/sentinelgo /opt/sentinelgo/sentinelgo
+# The payload's paths come first; the rest is the same for both layouts.
+{
+    echo '#!/bin/sh'
+    echo 'set -e'
+    echo "PAYLOAD=$installed"
+    echo "BIN=$bin"
+} > "$scripts/postinstall"
+cat >> "$scripts/postinstall" <<'EOF'
+chown root:wheel /opt/sentinelgo
+chown -R root:wheel "$PAYLOAD"
+chmod 755 /opt/sentinelgo "$BIN"
 # A console download carries its enrollment code and the console's address
 # in its file name (#612); $1 is the package being installed. Does nothing
 # (exit 0) for any other name, or an agent that already has a config. A
 # failure here (a bad code, an unreadable config on an upgrade) must not
 # stop the install: preinstall already stopped the agent, and without the
 # step below the device would be left with none running.
-/opt/sentinelgo/sentinelgo enroll -from-installer "$1" ||
+"$BIN" enroll -from-installer "$1" ||
   echo "sentinelgo: enroll -from-installer failed; installing without the package's code" >&2
-# Writes /Library/LaunchDaemons/com.sentinelgo.agent.plist, bootstraps and
-# starts it, and keeps a Developer ID signature (signs ad-hoc otherwise).
-/opt/sentinelgo/sentinelgo -install
+# Writes /Library/LaunchDaemons/com.sentinelgo.agent.plist for $BIN,
+# bootstraps and starts it, keeps a Developer ID signature (signs ad-hoc
+# otherwise; never inside the bundle), and removes the other layout.
+"$BIN" -install
 EOF
 chmod 755 "$scripts/preinstall" "$scripts/postinstall"
 
 # ── Component and product packages ───────────────────────────────────────────
-pkgbuild --root "$root" --scripts "$scripts" --identifier "$IDENTIFIER" \
+component=()
+if [[ -n "$app" ]]; then
+    # pkgbuild makes a bundle relocatable by default: Installer would then
+    # look the bundle ID up and update any SentinelGo.app it finds elsewhere
+    # on the disk instead of installing this one where launchd expects it.
+    # Version checks are off too: the frame has no per-release version.
+    pkgbuild --analyze --root "$root" "$work/component.plist"
+    rel="$(plutil -extract 0.RootRelativeBundlePath raw -o - "$work/component.plist" 2>/dev/null || true)"
+    if [[ "${rel#./}" != "opt/sentinelgo/SentinelGo.app" ]]; then
+        echo "macos-pkg: pkgbuild found the bundle at '${rel:-nothing}', not opt/sentinelgo/SentinelGo.app" >&2
+        plutil -p "$work/component.plist" >&2 || true
+        exit 1
+    fi
+    if plutil -extract 1 raw -o - "$work/component.plist" >/dev/null 2>&1; then
+        echo "macos-pkg: the payload holds more than one bundle" >&2
+        exit 1
+    fi
+    plutil -replace 0.BundleIsRelocatable -bool NO "$work/component.plist"
+    plutil -replace 0.BundleIsVersionChecked -bool NO "$work/component.plist"
+    plutil -replace 0.BundleOverwriteAction -string upgrade "$work/component.plist"
+    component=(--component-plist "$work/component.plist")
+fi
+# (The +-form: bash 3.2 calls an empty array unbound under set -u.)
+pkgbuild --root "$root" ${component[@]+"${component[@]}"} --scripts "$scripts" --identifier "$IDENTIFIER" \
     --version "$version" --install-location / --ownership recommended \
     "$work/sentinelgo.pkg"
 

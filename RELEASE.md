@@ -103,6 +103,7 @@ before replacing itself.
 | Asset | Notes |
 |---|---|
 | `sentinelgo-{linux,darwin}-{amd64,arm64}`, `sentinelgo-windows-amd64.exe` | Agent binaries |
+| `sentinelgo-darwin-{amd64,arm64}-app` | The full macOS binary signed inside `SentinelGo.app`'s frame, for self-updates on Macs that run from the bundle (#693). Only when `MACOS_PROVISIONING_PROFILE` is set |
 | `*.sig` | Ed25519 signature for each binary and installer |
 | `*.cdx.json` | CycloneDX SBOM for each binary |
 | `SHA256SUMS` | Checksums for every binary and installer |
@@ -177,6 +178,54 @@ accepts. Keep the same certificate, or at least the same CA and subject, for
 as long as profiles pin it. A new certificate changes the designated
 requirement, and every profile built from the old one has to be rebuilt.
 
+## macOS app bundle (Endpoint Security)
+
+Endpoint Security is a restricted entitlement: macOS honours it only for a
+program whose bundle embeds a provisioning profile that grants it, and kills a
+bare binary signed with it. So the full macOS build runs from
+`/opt/sentinelgo/SentinelGo.app` (#693). The read-only build stays bare.
+
+| Secret | Value |
+|---|---|
+| `MACOS_PROVISIONING_PROFILE` | Base64 of the **Developer ID** provisioning profile for `com.brainstation-23.sentinelgo` with Endpoint Security, made with the certificate in `MACOS_CODESIGN_P12` (#491 step 6) |
+
+With it (and `MACOS_CODESIGN_P12`), the sign job runs
+[`scripts/macos-app.sh`](scripts/macos-app.sh). It:
+
+- checks the profile: team `MG2L3YQ533`, the App ID, the Endpoint Security
+  entitlement, any Mac, the signing certificate listed, not expired (a
+  warning under 60 days);
+- builds the bundle's **frame**: `Contents/Info.plist` from
+  [`scripts/macos/Info.plist`](scripts/macos/Info.plist), the profile as
+  `Contents/embedded.provisionprofile`, and the `_CodeSignature` that seals
+  them. It has no per-release version, so it is the same in every release;
+- signs each darwin binary inside its own copy of the frame with
+  [`scripts/macos/sentinelgo.entitlements`](scripts/macos/sentinelgo.entitlements),
+  the hardened runtime and a secure timestamp, and publishes it as
+  `sentinelgo-darwin-<arch>-app` (Ed25519 signature, `SHA256SUMS`, SBOM and
+  attestation like the other binaries);
+- proves the swap model: the two separately signed frames are byte for byte
+  the same, and one arch's binary verifies in the other's frame. That is what
+  lets the updater replace only `Contents/MacOS/sentinelgo` on a Mac;
+- builds the universal `SentinelGo.app` (the `lipo` of the two `-app`
+  binaries) and starts it, which fails if macOS rejects the profile. It is
+  notarized with the other binaries and goes into the full package.
+
+The backend returns the `-app` binary to a Mac that runs from the bundle
+(`get_latest_agent_release` with `p_package = 'app'`, Compliance-OS#1520).
+Before installing it the updater checks it against a copy of the installed
+frame, and takes the bare binary if it doesn't fit, so updates never stop.
+
+Without the secret nothing changes: no `-app` assets, and the package installs
+the bare layout.
+
+**Renewing the profile** or editing `Info.plist` changes the frame. Macs keep
+updating (with the bare binary, without Endpoint Security) until a new
+package brings them the new frame. The profile's expiry is in the build log
+and in each Mac's inventory (`mdm.agent.bundle`). The certificate in
+`MACOS_CODESIGN_P12` expires on 2027-12-24; a new one needs a new profile
+too.
+
 ## macOS package
 
 MDM installs the agent on a Mac with `InstallEnterpriseApplication`
@@ -187,6 +236,11 @@ release's `pkg` job builds one for every Mac,
 
 - one universal binary at `/opt/sentinelgo/sentinelgo`, made with `lipo`
   from the two code-signed darwin binaries (each slice keeps its signature);
+  or, for the full build when the sign job built it, the app bundle at
+  `/opt/sentinelgo/SentinelGo.app` (see above), installed where it is, never
+  relocated. `sentinelgo -install` from the bundle removes the bare binary;
+  from the bare binary (the read-only package, or `install.sh`) it removes
+  the bundle;
 - no `config.json`: the agent enrolls on first start from the MDM managed
   preferences `com.sentinelgo.agent` (#360);
 - a preinstall that stops a running agent, and a postinstall that runs

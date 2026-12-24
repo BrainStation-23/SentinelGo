@@ -191,6 +191,8 @@ jobs:
     runs-on: ${{ needs.build.outputs.signer }}
     needs: build
     timeout-minutes: 50
+    outputs:
+      app: ${{ steps.app.outputs.built }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
@@ -212,6 +214,23 @@ jobs:
           MACOS_CODESIGN_P12_PASSWORD: ${{ secrets.MACOS_CODESIGN_P12_PASSWORD }}
         run: bash scripts/macos-codesign.sh dist/sentinelgo-darwin-amd64 dist/sentinelgo-darwin-arm64 dist/sentinelgo-readonly-darwin-amd64 dist/sentinelgo-readonly-darwin-arm64
 
+      # The full build's app bundle (#693), for Endpoint Security: with the
+      # Developer ID provisioning profile in MACOS_PROVISIONING_PROFILE, it
+      # writes dist/sentinelgo-darwin-{amd64,arm64}-app (each binary signed
+      # inside the bundle's fixed frame, for self-updates on Macs that run
+      # from the bundle) and build/app/SentinelGo.app (universal, for the
+      # pkg), after checking the profile and that a binary signed in one
+      # frame verifies in another. Without the secret it builds nothing and
+      # the release is as before (built=false).
+      - name: Build the app bundle
+        id: app
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CODESIGN_P12: ${{ secrets.MACOS_CODESIGN_P12 }}
+          MACOS_CODESIGN_P12_PASSWORD: ${{ secrets.MACOS_CODESIGN_P12_PASSWORD }}
+          MACOS_PROVISIONING_PROFILE: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
+        run: bash scripts/macos-app.sh dist/sentinelgo-darwin-amd64 dist/sentinelgo-darwin-arm64 build/app
+
       # Notarization (#491) needs a Developer ID signature. It doesn't change
       # the binaries, so the Ed25519 signatures below still cover them. The
       # script skips with a notice for an internal CA signature, warns without
@@ -223,13 +242,23 @@ jobs:
           APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-        run: bash scripts/macos-notarize.sh dist/sentinelgo-darwin-amd64 dist/sentinelgo-darwin-arm64 dist/sentinelgo-readonly-darwin-amd64 dist/sentinelgo-readonly-darwin-arm64
+        # One submission; the bundle's ticket also covers the -app binaries.
+        run: |
+          items=(dist/sentinelgo-darwin-amd64 dist/sentinelgo-darwin-arm64 dist/sentinelgo-readonly-darwin-amd64 dist/sentinelgo-readonly-darwin-arm64)
+          if [ -d build/app/SentinelGo.app ]; then items+=(build/app/SentinelGo.app); fi
+          bash scripts/macos-notarize.sh "${items[@]}"
 
       - name: Sign binaries and installers, generate SHA256SUMS
         env:
           SENTINELGO_SIGNING_KEY: ${{ secrets.SENTINELGO_SIGNING_KEY }}
+        # The -app binaries exist only when the sign job built the bundle.
         run: |
+          app=()
+          for a in amd64 arm64; do
+            if [ -f "dist/sentinelgo-darwin-$a-app" ]; then app+=("dist/sentinelgo-darwin-$a-app"); fi
+          done
           go run ./scripts/sign \
+            ${app[@]+"${app[@]}"} \
             dist/sentinelgo-linux-amd64 \
             dist/sentinelgo-linux-arm64 \
             dist/sentinelgo-darwin-amd64 \
@@ -256,13 +285,34 @@ jobs:
       # Shipped next to the binaries: BSD/MIT/Apache require their notices to
       # travel with binary redistributions. One CycloneDX SBOM per binary.
       - name: Generate third-party notices and SBOMs
-        run: go run ./scripts/licenses -notices dist/THIRD_PARTY_NOTICES.txt -sbom dist
+        # An -app binary is the same build as its bare binary, re-signed in
+        # the bundle, so it gets that binary's SBOM.
+        run: |
+          go run ./scripts/licenses -notices dist/THIRD_PARTY_NOTICES.txt -sbom dist
+          for a in amd64 arm64; do
+            if [ -f "dist/sentinelgo-darwin-$a-app" ]; then
+              cp "dist/sentinelgo-darwin-$a.cdx.json" "dist/sentinelgo-darwin-$a-app.cdx.json"
+            fi
+          done
 
       - name: Upload artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-binaries
           path: dist/
+
+      # For the pkg job only; not a release asset. A tar keeps the modes,
+      # which upload-artifact drops.
+      - name: Pack the app bundle
+        if: steps.app.outputs.built == 'true'
+        run: tar -C build/app -czf build/sentinelgo-app-bundle.tgz SentinelGo.app
+
+      - name: Upload the app bundle
+        if: steps.app.outputs.built == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-app-bundle
+          path: build/sentinelgo-app-bundle.tgz
 
   # ── 2a'. Generic macOS package (#352) ─────────────────────────────────────
   # sentinelgo-darwin-universal.pkg, which MDM installs on every Mac
@@ -279,6 +329,10 @@ jobs:
   # The read-only build's package, sentinelgo-readonly-darwin-universal.pkg
   # (#550), is built the same way from the read-only binaries, for
   # third-party MDM (Compliance-OS#1082). Both are notarized, hence the time.
+  # When the sign job built the app bundle (#693), the full package installs
+  # it, /opt/sentinelgo/SentinelGo.app, made of the published -app binaries;
+  # otherwise the bare binary, as before. The read-only package is always
+  # bare.
   pkg:
     name: Build the macOS packages
     runs-on: macos-latest
@@ -297,6 +351,13 @@ jobs:
           name: release-binaries
           path: dist
 
+      - name: Download the app bundle
+        if: needs.sign.outputs.app == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-app-bundle
+          path: app
+
       # Both packages use the same signing keys, so they are signed or
       # unsigned together, and `signed` (the last write wins) holds for both.
       - name: Build the packages
@@ -309,9 +370,16 @@ jobs:
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           mkdir -p pkg
-          bash scripts/macos-pkg.sh "$GITHUB_REF_NAME" \
-            dist/sentinelgo-darwin-amd64 dist/sentinelgo-darwin-arm64 \
-            pkg/sentinelgo-darwin-universal.pkg
+          if [ -f app/sentinelgo-app-bundle.tgz ]; then
+            tar -C app -xzf app/sentinelgo-app-bundle.tgz
+            MACOS_APP_BUNDLE=app/SentinelGo.app bash scripts/macos-pkg.sh "$GITHUB_REF_NAME" \
+              dist/sentinelgo-darwin-amd64-app dist/sentinelgo-darwin-arm64-app \
+              pkg/sentinelgo-darwin-universal.pkg
+          else
+            bash scripts/macos-pkg.sh "$GITHUB_REF_NAME" \
+              dist/sentinelgo-darwin-amd64 dist/sentinelgo-darwin-arm64 \
+              pkg/sentinelgo-darwin-universal.pkg
+          fi
           bash scripts/macos-pkg.sh "$GITHUB_REF_NAME" \
             dist/sentinelgo-readonly-darwin-amd64 dist/sentinelgo-readonly-darwin-arm64 \
             pkg/sentinelgo-readonly-darwin-universal.pkg
@@ -513,6 +581,30 @@ jobs:
             artifacts/sentinelgo-readonly-linux-arm64.deb
             artifacts/sentinelgo-readonly-linux-amd64.rpm
             artifacts/sentinelgo-readonly-linux-arm64.rpm
+
+      # The bundle-signed binaries (#693), when the release has them. Not in
+      # the attest matrix, which can't depend on what the sign job built.
+      - name: Attest build provenance of the app binaries
+        if: hashFiles('artifacts/sentinelgo-darwin-arm64-app') != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            artifacts/sentinelgo-darwin-amd64-app
+            artifacts/sentinelgo-darwin-arm64-app
+
+      - name: Attest the SBOM of the amd64 app binary
+        if: hashFiles('artifacts/sentinelgo-darwin-amd64-app') != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: artifacts/sentinelgo-darwin-amd64-app
+          sbom-path: artifacts/sentinelgo-darwin-amd64-app.cdx.json
+
+      - name: Attest the SBOM of the arm64 app binary
+        if: hashFiles('artifacts/sentinelgo-darwin-arm64-app') != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: artifacts/sentinelgo-darwin-arm64-app
+          sbom-path: artifacts/sentinelgo-darwin-arm64-app.cdx.json
 
       - name: Attest the macOS package
         if: hashFiles('artifacts/sentinelgo-darwin-universal.pkg') != ''
