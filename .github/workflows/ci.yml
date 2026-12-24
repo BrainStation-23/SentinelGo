@@ -315,6 +315,8 @@ jobs:
         run: |
           # The upload backstop's end-to-end test (#426) drives nftables.
           command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
+          # TestNftBackstop_EndToEnd needs 127.0.0.2:443: show what holds it if anything does.
+          sudo ss -ltnp 'sport = :443' || true
           sudo env "PATH=$PATH" "GOMODCACHE=$(go env GOMODCACHE)" "GOCACHE=$RUNNER_TEMP/gocache-root" \
             "GOFLAGS=$(go env GOFLAGS)" CGO_ENABLED=0 \
             go test -timeout=5m -count=1 -v -coverprofile="$RUNNER_TEMP/coverage-root.out" -coverpkg=./... \

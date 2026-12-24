@@ -44,6 +44,8 @@ var sentinels = []sentinel{
 	{"DLPEnforcement", pkg + "dlp/uploadproxy.NewService", nil},
 	{"DLPEnforcement", pkg + "dlp/netctl.New", nil},
 	{"DLPEnforcement", pkg + "dlp/prompt.Show", nil},
+	{"DLPEnforcement", pkg + "dlp/filedlp.startDarwinES", []string{"darwin"}},
+	{"DLPEnforcement", pkg + "dlp/filedlp.(*darwinEnforcer).startES", []string{"darwin"}},
 	{"YARA", pkg + "yara/ruleset.(*Syncer).Sync", nil},
 	{"YARA", pkg + "yara/scan.(*Runner).StartOnDemand", nil},
 	{"YARA", pkg + "dlp/scanworker.(*yaraState).compile", nil},

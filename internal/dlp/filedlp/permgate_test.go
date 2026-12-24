@@ -2,6 +2,8 @@ package filedlp
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -137,5 +139,36 @@ func TestPermGate_ExactlyOnce(t *testing.T) {
 	}
 	if g.stats().Pending != 0 {
 		t.Fatal("pending left")
+	}
+}
+
+func TestBlockingWantedAndChannels(t *testing.T) {
+	channels := map[string]bool{"file.removable": true}
+	audit := strings.Replace(taintBundle("block", ""), `"audit_only": false`, `"audit_only": true`, 1)
+	for _, tc := range []struct {
+		bundle string
+		want   bool
+	}{
+		{taintBundle("block", ""), true},
+		{taintBundle("block_override", ""), false},
+		{taintBundle("monitor", ""), false},
+		{audit, false},
+	} {
+		if got := blockingWanted(compile(t, tc.bundle), channels); got != tc.want {
+			t.Errorf("%s: %v", tc.bundle, got)
+		}
+	}
+	if blockingWanted(nil, channels) || blockingWanted(compile(t, taintBundle("block", "")), map[string]bool{"file.network_share": true}) {
+		t.Error("blocking wanted without a policy for the channels")
+	}
+	got := destChannels([]Destination{{Channel: "file.network_share"}, {Channel: "file.removable"}, {Channel: "file.removable"}, {}})
+	if !slices.Equal(got, []string{"file.network_share", "file.removable"}) {
+		t.Errorf("destChannels %v", got)
+	}
+	if got := destChannels(nil); got == nil || len(got) != 0 {
+		t.Errorf("destChannels(nil) = %#v, want []", got)
+	}
+	if b := (BlockingHealth{State: blockingOff, Channels: destChannels(nil)}); b.State != "off" {
+		t.Error(b.State)
 	}
 }
