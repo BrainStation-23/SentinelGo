@@ -410,13 +410,14 @@ type IdentityJoin struct {
 
 // SecurityInfo aggregates all collected security telemetry.
 type SecurityInfo struct {
-	AntivirusProducts     []AntivirusProduct `json:"antivirus_products"`
-	FirewallEnabled       bool               `json:"firewall_enabled"`
-	FirewallProfiles      []FirewallProfile  `json:"firewall_profiles"`
-	CoreIsolation         CoreIsolationInfo  `json:"core_isolation"`
-	SecureBootEnabled     string             `json:"secure_boot_enabled"`
-	ListeningPorts        []ListeningPort    `json:"listening_ports"`
-	USBMassStorageEnabled string             `json:"usb_mass_storage_enabled"` // "enabled", "disabled", "unknown"
+	AntivirusProducts []AntivirusProduct `json:"antivirus_products"`
+	// FirewallEnabled is nil (omitted) when no firewall profile could be read.
+	FirewallEnabled       *bool             `json:"firewall_enabled,omitempty"`
+	FirewallProfiles      []FirewallProfile `json:"firewall_profiles"`
+	CoreIsolation         CoreIsolationInfo `json:"core_isolation"`
+	SecureBootEnabled     string            `json:"secure_boot_enabled"`
+	ListeningPorts        []ListeningPort   `json:"listening_ports"`
+	USBMassStorageEnabled string            `json:"usb_mass_storage_enabled"` // "enabled", "disabled", "unknown"
 
 	// Category-Wise Security Modules (New)
 	FirewallSecurity      FirewallSecurityInfo      `json:"firewall_security"`
@@ -545,7 +546,7 @@ type ApplicationControlInfo struct {
 
 // 1. Firewall Security
 type FirewallSecurityInfo struct {
-	FirewallState  string            `json:"firewall_state"` // "Enabled", "Disabled", "Partially Enabled"
+	FirewallState  string            `json:"firewall_state"` // "Enabled", "Disabled", "Partially Enabled", "Unknown"
 	ActiveProfiles []string          `json:"active_profiles"`
 	Profiles       []FirewallProfile `json:"profiles"`
 	// NetworkProfiles is the firewall profile in force on each connected
@@ -757,7 +758,7 @@ type SecurityPostureSummary struct {
 	EndpointProtectionStatus string   `json:"endpoint_protection_status"` // "Protected", "At Risk", "Unknown"
 	AntivirusHealth          string   `json:"antivirus_health"`           // "Healthy", "Unhealthy", "None"
 	EDRXDRHealth             string   `json:"edr_xdr_health"`             // "Healthy", "Unhealthy", "None"
-	FirewallStatus           string   `json:"firewall_status"`            // "Enabled", "Disabled", "Partially Enabled"
+	FirewallStatus           string   `json:"firewall_status"`            // "Enabled", "Disabled", "Partially Enabled", "Unknown"
 	EncryptionStatus         string   `json:"encryption_status"`          // "Encrypted", "Unencrypted", "Partially Encrypted"
 	HardwareSecurityControls string   `json:"hardware_security_controls"` // "Strong", "Weak", "Unsupported"
 	IdentitySecurityControls string   `json:"identity_security_controls"` // "Configured", "At Risk"

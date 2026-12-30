@@ -127,6 +127,21 @@ func parseWinFirewall(out string) (fw winFirewall, ok bool) {
 	return fw, true
 }
 
+// resolveWindowsFirewallProfiles returns the profile states to report. The
+// netsh read (netsh) is used when it worked; when it failed or found nothing,
+// the PowerShell probe's profile states (fw, when fwOK) stand in, so a failed
+// netsh call no longer leaves the firewall state unknown or looking off.
+func resolveWindowsFirewallProfiles(netsh []shared.FirewallProfile, fw winFirewall, fwOK bool) []shared.FirewallProfile {
+	if len(netsh) > 0 || !fwOK {
+		return netsh
+	}
+	out := make([]shared.FirewallProfile, 0, len(fw.Profiles))
+	for _, p := range fw.Profiles {
+		out = append(out, shared.FirewallProfile{Name: p.Name, Enabled: p.Enabled})
+	}
+	return out
+}
+
 // winProfileName maps a network category to the firewall profile it uses.
 func winProfileName(category string) string {
 	if strings.EqualFold(category, "DomainAuthenticated") {

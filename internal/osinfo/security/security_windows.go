@@ -49,14 +49,7 @@ func collectSecurity() shared.SecurityInfo {
 		{"edr", func() { edrXdr = collectEDRInfo() }},
 	}, comp.checks()...)...)
 
-	fwEnabled := false
-	for _, p := range profiles {
-		if p.Enabled {
-			fwEnabled = true
-			break
-		}
-	}
-
+	profiles = resolveWindowsFirewallProfiles(profiles, fw, fwOK)
 	fwSec := collectFirewallSecurity(profiles)
 	fwCheck := constantCheck(firewallUnknown)
 	if fwOK {
@@ -102,7 +95,7 @@ func collectSecurity() shared.SecurityInfo {
 
 	info := shared.SecurityInfo{
 		AntivirusProducts:     avProducts,
-		FirewallEnabled:       fwEnabled,
+		FirewallEnabled:       firewallEnabledReport(profiles),
 		FirewallProfiles:      profiles,
 		CoreIsolation:         coreIsolation,
 		SecureBootEnabled:     secureBoot,

@@ -118,8 +118,8 @@ func TestCollectSecurity_EndToEnd(t *testing.T) {
 
 	info := collectSecurity()
 
-	if !info.FirewallEnabled || len(info.FirewallProfiles) != 1 || info.FirewallProfiles[0].Name != "ufw" {
-		t.Errorf("firewall = %v %+v", info.FirewallEnabled, info.FirewallProfiles)
+	if fwOn(info.FirewallEnabled) != "true" || len(info.FirewallProfiles) != 1 || info.FirewallProfiles[0].Name != "ufw" {
+		t.Errorf("firewall = %v %+v", fwOn(info.FirewallEnabled), info.FirewallProfiles)
 	}
 	if len(info.AntivirusProducts) != 1 || info.AntivirusProducts[0].Name != "ClamAV" ||
 		info.AntivirusProducts[0].Enabled != "enabled" {
@@ -188,8 +188,8 @@ func TestCollectSecurity_RunsChecksTogether(t *testing.T) {
 	if id := info.IdentityAccessControl; id.PendingSecurityPatches != 1 || id.PatchComplianceStatus != "Non-Compliant" {
 		t.Errorf("identity = %+v, want the pending patch from its own check", id)
 	}
-	if info.SecureBootEnabled != "enabled" || !info.FirewallEnabled {
-		t.Errorf("secure boot = %q, firewall = %v", info.SecureBootEnabled, info.FirewallEnabled)
+	if info.SecureBootEnabled != "enabled" || fwOn(info.FirewallEnabled) != "true" {
+		t.Errorf("secure boot = %q, firewall = %v", info.SecureBootEnabled, fwOn(info.FirewallEnabled))
 	}
 }
 
@@ -225,6 +225,32 @@ func TestCollectFirewallProfiles(t *testing.T) {
 			t.Error("anyFirewallEnabled(nil) = true")
 		}
 	})
+}
+
+func TestLinuxFirewallReport(t *testing.T) {
+	cases := []struct {
+		name        string
+		cmds        map[string]linuxCmdResult
+		profiles    []shared.FirewallProfile
+		wantState   string
+		wantEnabled string
+	}{
+		{"no firewall at all is off", nil, nil, "Disabled", "false"},
+		{"raw nftables rules are unknown", map[string]linuxCmdResult{
+			"nft list ruleset": cmdOK("table inet filter { chain input { policy drop; } }\n"),
+		}, nil, "Unknown", "unknown"},
+		{"active ufw", nil, []shared.FirewallProfile{{Name: "ufw", Enabled: true}}, "Enabled", "true"},
+		{"inactive ufw", nil, []shared.FirewallProfile{{Name: "ufw"}}, "Disabled", "false"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			stubLinuxSecurityCommands(t, c.cmds)
+			fw, enabled := linuxFirewallReport(c.profiles)
+			if fw.FirewallState != c.wantState || fwOn(enabled) != c.wantEnabled {
+				t.Errorf("got %q, enabled %s; want %q, %s", fw.FirewallState, fwOn(enabled), c.wantState, c.wantEnabled)
+			}
+		})
+	}
 }
 
 func TestCollectAV(t *testing.T) {
