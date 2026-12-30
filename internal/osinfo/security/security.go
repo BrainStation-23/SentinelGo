@@ -32,13 +32,39 @@ func collectFirewallSecurity(profiles []shared.FirewallProfile) shared.FirewallS
 			allEnabled = false
 		}
 	}
-	f.FirewallState = "Disabled"
-	if allEnabled && len(profiles) > 0 {
-		f.FirewallState = "Enabled"
-	} else if anyEnabled {
-		f.FirewallState = "Partially Enabled"
+	// No profile data means the probe failed or found nothing: the state is
+	// unknown, not disabled (a failed probe must not look like a firewall
+	// that is off).
+	f.FirewallState = "Unknown"
+	if len(profiles) > 0 {
+		f.FirewallState = "Disabled"
+		if allEnabled {
+			f.FirewallState = "Enabled"
+		} else if anyEnabled {
+			f.FirewallState = "Partially Enabled"
+		}
 	}
 	return f
+}
+
+// anyFirewallEnabled reports whether at least one firewall profile is enabled.
+func anyFirewallEnabled(profiles []shared.FirewallProfile) bool {
+	for _, p := range profiles {
+		if p.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+// firewallEnabledReport is the FirewallEnabled value: nil when no profile
+// could be read, so an unreadable firewall is not reported as off.
+func firewallEnabledReport(profiles []shared.FirewallProfile) *bool {
+	if len(profiles) == 0 {
+		return nil
+	}
+	v := anyFirewallEnabled(profiles)
+	return &v
 }
 
 // avStatus bundles the antivirus health verdict computed by summarizeAntivirus.
@@ -165,7 +191,7 @@ func buildProtectionRecommendations(
 ) []string {
 	var recommendations []string
 
-	if !strings.EqualFold(fw.FirewallState, "Enabled") {
+	if !strings.EqualFold(fw.FirewallState, "Enabled") && !strings.EqualFold(fw.FirewallState, "Unknown") {
 		recommendations = append(recommendations, "Enable host firewall protection.")
 	}
 	if len(av.Products) == 0 && av.WindowsDefenderDetails == nil {

@@ -84,7 +84,6 @@ func collectSecurity() shared.SecurityInfo {
 		{"edr", func() { edrXdr = collectEDRInfo() }},
 	}, comp.checks()...)...)
 
-	fwEnabled := anyFirewallEnabled(profiles)
 	fwSec := collectFirewallSecurity(profiles)
 
 	avProtection := buildAVProtection(avProducts)
@@ -107,7 +106,7 @@ func collectSecurity() shared.SecurityInfo {
 
 	info := shared.SecurityInfo{
 		AntivirusProducts:     avProducts,
-		FirewallEnabled:       fwEnabled,
+		FirewallEnabled:       firewallEnabledReport(profiles),
 		FirewallProfiles:      profiles,
 		CoreIsolation:         coreIsolation,
 		SecureBootEnabled:     secureBoot,
@@ -126,16 +125,6 @@ func collectSecurity() shared.SecurityInfo {
 	}
 	comp.apply(&info)
 	return info
-}
-
-// anyFirewallEnabled reports whether at least one firewall profile is enabled.
-func anyFirewallEnabled(profiles []shared.FirewallProfile) bool {
-	for _, p := range profiles {
-		if p.Enabled {
-			return true
-		}
-	}
-	return false
 }
 
 // buildAVProtection converts detected AV products into the AntivirusProtection

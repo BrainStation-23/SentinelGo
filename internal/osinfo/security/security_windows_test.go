@@ -234,9 +234,9 @@ func TestCollectFirewallSecurity(t *testing.T) {
 			want: "Disabled",
 		},
 		{
-			name:     "empty profiles",
+			name:     "empty profiles: no data is unknown, not disabled",
 			profiles: []shared.FirewallProfile{},
-			want:     "Disabled",
+			want:     "Unknown",
 		},
 	}
 	for _, c := range cases {

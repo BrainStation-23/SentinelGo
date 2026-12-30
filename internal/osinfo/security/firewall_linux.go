@@ -39,6 +39,19 @@ func linuxFirewallCheck(profiles []shared.FirewallProfile, ports []shared.Listen
 	return constantCheck(firewallDisabled)
 }
 
+// linuxFirewallReport returns the firewall state and FirewallEnabled value.
+// With no profile found it agrees with linuxFirewallCheck: filtering rules
+// loaded straight into iptables or nftables make the state unknown; without
+// them the host has no firewall, which is reported as off.
+func linuxFirewallReport(profiles []shared.FirewallProfile) (shared.FirewallSecurityInfo, *bool) {
+	fwSec, enabled := collectFirewallSecurity(profiles), firewallEnabledReport(profiles)
+	if len(profiles) == 0 && !rawFirewallRules() {
+		off := false
+		fwSec.FirewallState, enabled = "Disabled", &off
+	}
+	return fwSec, enabled
+}
+
 // rawFirewallRules reports whether iptables or nftables has a DROP/REJECT
 // rule or policy that no firewall manager accounts for (collectFirewallProfiles
 // stops at the first manager it finds, even an inactive ufw).

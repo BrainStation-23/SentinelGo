@@ -782,8 +782,8 @@ func TestCollect_DarwinStubbed(t *testing.T) {
 
 	info := Collect()
 
-	if !info.FirewallEnabled {
-		t.Error("FirewallEnabled = false, want true")
+	if fwOn(info.FirewallEnabled) != "true" {
+		t.Errorf("FirewallEnabled = %v, want true", fwOn(info.FirewallEnabled))
 	}
 	if want := []shared.FirewallProfile{{Name: "Application Firewall", Enabled: true}}; !reflect.DeepEqual(info.FirewallProfiles, want) {
 		t.Errorf("FirewallProfiles = %+v, want %+v", info.FirewallProfiles, want)
