@@ -1,0 +1,1 @@
+- The package inventory includes packages run with `npx` and `uvx`, which is how most MCP servers are started. They are marked as downloaded rather than installed. (#738)

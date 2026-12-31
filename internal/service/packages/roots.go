@@ -11,6 +11,8 @@ import (
 // Root kinds: what a location holds.
 const (
 	kindNodeModules  = "node_modules"  // a global node_modules directory
+	kindNpxCache     = "npx-cache"     // the node_modules of a package run with npx
+	kindUvxCache     = "uvx-cache"     // the site-packages of an environment uv cached for uvx
 	kindPnpmGlobal   = "pnpm-global"   // a pnpm global node_modules (links into its own store)
 	kindSitePackages = "site-packages" // a Python site-packages / dist-packages directory
 	kindComposerHome = "composer"      // a Composer home (holds vendor/composer/installed.json)
@@ -33,7 +35,8 @@ const (
 // ecosystem the server doesn't accept isn't read at all.
 var rootEcosystem = map[string]string{
 	kindNodeModules: EcosystemNPM, kindPnpmGlobal: EcosystemNPM,
-	kindSitePackages: EcosystemPyPI, kindComposerHome: EcosystemPackagist,
+	kindNpxCache:     EcosystemNPM,
+	kindSitePackages: EcosystemPyPI, kindUvxCache: EcosystemPyPI, kindComposerHome: EcosystemPackagist,
 	kindNuGetTools: EcosystemNuGet, kindNuGetCache: EcosystemNuGet,
 	kindMavenRepo: EcosystemMaven, kindM2Settings: EcosystemMaven, kindGradleCache: EcosystemMaven,
 	kindGoBin: EcosystemGo, kindGoModCache: EcosystemGo,
@@ -102,6 +105,10 @@ func (s *scan) collectRoot(r root, user string) {
 		switch r.kind {
 		case kindNodeModules:
 			s.collectNodeModules(dir, user)
+		case kindNpxCache:
+			s.asCache(func() { s.collectNodeModules(dir, user) })
+		case kindUvxCache:
+			s.asCache(func() { s.collectSitePackages(dir, user) })
 		case kindPnpmGlobal:
 			s.collectPnpmGlobal(dir, user)
 		case kindSitePackages:
@@ -135,5 +142,16 @@ func (s *scan) collectRoot(r root, user string) {
 		case kindRLibrary:
 			s.collectRLibrary(dir, user)
 		}
+	}
+}
+
+// asCache reports what collect finds with scope cache: packages npx or uvx
+// downloaded to run once, which most MCP servers are started with. They
+// probably ran, but aren't installed (#738).
+func (s *scan) asCache(collect func()) {
+	from := len(s.pkgs)
+	collect()
+	for i := from; i < len(s.pkgs); i++ {
+		s.pkgs[i].Scope = ScopeCache
 	}
 }
