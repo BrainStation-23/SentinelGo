@@ -1,0 +1,1 @@
+- The agent can report the skills installed for AI coding tools and where they came from, never what is in them. Off until an administrator turns it on. (#741)

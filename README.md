@@ -85,7 +85,7 @@ Per-agent authentication, HTTPS only, signed releases, and personal data redacte
 | 🖥️ **Hardware & system** | CPU, memory, disks, GPUs, RAM modules, displays, printers and peripherals; OS, uptime and last boot |
 | 🛡️ **Security posture** | Disk encryption (BitLocker, FileVault, LUKS), antivirus, firewall, Secure Boot, SIP, SELinux/AppArmor, TPM, open ports |
 | 🌐 **Network** | Adapters, IP addressing, gateways, DNS and Wi-Fi details |
-| 📦 **Software** | Installed apps from every major package source, with change history, plus browser extensions |
+| 📦 **Software** | Installed apps from every major package source, with change history, plus browser and editor extensions, and (when turned on) the MCP servers and skills of AI coding tools |
 | 📝 **Audit logs** | Windows Event Log, Linux journald and auth logs, macOS unified log, normalized and severity-tagged |
 | 👥 **Local accounts** | Users and group membership, never passwords or other credentials |
 
