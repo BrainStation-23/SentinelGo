@@ -310,12 +310,15 @@ jobs:
       # as the runner user) never meet root-owned cache files, and its
       # coverage is added to this runner's report for SonarCloud. The upload
       # proxy's nftables backstop test (#426) runs here too.
+      # `shell: bash` turns on pipefail: without it, tee's exit code hides a
+      # failing test.
       - name: Run file DLP tests as root
         if: runner.os == 'Linux'
+        shell: bash
         run: |
           # The upload backstop's end-to-end test (#426) drives nftables.
           command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
-          # TestNftBackstop_EndToEnd needs 127.0.0.2:443: show what holds it if anything does.
+          # TestNftBackstop_EndToEnd needs port 443 on a loopback address: show what holds it if anything does.
           sudo ss -ltnp 'sport = :443' || true
           sudo env "PATH=$PATH" "GOMODCACHE=$(go env GOMODCACHE)" "GOCACHE=$RUNNER_TEMP/gocache-root" \
             "GOFLAGS=$(go env GOFLAGS)" CGO_ENABLED=0 \
@@ -323,7 +326,7 @@ jobs:
             ./internal/dlp/filedlp/ ./internal/dlp/scanworker/ ./internal/dlp/uploadproxy/ | tee "$RUNNER_TEMP/root-tests.log"
           # The end-to-end tests skip themselves when they can't run: make
           # sure they really ran here.
-          for t in TestEnforcer_EndToEnd TestEnforcer_StopDuringScan TestEnforcer_QuarantineEndToEnd TestEnforcer_UntrustedDeviceEndToEnd TestEnforcer_TaintEndToEnd TestSandbox_Probe TestNftBackstop_EndToEnd; do
+          for t in TestEnforcer_EndToEnd TestEnforcer_StopDuringScan TestEnforcer_QuarantineEndToEnd TestEnforcer_UntrustedDeviceEndToEnd TestEnforcer_TaintEndToEnd TestEnforcer_BlocksCopyEndToEnd TestSandbox_Probe TestNftBackstop_EndToEnd; do
             grep -q -- "--- PASS: $t " "$RUNNER_TEMP/root-tests.log" || { echo "::error::$t did not run as root"; exit 1; }
           done
           tail -n +2 "$RUNNER_TEMP/coverage-root.out" >> coverage.out
