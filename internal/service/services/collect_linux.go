@@ -37,10 +37,13 @@ func (s *ServicesService) platformServices() []models.ServiceInfo {
 	return svcs
 }
 
+// noPager keeps systemctl from starting a pager.
+const noPager = "--no-pager"
+
 // collectSystemdUnits populates units from `systemctl list-units --type=service --all`.
 // Returns false if the command fails entirely.
 func (s *ServicesService) collectSystemdUnits(units map[string]models.ServiceInfo) bool {
-	output, err := runCollectCmd("systemctl", "list-units", "--type=service", "--all", "--no-pager", "--no-legend")
+	output, err := runCollectCmd("systemctl", "list-units", "--type=service", "--all", noPager, "--no-legend")
 	if err != nil {
 		log.Printf("services: systemctl list-units failed: %v", err)
 		return false
@@ -51,7 +54,7 @@ func (s *ServicesService) collectSystemdUnits(units map[string]models.ServiceInf
 
 // mergeUnitFiles enriches units with start_type from `systemctl list-unit-files`.
 func (s *ServicesService) mergeUnitFiles(units map[string]models.ServiceInfo) {
-	output, err := runCollectCmd("systemctl", "list-unit-files", "--type=service", "--no-pager", "--no-legend")
+	output, err := runCollectCmd("systemctl", "list-unit-files", "--type=service", noPager, "--no-legend")
 	if err != nil {
 		log.Printf("services: systemctl list-unit-files failed: %v", err)
 		return
@@ -100,7 +103,7 @@ func addUnitDetails(units map[string]models.ServiceInfo) {
 		}
 	}
 	slices.Sort(names)
-	args := []string{"show", "--no-pager"}
+	args := []string{"show", noPager}
 	for _, p := range systemdShowProps {
 		args = append(args, "-p", p)
 	}

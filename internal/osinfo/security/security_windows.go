@@ -383,11 +383,11 @@ func collectEDRInfo() shared.EDRXDRDetectionInfo {
 	for _, e := range knownEDR {
 		exists, status, startup := queryServiceStatus(e.svc)
 		if e.svc == senseService {
+			// Its service is on every Windows; only an onboarded one counts.
 			value, readable := readMDEOnboarding()
 			var onboarded bool
-			if onboarded, info.MDEOnboardingState = mdeOnboarding(exists, value, readable); !onboarded {
-				continue
-			}
+			onboarded, info.MDEOnboardingState = mdeOnboarding(exists, value, readable)
+			exists = exists && onboarded
 		}
 		if !exists {
 			continue

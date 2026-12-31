@@ -33,32 +33,44 @@ var execStartPath = regexp.MustCompile(`^\{ path=(.+?) ; argv\[\]=`)
 func parseSystemdShow(output []byte) map[string]unitDetails {
 	details := map[string]unitDetails{}
 	for _, block := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n\n") {
-		props := map[string]string{}
-		for _, line := range strings.Split(block, "\n") {
-			key, value, ok := strings.Cut(line, "=")
-			if _, seen := props[key]; ok && !seen { // the first of several ExecStart
-				props[key] = value
-			}
-		}
+		props := systemdProps(block)
 		if props["LoadState"] != "loaded" {
 			continue
 		}
-		var d unitDetails
-		if m := execStartPath.FindStringSubmatch(props["ExecStart"]); m != nil {
-			d.executable = m[1]
-		}
-		if pid, err := strconv.Atoi(props["MainPID"]); err == nil && pid > 0 {
-			d.pid = pid
-		}
-		d.user = props["User"]
-		if _, read := props["User"]; read && d.user == "" && props["DynamicUser"] != "yes" {
-			d.user = "root" // systemd's default for a system service
-		}
+		d := newUnitDetails(props)
 		for _, name := range strings.Fields(props["Names"]) {
 			details[name] = d
 		}
 	}
 	return details
+}
+
+// systemdProps reads the Key=value lines of one unit, keeping the first of
+// several values (ExecStart).
+func systemdProps(block string) map[string]string {
+	props := map[string]string{}
+	for _, line := range strings.Split(block, "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if _, seen := props[key]; ok && !seen {
+			props[key] = value
+		}
+	}
+	return props
+}
+
+func newUnitDetails(props map[string]string) unitDetails {
+	var d unitDetails
+	if m := execStartPath.FindStringSubmatch(props["ExecStart"]); m != nil {
+		d.executable = m[1]
+	}
+	if pid, err := strconv.Atoi(props["MainPID"]); err == nil && pid > 0 {
+		d.pid = pid
+	}
+	d.user = props["User"]
+	if _, read := props["User"]; read && d.user == "" && props["DynamicUser"] != "yes" {
+		d.user = "root" // systemd's default for a system service
+	}
+	return d
 }
 
 // parseSystemdUnits parses the `--no-legend` output of systemctl list-units.

@@ -6,6 +6,7 @@ package security
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -189,14 +190,9 @@ var (
 // parseWindowsDateTime parses a numeric date in the order of the .NET short
 // date pattern, followed by h:mm:ss with or without AM/PM.
 func parseWindowsDateTime(s, shortDate string, loc *time.Location) (time.Time, bool) {
-	var order []byte
-	for i := 0; i < len(shortDate); i++ {
-		if c := shortDate[i]; (c == 'd' || c == 'M' || c == 'y') && !strings.Contains(string(order), string(c)) {
-			order = append(order, c)
-		}
-	}
+	order := windowsDateOrder(shortDate)
 	nums := windowsNumbers.FindAllString(s, -1)
-	if len(order) != 3 || len(nums) != 6 || strings.Contains(shortDate, "MMM") || strings.Contains(shortDate, "ddd") {
+	if len(order) != 3 || len(nums) != 6 {
 		return time.Time{}, false
 	}
 	n := make([]int, len(nums))
@@ -215,10 +211,7 @@ func parseWindowsDateTime(s, shortDate string, loc *time.Location) (time.Time, b
 		if hour < 1 || hour > 12 {
 			return time.Time{}, false
 		}
-		hour %= 12
-		if strings.EqualFold(m[1], "p") {
-			hour += 12
-		}
+		hour = hour24(hour, strings.EqualFold(m[1], "p"))
 	}
 	t := time.Date(year, time.Month(date['M']), date['d'], hour, n[4], n[5], 0, loc)
 	// time.Date rolls 31/02 over; such a date was misread. The hour isn't
@@ -227,4 +220,28 @@ func parseWindowsDateTime(s, shortDate string, loc *time.Location) (time.Time, b
 		return time.Time{}, false
 	}
 	return t, true
+}
+
+// windowsDateOrder returns the order of day, month and year in a .NET short
+// date pattern as "dMy" letters; nil when it writes one of them as a name.
+func windowsDateOrder(shortDate string) []byte {
+	if strings.Contains(shortDate, "MMM") || strings.Contains(shortDate, "ddd") {
+		return nil
+	}
+	var order []byte
+	for i := 0; i < len(shortDate); i++ {
+		if c := shortDate[i]; strings.IndexByte("dMy", c) >= 0 && !slices.Contains(order, c) {
+			order = append(order, c)
+		}
+	}
+	return order
+}
+
+// hour24 turns an hour of the 12-hour clock into one of the 24-hour clock.
+func hour24(hour int, pm bool) int {
+	hour %= 12
+	if pm {
+		hour += 12
+	}
+	return hour
 }

@@ -214,16 +214,7 @@ func buildProtectionRecommendations(
 	if !strings.EqualFold(fw.FirewallState, "Enabled") && !strings.EqualFold(fw.FirewallState, "Unknown") {
 		recommendations = append(recommendations, "Enable host firewall protection.")
 	}
-	if len(av.Products) == 0 && av.WindowsDefenderDetails == nil {
-		recommendations = append(recommendations, "Install an Antivirus product to protect the endpoint.")
-	} else {
-		if !avs.realTimeProtected && !avs.realTimeUnknown {
-			recommendations = append(recommendations, "Enable Real-Time Protection for Antivirus.")
-		}
-		if !avs.updated && avs.health != "None" {
-			recommendations = append(recommendations, "Update Antivirus signature definitions.")
-		}
-	}
+	recommendations = append(recommendations, antivirusRecommendations(av, avs)...)
 	if len(edr.Agents) == 0 {
 		recommendations = append(recommendations, "Install an EDR/XDR sensor for advanced threat detection.")
 	} else if !edrRunning && slices.ContainsFunc(edr.Agents, func(a shared.EDRXDRAgentDetails) bool { return a.Stopped }) {
@@ -236,6 +227,20 @@ func buildProtectionRecommendations(
 		recommendations = append(recommendations, "Enable UEFI Secure Boot in system firmware.")
 	}
 
+	return recommendations
+}
+
+func antivirusRecommendations(av shared.AntivirusProtectionInfo, avs avStatus) []string {
+	if len(av.Products) == 0 && av.WindowsDefenderDetails == nil {
+		return []string{"Install an Antivirus product to protect the endpoint."}
+	}
+	var recommendations []string
+	if !avs.realTimeProtected && !avs.realTimeUnknown {
+		recommendations = append(recommendations, "Enable Real-Time Protection for Antivirus.")
+	}
+	if !avs.updated && avs.health != "None" {
+		recommendations = append(recommendations, "Update Antivirus signature definitions.")
+	}
 	return recommendations
 }
 

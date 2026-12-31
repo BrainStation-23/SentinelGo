@@ -121,21 +121,29 @@ func parseWindowsBatteries(out string) ([]shared.Battery, bool) {
 		battery(r.InstanceName).CycleCount = windowsValue(r.CycleCount)
 	}
 
+	bats = addWin32Batteries(bats, raw)
+	if len(bats) == 0 && raw.Static == nil && raw.Win32 == nil {
+		return nil, false
+	}
+	return bats, true
+}
+
+// addWin32Batteries uses Win32_Battery for what the root\wmi classes didn't
+// give: every battery when they have none, else the missing fields.
+func addWin32Batteries(bats []shared.Battery, raw windowsBatteryData) []shared.Battery {
 	switch {
 	case len(bats) == 0:
 		for _, w := range raw.Win32 {
-			bats = append(bats, shared.Battery{})
-			fillFromWin32(&bats[len(bats)-1], w)
+			var b shared.Battery
+			fillFromWin32(&b, w)
+			bats = append(bats, b)
 		}
 	case raw.Static == nil && len(bats) == 1 && len(raw.Win32) == 1:
 		// Win32_Battery has no InstanceName, so it is matched only when
 		// there is one battery.
 		fillFromWin32(&bats[0], raw.Win32[0])
 	}
-	if len(bats) == 0 && raw.Static == nil && raw.Win32 == nil {
-		return nil, false
-	}
-	return bats, true
+	return bats
 }
 
 // maxRelativeCapacity is the largest capacity a battery that reports in

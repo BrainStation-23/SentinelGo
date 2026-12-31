@@ -413,4 +413,11 @@ func TestCollectEDRInfo_MDEOnboarding(t *testing.T) {
 			t.Errorf("OnboardingState %d (readable %v): got %+v", c.value, c.readable, got)
 		}
 	}
+
+	// Onboarded, but its service is gone: reported as onboarded, not listed.
+	stubWindowsCommands(t, nil)
+	readMDEOnboarding = func() (int, bool) { return 1, true }
+	if got := collectEDRInfo(); len(got.Agents) != 0 || !reflect.DeepEqual(got.MDEOnboardingState, shared.Int(1)) {
+		t.Errorf("onboarded without the service: got %+v", got)
+	}
 }

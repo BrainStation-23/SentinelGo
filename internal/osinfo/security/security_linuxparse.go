@@ -68,36 +68,15 @@ func linuxDiskEncryption(out string) (enc shared.DeviceEncryptionInfo, ok bool) 
 	if json.Unmarshal([]byte(strings.TrimSpace(out)), &tree) != nil || len(tree.BlockDevices) == 0 {
 		return enc, false
 	}
-	var (
-		devices []string
-		// mounted holds whether each mount point is on LUKS. A device with
-		// several parents (RAID, LVM) is listed under each; all must be.
-		mounted = map[string]bool{}
-		walk    func(nodes []blockNode, onLUKS bool)
-	)
-	walk = func(nodes []blockNode, onLUKS bool) {
-		for _, n := range nodes {
-			luks := onLUKS || n.FSType == luksFSType
-			if n.FSType == luksFSType && !slices.Contains(devices, n.Name) {
-				devices = append(devices, n.Name)
-			}
-			for _, m := range append(n.MountPoints, n.MountPoint) {
-				if m != "" {
-					was, seen := mounted[m]
-					mounted[m] = luks && (was || !seen)
-				}
-			}
-			walk(n.Children, luks)
-		}
-	}
-	walk(tree.BlockDevices, false)
+	vols := luksVolumes{mounted: map[string]bool{}}
+	vols.walk(tree.BlockDevices, false)
 
-	rootLUKS, rootSeen := mounted["/"]
-	homeLUKS, homeSeen := mounted["/home"]
+	rootLUKS, rootSeen := vols.mounted["/"]
+	homeLUKS, homeSeen := vols.mounted["/home"]
 	switch {
 	case rootLUKS && (homeLUKS || !homeSeen):
 		enc.EncryptionProvider, enc.EncryptionStatus, enc.ProtectionStatus = "LUKS", "Encrypted", "Enabled"
-	case len(devices) > 0:
+	case len(vols.devices) > 0:
 		// The system or home volume can be read without a key, so the disk
 		// as a whole isn't protected.
 		enc.EncryptionProvider, enc.EncryptionStatus, enc.ProtectionStatus = "LUKS", "Partially Encrypted", "Disabled"
@@ -106,8 +85,36 @@ func linuxDiskEncryption(out string) (enc shared.DeviceEncryptionInfo, ok bool) 
 	default:
 		return enc, false
 	}
-	enc.EncryptedDevices = devices
+	enc.EncryptedDevices = vols.devices
 	return enc, true
+}
+
+// luksVolumes is what linuxDiskEncryption finds in the device tree.
+type luksVolumes struct {
+	devices []string // the LUKS devices
+	// mounted holds whether each mount point is on LUKS. A device with
+	// several parents (RAID, LVM) is listed under each; all must be.
+	mounted map[string]bool
+}
+
+func (v *luksVolumes) walk(nodes []blockNode, onLUKS bool) {
+	for _, n := range nodes {
+		if n.FSType == luksFSType && !slices.Contains(v.devices, n.Name) {
+			v.devices = append(v.devices, n.Name)
+		}
+		luks := onLUKS || n.FSType == luksFSType
+		v.addMounts(n, luks)
+		v.walk(n.Children, luks)
+	}
+}
+
+func (v *luksVolumes) addMounts(n blockNode, luks bool) {
+	for _, m := range append(n.MountPoints, n.MountPoint) {
+		if m != "" {
+			was, seen := v.mounted[m]
+			v.mounted[m] = luks && (was || !seen)
+		}
+	}
 }
 
 // tpmMajorVersion turns tpm_version_major into the version reported.

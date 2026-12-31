@@ -201,17 +201,8 @@ var (
 // rule set is a valid answer: nothing is filtered.
 func parseNftInput(out string) inboundRules {
 	var result inboundRules
-	type baseChain struct {
-		name        string
-		policyDrops bool
-	}
-	var (
-		depth  int
-		inIPv4 bool
-		chain  string
-		chains fwChains
-		bases  []baseChain
-	)
+	var table nftTableRules
+	depth := 0
 	for _, raw := range strings.Split(out, "\n") {
 		line := strings.TrimSpace(raw)
 		// "iifname != "lo"" keeps its meaning; every other string is blanked
@@ -219,35 +210,70 @@ func parseNftInput(out string) inboundRules {
 		bare := nftQuoted.ReplaceAllString(line, `""`)
 		switch depth {
 		case 0:
-			if m := nftTable.FindStringSubmatch(bare); m != nil {
-				// "table filter {" without a family means ip.
-				inIPv4 = m[1] == "ip" || m[1] == "inet" || m[1] == ""
-				chains, bases = fwChains{}, nil
-			}
+			table = newNftTable(bare)
 		case 1:
-			chain = ""
+			table.chain = ""
 			if m := nftChain.FindStringSubmatch(bare); m != nil {
-				chain = m[1]
+				table.chain = m[1]
 			}
 		default:
-			switch {
-			case chain == "" || bare == "}" || bare == "":
-			case strings.HasPrefix(bare, "type "):
-				if nftHook.MatchString(bare) {
-					m := nftPolicy.FindStringSubmatch(bare)
-					bases = append(bases, baseChain{chain, m != nil && m[1] == "drop"})
-				}
-			default:
-				chains[chain] = append(chains[chain], parseNftRule(line, bare))
-			}
+			table.addStatement(line, bare)
 		}
 		depth = max(0, depth+strings.Count(bare, "{")-strings.Count(bare, "}"))
-		if depth == 0 && inIPv4 {
-			for _, b := range bases {
-				result = result.merge(chains.evaluate(b.name, b.policyDrops))
-			}
-			inIPv4, bases = false, nil
+		if depth == 0 {
+			result = result.merge(table.evaluate())
+			table = nftTableRules{}
 		}
+	}
+	return result
+}
+
+// nftBaseChain is a chain hooked to input and whether its policy drops.
+type nftBaseChain struct {
+	name        string
+	policyDrops bool
+}
+
+// nftTableRules is the table parseNftInput is reading. chain is the chain it
+// is in, "" for something else (a set, a map).
+type nftTableRules struct {
+	inIPv4 bool
+	chain  string
+	chains fwChains
+	bases  []nftBaseChain
+}
+
+// newNftTable starts the table that line opens, if it opens one.
+func newNftTable(bare string) nftTableRules {
+	t := nftTableRules{chains: fwChains{}}
+	if m := nftTable.FindStringSubmatch(bare); m != nil {
+		// "table filter {" without a family means ip.
+		t.inIPv4 = m[1] == "ip" || m[1] == "inet" || m[1] == ""
+	}
+	return t
+}
+
+// addStatement adds one line of the current chain: its hook or a rule.
+func (t *nftTableRules) addStatement(line, bare string) {
+	switch {
+	case t.chain == "" || bare == "}" || bare == "":
+	case !strings.HasPrefix(bare, "type "):
+		t.chains[t.chain] = append(t.chains[t.chain], parseNftRule(line, bare))
+	case nftHook.MatchString(bare):
+		m := nftPolicy.FindStringSubmatch(bare)
+		t.bases = append(t.bases, nftBaseChain{t.chain, m != nil && m[1] == "drop"})
+	}
+}
+
+// evaluate is what the table's input chains do; nothing for a table that
+// doesn't cover IPv4.
+func (t *nftTableRules) evaluate() inboundRules {
+	var result inboundRules
+	if !t.inIPv4 {
+		return result
+	}
+	for _, b := range t.bases {
+		result = result.merge(t.chains.evaluate(b.name, b.policyDrops))
 	}
 	return result
 }
