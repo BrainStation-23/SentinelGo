@@ -79,7 +79,7 @@ var winComplianceScript = strings.Join([]string{
 }, "; ")
 
 func runWinComplianceProbe() string {
-	out, err := shared.RunPowerShell(winComplianceScript)
+	out, err := windowsRunPowerShell(winComplianceScript)
 	if err != nil {
 		return ""
 	}
@@ -208,7 +208,7 @@ func collectWindowsPasswordPolicy() *shared.PasswordPolicyInfo {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	cfg := filepath.Join(dir, "policy.inf")
-	if _, err := shared.RunCommand("secedit", "/export", "/mergedpolicy", "/areas", "SECURITYPOLICY", "/cfg", cfg, "/quiet"); err != nil {
+	if _, err := windowsRunCommand("secedit", "/export", "/mergedpolicy", "/areas", "SECURITYPOLICY", "/cfg", cfg, "/quiet"); err != nil {
 		return nil
 	}
 	data, err := os.ReadFile(cfg) // #nosec G304 -- path is our own temp file
@@ -303,7 +303,7 @@ func readAuditpolBackup() (enabled bool, categories []string, ok bool) {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	file := filepath.Join(dir, "audit.csv")
-	if _, err := shared.RunCommand("auditpol", "/backup", "/file:"+file); err != nil {
+	if _, err := windowsRunCommand("auditpol", "/backup", "/file:"+file); err != nil {
 		return false, nil, false
 	}
 	data, err := os.ReadFile(file) // #nosec G304 -- path is our own temp file

@@ -126,7 +126,7 @@ func collectSecurity() shared.SecurityInfo {
 }
 
 func collectWindowsDefenderDetails() *shared.WindowsDefenderDetails {
-	output, err := shared.RunPowerShell(
+	output, err := windowsRunPowerShell(
 		"Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,IsTamperProtected,AntivirusSignatureLastUpdated,QuickScanEndTime,FullScanEndTime | ConvertTo-Json -Compress")
 	if err != nil {
 		return nil
@@ -174,7 +174,7 @@ const mpPreferenceScript = "Get-MpPreference | Select-Object EnableControlledFol
 // or passive) Controlled folder access is left out, and the ASR
 // count falls back to the Group Policy registry key.
 func applyDefenderPreferences(details *shared.WindowsDefenderDetails) {
-	output, err := shared.RunPowerShell(mpPreferenceScript)
+	output, err := windowsRunPowerShell(mpPreferenceScript)
 	pref, ok := mpPreference{}, false
 	if err == nil {
 		pref, ok = parseMpPreference(output)
@@ -194,7 +194,7 @@ func applyDefenderPreferences(details *shared.WindowsDefenderDetails) {
 
 // queryASRPolicyRules lists the Group Policy ASR rule values; "" on error.
 func queryASRPolicyRules() string {
-	out, err := shared.RunCommand("reg", "query", `HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules`)
+	out, err := windowsRunCommand("reg", "query", `HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules`)
 	if err != nil {
 		return ""
 	}
@@ -421,7 +421,7 @@ func collectEDRInfo() shared.EDRXDRDetectionInfo {
 		}
 
 		if e.svc == "CSFalconService" {
-			vOut, vErr := shared.RunCommand("reg", "query", `HKLM\SOFTWARE\CrowdStrike\Falcon`, "/v", "version")
+			vOut, vErr := windowsRunCommand("reg", "query", `HKLM\SOFTWARE\CrowdStrike\Falcon`, "/v", "version")
 			if vErr == nil {
 				parsedVer := parseRegSZ(vOut, "version")
 				if parsedVer != "" {
@@ -521,7 +521,7 @@ const missingUpdatesScript = `$r = (New-Object -ComObject Microsoft.Update.Sessi
 // searchMissingUpdates queries the Windows Update Agent for updates that are
 // not installed.
 func searchMissingUpdates() missingUpdatesResult {
-	out, err := shared.RunPowerShell(missingUpdatesScript)
+	out, err := windowsRunPowerShell(missingUpdatesScript)
 	if err != nil {
 		return missingUpdatesResult{}
 	}
@@ -563,7 +563,7 @@ func cachedMissingUpdates() missingUpdatesResult {
 }
 
 func queryRegistry(keyPath, valueName string) string {
-	out, err := shared.RunCommand("reg", "query", keyPath, "/v", valueName)
+	out, err := windowsRunCommand("reg", "query", keyPath, "/v", valueName)
 	if err != nil {
 		return ""
 	}
@@ -613,7 +613,7 @@ func usbStorStartToState(v int) string {
 
 // collectAV queries Windows Security Center 2 for registered antivirus products.
 func collectAV() []shared.AntivirusProduct {
-	output, err := shared.RunPowerShell(
+	output, err := windowsRunPowerShell(
 		"Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct | Select-Object displayName,productState | ConvertTo-Json -Compress")
 	if err != nil || strings.TrimSpace(output) == "" {
 		return nil
@@ -679,7 +679,7 @@ func avProductStateFlags(productState int) (enabled, upToDate string) {
 
 // collectFirewallProfiles parses netsh output for Domain/Private/Public profile states.
 func collectFirewallProfiles() []shared.FirewallProfile {
-	output, err := shared.RunCommand("netsh", "advfirewall", "show", "allprofiles", "state")
+	output, err := windowsRunCommand("netsh", "advfirewall", "show", "allprofiles", "state")
 	if err != nil {
 		return nil
 	}
@@ -770,7 +770,7 @@ func parseRegDWORD(output, valueName string) int {
 
 // collectSecureBoot reads the UEFI Secure Boot state from the registry.
 func collectSecureBoot() string {
-	output, err := shared.RunCommand("reg", "query",
+	output, err := windowsRunCommand("reg", "query",
 		`HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State`,
 		"/v", "UEFISecureBootEnabled")
 	if err != nil {

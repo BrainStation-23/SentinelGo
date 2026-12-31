@@ -285,7 +285,6 @@ HKEY_LOCAL_MACHINE\SOFTWARE\CrowdStrike\Falcon
 	}
 }
 
-// EnableLUA 0/1 × ConsentPromptBehaviorAdmin 0/2/5/missing (#654).
 // stubWindowsCommands makes every command fail except those in out, keyed by
 // the space-joined command line (a PowerShell script is its own key).
 func stubWindowsCommands(t *testing.T, out map[string]string) {

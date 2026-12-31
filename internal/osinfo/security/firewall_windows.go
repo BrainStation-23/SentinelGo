@@ -3,8 +3,6 @@ package security
 import (
 	"log"
 	"strings"
-
-	"sentinelgo/internal/osinfo/shared"
 )
 
 // winFirewallScript reads the inbound firewall policy in force from the
@@ -37,7 +35,7 @@ var winFirewallScript = strings.Join([]string{
 // it can't be read (e.g. the agent isn't running elevated), and every risky
 // service then gets the verdict "unknown".
 func collectWindowsFirewall() (winFirewall, bool) {
-	out, err := shared.RunPowerShell(winFirewallScript)
+	out, err := windowsRunPowerShell(winFirewallScript)
 	if err != nil {
 		log.Printf("security: firewall rules: %v", err)
 		return winFirewall{}, false
