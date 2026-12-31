@@ -1,115 +1,62 @@
 package services
 
 import (
+	"strings"
 	"testing"
 
 	"sentinelgo/internal/models"
 )
 
-// Fixture mimics `systemctl list-units --type=service --all --no-legend`.
-var systemdUnitsFixture = []byte(
-	"  ssh.service      loaded active   running   OpenBSD Secure Shell server\n" +
-		"  cron.service     loaded active   running   Regular background program processing daemon\n" +
-		"  apache2.service  loaded inactive dead      The Apache HTTP Server\n" +
-		"  snapd.service    loaded failed   failed    Snap Daemon\n",
+const (
+	listUnitsOut = "sshd.service loaded active running OpenSSH server\n" +
+		"backup.service loaded inactive dead Backup\n"
+	listUnitFilesOut = "sshd.service enabled enabled\nbackup.service disabled enabled\ngetty@.service enabled enabled\n"
 )
 
-// Fixture mimics `systemctl list-unit-files --type=service --no-legend`.
-var systemdUnitFilesFixture = []byte(
-	"ssh.service      enabled   enabled\n" +
-		"cron.service     enabled   enabled\n" +
-		"apache2.service  disabled  disabled\n" +
-		"snapd.service    enabled   enabled\n" +
-		"cups.service     masked    masked\n",
-)
-
-func TestParseSystemdUnits_count(t *testing.T) {
-	units := make(map[string]models.ServiceInfo)
-	parseSystemdUnits(systemdUnitsFixture, units)
-	if len(units) != 4 {
-		t.Fatalf("want 4 units, got %d", len(units))
-	}
-}
-
-func TestParseSystemdUnits_status(t *testing.T) {
-	units := make(map[string]models.ServiceInfo)
-	parseSystemdUnits(systemdUnitsFixture, units)
-
-	if units["ssh.service"].Status != "running" {
-		t.Errorf("ssh.service Status = %q, want running", units["ssh.service"].Status)
-	}
-	if units["snapd.service"].Status != "failed" {
-		t.Errorf("snapd.service Status = %q, want failed", units["snapd.service"].Status)
-	}
-	if units["apache2.service"].Status != "stopped" {
-		t.Errorf("apache2.service Status = %q, want stopped", units["apache2.service"].Status)
-	}
-}
-
-func TestParseSystemdUnits_description(t *testing.T) {
-	units := make(map[string]models.ServiceInfo)
-	parseSystemdUnits(systemdUnitsFixture, units)
-
-	got := units["ssh.service"].Description
-	want := "OpenBSD Secure Shell server"
-	if got != want {
-		t.Errorf("ssh.service Description = %q, want %q", got, want)
-	}
-}
-
-func TestParseSystemdUnitFiles(t *testing.T) {
-	result := parseSystemdUnitFiles(systemdUnitFilesFixture)
-
-	if result["ssh.service"] != "automatic" {
-		t.Errorf("ssh.service = %q, want automatic", result["ssh.service"])
-	}
-	if result["apache2.service"] != "disabled" {
-		t.Errorf("apache2.service = %q, want disabled", result["apache2.service"])
-	}
-	if result["cups.service"] != "masked" {
-		t.Errorf("cups.service = %q, want masked", result["cups.service"])
-	}
-}
-
-func TestNormalizeSystemdState(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"enabled", "automatic"},
-		{"enabled-runtime", "automatic"},
-		{"disabled", "disabled"},
-		{"static", "static"},
-		{"masked", "masked"},
-		{"masked-runtime", "masked"},
-		{"indirect", "indirect"},
-		{"", "unknown"},
-		{"generated", "generated"},
-	}
-	for _, c := range cases {
-		if got := normalizeSystemdState(c.in); got != c.want {
-			t.Errorf("normalizeSystemdState(%q) = %q, want %q", c.in, got, c.want)
+func serviceByName(t *testing.T, name string) models.ServiceInfo {
+	t.Helper()
+	for _, s := range NewServicesService().GetServiceList() {
+		if s.Name == name {
+			return s
 		}
 	}
+	t.Fatalf("%s not listed", name)
+	return models.ServiceInfo{}
 }
 
-func TestSystemdStatus(t *testing.T) {
-	cases := []struct{ active, sub, want string }{
-		{"active", "running", "running"},
-		{"active", "exited", "active"},
-		{"inactive", "dead", "stopped"},
-		{"failed", "failed", "failed"},
-		{"activating", "start", "activating"},
-	}
-	for _, c := range cases {
-		if got := systemdStatus(c.active, c.sub); got != c.want {
-			t.Errorf("systemdStatus(%q,%q) = %q, want %q", c.active, c.sub, got, c.want)
+func TestPlatformServices_UnitDetails(t *testing.T) {
+	stubCollectCmd(t, func(cmd string) (string, error) {
+		switch {
+		case strings.Contains(cmd, "list-units"):
+			return listUnitsOut, nil
+		case strings.Contains(cmd, "list-unit-files"):
+			return listUnitFilesOut, nil
+		case strings.HasSuffix(cmd, "-- backup.service sshd.service"): // no template
+			return "Names=backup.service\nLoadState=loaded\nMainPID=0\nUser=backup\nExecStart={ path=/usr/bin/backup ; argv[]=/usr/bin/backup ; }\n\n" +
+				"Names=sshd.service\nLoadState=loaded\nMainPID=812\nUser=\nExecStart={ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -D ; }\n", nil
 		}
+		t.Errorf("unexpected command %q", cmd)
+		return "", errCmd
+	})
+	if s := serviceByName(t, "sshd.service"); s.ExecutablePath != "/usr/sbin/sshd" || s.PID != 812 || s.RunAs != "root" {
+		t.Errorf("sshd = %+v", s)
+	}
+	if s := serviceByName(t, "backup.service"); s.ExecutablePath != "/usr/bin/backup" || s.PID != 0 || s.RunAs != "backup" {
+		t.Errorf("backup = %+v", s)
 	}
 }
 
-func TestStripANSI(t *testing.T) {
-	input := "\x1b[1m\x1b[32mssh.service\x1b[0m  loaded active running"
-	got := stripANSI(input)
-	want := "ssh.service  loaded active running"
-	if got != want {
-		t.Errorf("stripANSI = %q, want %q", got, want)
+// Without `systemctl show` the services are still listed, with the details
+// left empty rather than guessed (#734).
+func TestPlatformServices_ShowFails(t *testing.T) {
+	stubCollectCmd(t, func(cmd string) (string, error) {
+		if strings.Contains(cmd, "list-units") {
+			return listUnitsOut, nil
+		}
+		return "", errCmd
+	})
+	s := serviceByName(t, "sshd.service")
+	if s.Status != "running" || s.StartType != "" || s.ExecutablePath != "" || s.PID != 0 || s.RunAs != "" {
+		t.Errorf("sshd = %+v, want only what list-units said", s)
 	}
 }

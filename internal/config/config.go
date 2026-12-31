@@ -265,6 +265,12 @@ func (c *Config) GetServicesUpdateInterval() time.Duration {
 	return c.Effective().ServicesSyncInterval
 }
 
+// GetPackagesSyncInterval returns how often the package inventory is
+// collected: the server's packages_sync_interval, or 6h (#721).
+func (c *Config) GetPackagesSyncInterval() time.Duration {
+	return c.Effective().PackagesSyncInterval
+}
+
 // GetTaskPollingInterval returns the task polling interval (default 5m). A
 // server-set task_polling_interval takes precedence (#466).
 func (c *Config) GetTaskPollingInterval() time.Duration {

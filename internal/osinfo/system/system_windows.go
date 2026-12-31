@@ -2,35 +2,37 @@ package system
 
 import (
 	"encoding/json"
-	"fmt"
-	"os"
 	"strings"
 
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// runPowerShell is a variable so tests can make the queries fail.
+var runPowerShell = shared.RunPowerShell
+
+// getHardwareModel returns "" when WMI can't be read: the hostname isn't a
+// model (#732).
 func getHardwareModel() string {
-	if output, err := shared.RunPowerShell(
+	if output, err := runPowerShell(
 		"Get-CimInstance -ClassName Win32_ComputerSystem | Select-Object -ExpandProperty Model"); err == nil {
 		if model := strings.TrimSpace(output); model != "" {
 			return model
 		}
 	}
-	if output, err := shared.RunPowerShell(
+	if output, err := runPowerShell(
 		"Get-CimInstance -ClassName Win32_ComputerSystem | Select-Object -ExpandProperty Manufacturer"); err == nil {
 		if manufacturer := strings.TrimSpace(output); manufacturer != "" {
 			return manufacturer
 		}
 	}
-	hostname, _ := os.Hostname()
-	return hostname
+	return ""
 }
 
 // windowsSerialCandidates are the WMI sources of the device serial, best
 // first.
 func windowsSerialCandidates() []serialCandidate {
 	ps := func(cmd string) func() (string, error) {
-		return func() (string, error) { return shared.RunPowerShell(cmd) }
+		return func() (string, error) { return runPowerShell(cmd) }
 	}
 	return []serialCandidate{
 		{SerialSourceBIOS, ps("Get-CimInstance -ClassName Win32_BIOS | Select-Object -ExpandProperty SerialNumber")},
@@ -47,7 +49,7 @@ func getSerialInfo() (serial, source string) {
 // unset or a placeholder. A machine can report several enclosures; the
 // first real tag wins.
 func getAssetTag() string {
-	out, err := shared.RunPowerShell(
+	out, err := runPowerShell(
 		"Get-CimInstance -ClassName Win32_SystemEnclosure | Select-Object -ExpandProperty SMBIOSAssetTag")
 	if err != nil {
 		return ""
@@ -55,42 +57,21 @@ func getAssetTag() string {
 	return firstRealIdentifier(out)
 }
 
-func getBatteryCondition() string {
-	if output, err := shared.RunPowerShell(
-		"Get-CimInstance -ClassName Win32_Battery | Select-Object -ExpandProperty BatteryStatus"); err == nil {
-		if status := parseBatteryStatusCode(output); status != "" {
-			return status
-		}
-	}
-	return "Unknown"
+// The clearable queries stop on errors: a failed one must not read as "none".
+
+func getBatteryCondition() *string {
+	return windowsBatteryCondition(runPowerShell(
+		"Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop | Select-Object -ExpandProperty BatteryStatus"))
 }
 
-func getFQDN() string {
-	if output, err := shared.RunPowerShell(
-		"[System.Net.Dns]::GetHostEntry('').HostName"); err == nil {
-		if fqdn := strings.TrimSpace(output); fqdn != "" {
-			return fqdn
-		}
-	}
-	h, _ := os.Hostname()
-	return h
+func getFQDN() *string {
+	return fqdnValue(runPowerShell(
+		"$ErrorActionPreference = 'Stop'; [System.Net.Dns]::GetHostEntry('').HostName"))
 }
 
-func getChassisType() string {
-	if output, err := shared.RunPowerShell(
-		"Get-CimInstance Win32_SystemEnclosure | Select-Object -ExpandProperty ChassisTypes"); err == nil {
-		val := strings.Trim(strings.TrimSpace(output), "{} \r\n")
-		parts := strings.Fields(val)
-		if len(parts) > 0 {
-			var n int
-			if _, err := fmt.Sscanf(parts[0], "%d", &n); err == nil {
-				if result := parseWindowsChassisCode(n); result != "" {
-					return result
-				}
-			}
-		}
-	}
-	return "Other"
+func getChassisType() *string {
+	return windowsChassisType(runPowerShell(
+		"Get-CimInstance Win32_SystemEnclosure -ErrorAction Stop | Select-Object -ExpandProperty ChassisTypes"))
 }
 
 func getOSInformation() shared.OSInformation {
@@ -112,7 +93,7 @@ func getOSInformation() shared.OSInformation {
 		`TimeZoneOffset=[int]$tz.BaseUtcOffset.TotalMinutes` +
 		`} | ConvertTo-Json -Compress`
 
-	if out, err := shared.RunPowerShell(ps); err == nil {
+	if out, err := runPowerShell(ps); err == nil {
 		name, version, displayVer, locale, language, tzID, tzOffset :=
 			parseWindowsOSInfoExtendedJSON(out)
 		if name != "" {
@@ -145,7 +126,7 @@ func getOSInformation() shared.OSInformation {
 
 func getFirmwareInfo() (firmwareType, vendor, version string) {
 	firmwareType = "UEFI"
-	output, err := shared.RunPowerShell(
+	output, err := runPowerShell(
 		"Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion,Manufacturer | ConvertTo-Json")
 	if err != nil {
 		return
@@ -170,7 +151,7 @@ func getFirmwareInfo() (firmwareType, vendor, version string) {
 }
 
 func getTPMVersion() string {
-	if output, err := shared.RunPowerShell(
+	if output, err := runPowerShell(
 		"Get-CimInstance -Namespace root/cimv2/security/microsofttpm Win32_Tpm | Select-Object -ExpandProperty SpecVersion"); err == nil {
 		if v := strings.TrimSpace(output); v != "" {
 			return v
@@ -180,7 +161,7 @@ func getTPMVersion() string {
 }
 
 func getBoard() *shared.Board {
-	out, err := shared.RunPowerShell(
+	out, err := runPowerShell(
 		"Get-CimInstance -ClassName Win32_BaseBoard | Select-Object Manufacturer,Product,SerialNumber | ConvertTo-Json -Compress")
 	if err != nil {
 		return nil

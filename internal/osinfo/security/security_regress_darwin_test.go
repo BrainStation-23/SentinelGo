@@ -75,8 +75,6 @@ func TestCollectIdentityAccessControl_BootstrapTokenRealOutput(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("USER", "")
-			t.Setenv("LOGNAME", "")
 			stubDarwinProcesses(t, map[string]fakeProc{darwinCmdProfiles: {stdout: c.stdout}})
 			if got := collectIdentityAccessControl().BootstrapTokenStatus; got != c.want {
 				t.Errorf("BootstrapTokenStatus = %q, want %q", got, c.want)
@@ -101,8 +99,9 @@ func TestCollectIdentityAccessControl_SecureTokenOnStderr(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("USER", "alice")
 			stubDarwinProcesses(t, map[string]fakeProc{
+				darwinCmdConsole:            {stdout: "alice\n"},
+				"id -u alice":               {stdout: "501\n"},
 				darwinCmdSecToken + "alice": {stderr: c.stderr},
 			})
 			if got := collectIdentityAccessControl().SecureTokenStatus; got != c.want {
@@ -131,8 +130,6 @@ func TestCollectIdentityAccessControl_TouchIDRealOutput(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("USER", "")
-			t.Setenv("LOGNAME", "")
 			stubDarwinProcesses(t, map[string]fakeProc{darwinCmdBioutil: {stdout: c.stdout}})
 			if got := collectIdentityAccessControl().TouchIDStatus; got != c.want {
 				t.Errorf("TouchIDStatus = %q, want %q", got, c.want)
@@ -176,7 +173,7 @@ func TestCollectHardwareSecurity_T2Detection(t *testing.T) {
 		responses map[string]string
 		want      string
 	}{
-		{"serial number contains T2, no T2 chip", map[string]string{darwinCmdHardware: intelNoT2}, "Unsupported"},
+		{"serial number contains T2, no T2 chip", map[string]string{darwinCmdHardware: intelNoT2, darwinCmdIBridge: ""}, "Unsupported"},
 		{"T2 named by iBridge report", map[string]string{darwinCmdHardware: intelT2, darwinCmdIBridge: ibridgeT2}, "Enabled"},
 		{"iBridge firmware string contains T2 but no T2 chip",
 			map[string]string{darwinCmdHardware: intelT2, darwinCmdIBridge: "Controller Information:\n  Firmware Version: 16PT2\n"}, "Unsupported"},

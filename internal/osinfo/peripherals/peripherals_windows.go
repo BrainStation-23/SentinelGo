@@ -7,6 +7,9 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// runPowerShell is a variable so tests can make the command fail.
+var runPowerShell = shared.RunPowerShell
+
 // parseVendorProductFromHardwareID extracts USB VID and PID from a PnP hardware ID
 // string such as "USB\VID_046D&PID_C52B&REV_2201". Returns empty strings when the ID
 // is not a USB path or does not contain the expected tokens.
@@ -107,11 +110,11 @@ const soundDeviceQuery = `Get-WmiObject Win32_SoundDevice | Select-Object Name, 
 func getPeripherals() []shared.PeripheralDevice {
 	var peripherals []shared.PeripheralDevice
 
-	if output, err := shared.RunPowerShell(pnpDeviceQuery); err == nil {
+	if output, err := runPowerShell(pnpDeviceQuery); err == nil {
 		peripherals = append(peripherals, parsePnpDevices(decodePowerShellJSONItems(output))...)
 	}
 
-	if output, err := shared.RunPowerShell(soundDeviceQuery); err == nil {
+	if output, err := runPowerShell(soundDeviceQuery); err == nil {
 		peripherals = append(peripherals, parseSoundDeviceItems(decodePowerShellJSONItems(output))...)
 	}
 

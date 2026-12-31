@@ -1,32 +1,42 @@
 package services
 
 import (
-	"context"
 	"log"
-	"os/exec"
-	"strconv"
-	"strings"
-	"time"
+	"path/filepath"
+	"slices"
 
-	"sentinelgo/internal/binpath"
 	"sentinelgo/internal/models"
 )
 
+// launchdPlistGlobs are the job definitions of the system domain, which the
+// agent (root) lists; agents are included for a run as a signed-in user. An
+// administrator's directory comes after Apple's.
+var launchdPlistGlobs = []string{
+	"/System/Library/LaunchDaemons/*.plist",
+	"/System/Library/LaunchAgents/*.plist",
+	"/Library/LaunchDaemons/*.plist",
+	"/Library/LaunchAgents/*.plist",
+}
+
+// plistBatch is how many plists one plutil run converts.
+const plistBatch = 200
+
 // platformServices collects launchd services on macOS via launchctl list.
 func (s *ServicesService) platformServices() []models.ServiceInfo {
-	if items, ok := s.getLaunchdServices(); ok {
-		return items
+	items, ok := s.getLaunchdServices()
+	if !ok {
+		return nil
 	}
-	return nil
+	programs := launchdPrograms()
+	for i := range items {
+		items[i].ExecutablePath = programs[items[i].Name]
+	}
+	return items
 }
 
 // getLaunchdServices runs `launchctl list` and parses the output.
 func (s *ServicesService) getLaunchdServices() ([]models.ServiceInfo, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), collectCmdTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, binpath.Resolve("launchctl"), "list")
-	output, err := cmd.Output()
+	output, err := runCollectCmd("launchctl", "list")
 	if err != nil {
 		log.Printf("services: launchctl list failed: %v", err)
 		return nil, false
@@ -34,74 +44,21 @@ func (s *ServicesService) getLaunchdServices() ([]models.ServiceInfo, bool) {
 	return parseLaunchctlList(output), true
 }
 
-// parseLaunchctlList parses `launchctl list` output.
-// Format: PID\tStatus\tLabel (tab-separated, first line is header).
-//
-// PID is "-" when the job is not running; Status is the last exit code ("-" when
-// running). A PID that is not "-" means the service is currently running.
-func parseLaunchctlList(output []byte) []models.ServiceInfo {
-	now := time.Now().UTC().Format(time.RFC3339)
-	var svcs []models.ServiceInfo
-
-	for i, line := range strings.Split(string(output), "\n") {
-		if i == 0 || strings.TrimSpace(line) == "" {
-			continue // skip header and blank lines
-		}
-		parts := strings.SplitN(line, "\t", 3)
-		if len(parts) != 3 {
-			continue
-		}
-		pidStr := strings.TrimSpace(parts[0])
-		statusStr := strings.TrimSpace(parts[1])
-		label := strings.TrimSpace(parts[2])
-		if label == "" {
-			continue
-		}
-
-		pid := 0
-		if pidStr != "-" {
-			if v, err := strconv.Atoi(pidStr); err == nil {
-				pid = v
+// launchdPrograms maps launchd labels to the program their plist runs (#733).
+// Jobs without a plist (apps, SMAppService helpers inside a bundle) have none.
+func launchdPrograms() map[string]string {
+	programs := map[string]string{}
+	for _, pattern := range launchdPlistGlobs {
+		files, _ := filepath.Glob(pattern)
+		for batch := range slices.Chunk(files, plistBatch) {
+			args := append([]string{"-convert", "xml1", "-o", "-", "--"}, batch...)
+			output, err := runCollectCmd("plutil", args...)
+			if err != nil {
+				// One unreadable file fails the run; the others are printed.
+				log.Printf("services: plutil on %s: %v", filepath.Dir(pattern), err)
 			}
+			parseLaunchdPlists(output, programs)
 		}
-
-		status := darwinStatus(pidStr, statusStr)
-		startType := inferDarwinStartType(label)
-
-		svcs = append(svcs, models.ServiceInfo{
-			Name:        label,
-			DisplayName: label,
-			Status:      status,
-			StartType:   startType,
-			Source:      "launchd",
-			PID:         pid,
-			FirstSeenAt: now,
-			UpdatedAt:   now,
-		})
 	}
-	return svcs
-}
-
-// darwinStatus maps launchctl PID/Status columns to a canonical status string.
-func darwinStatus(pidStr, statusStr string) string {
-	if pidStr != "-" {
-		return "running"
-	}
-	// Service is not running. A non-zero, non-"-" status code means it failed.
-	if statusStr != "0" && statusStr != "-" {
-		return "failed"
-	}
-	return "stopped"
-}
-
-// inferDarwinStartType infers a start type from the launchd label convention.
-// Apple system labels follow the com.apple.* namespace; third-party labels are
-// treated as on-demand. This is a best-effort heuristic for the first iteration.
-func inferDarwinStartType(label string) string {
-	switch {
-	case strings.HasPrefix(label, "com.apple.") || strings.HasPrefix(label, "com.Apple."):
-		return "system"
-	default:
-		return "unknown"
-	}
+	return programs
 }

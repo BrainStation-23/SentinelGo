@@ -1,13 +1,17 @@
 package security
 
-// Windows Defender settings parsing (#649, #650, #651). No OS suffix so it is
+// Windows Defender settings and scan parsing (#649, #650, #651, #719). No OS suffix so it is
 // tested everywhere; security_windows.go reads the data.
 
 import (
 	"encoding/json"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
+
+	"sentinelgo/internal/osinfo/shared"
 )
 
 // mpPreference is what the agent reports from Get-MpPreference.
@@ -224,4 +228,60 @@ func smallUint(v interface{}) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// defenderScanInfo builds the scan summary from Get-MpComputerStatus: the
+// later of the last full and quick scans, and "Clean" only when there was a
+// scan and the threat history could be read (threatsRead).
+func defenderScanInfo(status map[string]interface{}, threats []shared.ThreatDetails, threatsRead bool) shared.SecurityScanInfo {
+	scan := shared.SecurityScanInfo{LastScanTime: stateUnknown, ScanType: stateUnknown, ScanResult: stateUnknown, RecentThreats: threats}
+	full, fullOK := parsePSDate(status["FullScanEndTime"])
+	quick, quickOK := parsePSDate(status["QuickScanEndTime"])
+	switch {
+	case fullOK && (!quickOK || !quick.After(full)):
+		scan.LastScanTime, scan.ScanType = shared.ISOTime(full), "Full Scan"
+	case quickOK:
+		scan.LastScanTime, scan.ScanType = shared.ISOTime(quick), "Quick Scan"
+	}
+	switch {
+	case len(threats) > 0:
+		scan.ScanResult = "Threats Detected"
+	case threatsRead && (fullOK || quickOK):
+		scan.ScanResult = "Clean"
+	}
+	return scan
+}
+
+// psDate matches Windows PowerShell's JSON dates: "/Date(1791417600000)/",
+// milliseconds since 1970 in UTC, sometimes with a "+0600" display offset.
+var psDate = regexp.MustCompile(`^/Date\((-?\d+)(?:[+-]\d{4})?\)/$`)
+
+// parsePSDate reads a DateTime printed by ConvertTo-Json: "/Date(ms)/" from
+// Windows PowerShell 5.1, ISO 8601 from PowerShell 7, or either as the
+// "value" of an object, which 5.1 prints for a date with extra properties.
+// ok is false for null, anything else, and .NET's or FILETIME's zero date
+// (years 1 and 1601), which Defender gives when no scan has run.
+func parsePSDate(v interface{}) (time.Time, bool) {
+	if obj, ok := v.(map[string]interface{}); ok {
+		v = obj["value"]
+	}
+	s, _ := v.(string)
+	s = strings.TrimSpace(s)
+	var t time.Time
+	if m := psDate.FindStringSubmatch(s); m != nil {
+		ms, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil {
+			return time.Time{}, false
+		}
+		t = time.UnixMilli(ms)
+	} else {
+		var err error
+		if t, err = time.Parse(time.RFC3339Nano, s); err != nil {
+			// A DateTime of unspecified kind has no offset; it is local time.
+			if t, err = time.ParseInLocation("2006-01-02T15:04:05.999999999", s, time.Local); err != nil {
+				return time.Time{}, false
+			}
+		}
+	}
+	return t.UTC(), t.UTC().Year() > 1970
 }

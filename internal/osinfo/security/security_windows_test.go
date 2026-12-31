@@ -1,6 +1,9 @@
 package security
 
 import (
+	"errors"
+	"reflect"
+	"strings"
 	"testing"
 
 	"sentinelgo/internal/osinfo/shared"
@@ -283,24 +286,132 @@ HKEY_LOCAL_MACHINE\SOFTWARE\CrowdStrike\Falcon
 }
 
 // EnableLUA 0/1 × ConsentPromptBehaviorAdmin 0/2/5/missing (#654).
-func TestUacStatus(t *testing.T) {
-	cases := []struct {
-		lua, consent int
-		want         string
-	}{
-		{1, 0, "Disabled"}, // slider at "Never notify"
-		{1, 2, "Enabled"},  // "Always notify"
-		{1, 5, "Enabled"},  // default
-		{1, -1, "Enabled"}, // missing → Windows default 5
-		{0, 0, "Disabled"},
-		{0, 2, "Disabled"},
-		{0, 5, "Disabled"},
-		{0, -1, "Disabled"},
-		{-1, 5, "Disabled"}, // EnableLUA unreadable
+// stubWindowsCommands makes every command fail except those in out, keyed by
+// the space-joined command line (a PowerShell script is its own key).
+func stubWindowsCommands(t *testing.T, out map[string]string) {
+	t.Helper()
+	run, runOut, ps, mde := windowsRunCommand, windowsRunCommandOutput, windowsRunPowerShell, readMDEOnboarding
+	t.Cleanup(func() {
+		windowsRunCommand, windowsRunCommandOutput, windowsRunPowerShell, readMDEOnboarding = run, runOut, ps, mde
+	})
+	lookup := func(key string) (string, error) {
+		if o, ok := out[key]; ok {
+			return o, nil
+		}
+		return "", errors.New("command failed: " + key)
 	}
-	for _, c := range cases {
-		if got := uacStatus(c.lua, c.consent); got != c.want {
-			t.Errorf("uacStatus(%d, %d) = %q, want %q", c.lua, c.consent, got, c.want)
+	windowsRunCommand = func(name string, args ...string) (string, error) {
+		return lookup(strings.Join(append([]string{name}, args...), " "))
+	}
+	windowsRunCommandOutput = func(name string, args ...string) (string, int, error) {
+		o, err := lookup(strings.Join(append([]string{name}, args...), " "))
+		if err != nil {
+			return "", -1, err
+		}
+		return o, 0, nil
+	}
+	windowsRunPowerShell = lookup
+}
+
+// With every command failing, nothing may be sent as a definite answer
+// (#713, #714, #734).
+func TestWindowsCollectors_CommandsFail(t *testing.T) {
+	stubWindowsCommands(t, nil)
+	readMDEOnboarding = func() (int, bool) { return 0, false }
+
+	enc := collectDeviceEncryption()
+	hw := collectHardwareSecurity()
+	for field, got := range map[string]string{
+		"encryption_status":   enc.EncryptionStatus,
+		"encryption_provider": enc.EncryptionProvider,
+		"protection_status":   enc.ProtectionStatus,
+		"recovery_key_backup": enc.RecoveryKeyBackupStatus,
+		"tpm_status":          hw.TPMStatus,
+		"tpm_version":         hw.TPMVersion,
+		"secure_boot_status":  hw.SecureBootStatus,
+		"usb_mass_storage":    collectUSBMassStorage(),
+	} {
+		if !strings.EqualFold(got, "Unknown") {
+			t.Errorf("%s = %q, want Unknown", field, got)
+		}
+	}
+	if _, guards := collectCoreIsolation(); guards.credentialGuard != "Unknown" || guards.deviceGuard != "Unknown" {
+		t.Errorf("guards = %+v, want Unknown", guards)
+	}
+	if d := collectWindowsDefenderDetails(); d != nil {
+		t.Errorf("Defender = %+v, want none", d)
+	}
+	if av := collectAV(); av != nil {
+		t.Errorf("AV = %+v, want none", av)
+	}
+	if fw := collectFirewallProfiles(); fw != nil {
+		t.Errorf("firewall profiles = %+v, want none", fw)
+	}
+	if _, ok := collectWindowsFirewall(); ok {
+		t.Error("the firewall read as successful")
+	}
+	if edr := collectEDRInfo(); len(edr.Agents) != 0 || edr.MDEOnboardingState != nil {
+		t.Errorf("EDR = %+v, want none", edr)
+	}
+	if u := searchMissingUpdates(); u.ok {
+		t.Errorf("missing updates = %+v, want a failed search", u)
+	}
+	if _, _, ok := readAuditpolBackup(); ok {
+		t.Error("the audit policy read as successful")
+	}
+	if _, _, _, known := readServiceStatus("sshd"); known {
+		t.Error("a failed sc.exe read as an answer")
+	}
+
+	// sshd's state, and whether the clock is synchronised, are left out.
+	if r := collectWindowsRemoteAccess(nil); r != nil && r.SSHEnabled != nil {
+		t.Errorf("ssh_enabled = %v, want it left out", *r.SSHEnabled)
+	}
+	if ts := collectWindowsTimeSync(); ts != nil && ts.LastSuccessAt != "" {
+		t.Errorf("time sync = %+v, want no last sync time", ts)
+	}
+}
+
+func TestCollectIdentityAccessControl_Updates(t *testing.T) {
+	guards := guardStates{credentialGuard: "Unknown", deviceGuard: "Enabled"}
+	for _, c := range []struct {
+		updates missingUpdatesResult
+		status  string
+		count   *int
+	}{
+		{missingUpdatesResult{}, "Unknown", nil},
+		{missingUpdatesResult{ok: true}, "Compliant", shared.Int(0)},
+		{missingUpdatesResult{ok: true, critical: 2}, "Non-Compliant", shared.Int(2)},
+	} {
+		id := collectIdentityAccessControl(guards, c.updates)
+		if id.PatchComplianceStatus != c.status || !reflect.DeepEqual(id.CriticalKBsMissing, c.count) ||
+			id.CredentialGuardStatus != "Unknown" || id.DeviceGuardStatus != "Enabled" {
+			t.Errorf("%+v: got %+v", c.updates, id)
+		}
+	}
+}
+
+// The Sense service is on every Windows; only an onboarded device has
+// Defender for Endpoint (#726).
+func TestCollectEDRInfo_MDEOnboarding(t *testing.T) {
+	stubWindowsCommands(t, map[string]string{
+		"sc.exe query Sense": "STATE : 4 RUNNING",
+		"sc.exe qc Sense":    "START_TYPE : 3 DEMAND_START",
+	})
+	for _, c := range []struct {
+		value    int
+		readable bool
+		agents   int
+		state    *int
+	}{
+		{1, true, 1, shared.Int(1)},
+		{0, true, 0, shared.Int(0)},
+		{0, false, 0, nil},
+	} {
+		readMDEOnboarding = func() (int, bool) { return c.value, c.readable }
+		got := collectEDRInfo()
+		if len(got.Agents) != c.agents || !reflect.DeepEqual(got.MDEOnboardingState, c.state) {
+			t.Errorf("OnboardingState %d (readable %v): got %+v", c.value, c.readable, got)
 		}
 	}
 }

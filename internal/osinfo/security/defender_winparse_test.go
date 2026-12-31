@@ -3,6 +3,8 @@ package security
 import (
 	"encoding/json"
 	"testing"
+
+	"sentinelgo/internal/osinfo/shared"
 )
 
 func TestControlledFolderAccessMode(t *testing.T) {
@@ -178,5 +180,47 @@ func TestSmartScreenStateJSON(t *testing.T) {
 		if string(b) != want {
 			t.Errorf("state %v: got %s, want %s", state, b, want)
 		}
+	}
+}
+
+// Get-MpComputerStatus names its scan times QuickScanEndTime and
+// FullScanEndTime (#719). Windows PowerShell 5.1 prints dates as /Date(ms)/,
+// PowerShell 7 as ISO 8601; a scan that never ran is null or the year 1601.
+func TestDefenderScanInfo(t *testing.T) {
+	threat := []shared.ThreatDetails{{ThreatName: "EICAR"}}
+	cases := []struct {
+		name    string
+		json    string
+		threats []shared.ThreatDetails
+		read    bool
+		want    [3]string // time, type, result
+	}{
+		{"PowerShell 5.1", `{"QuickScanEndTime":"\/Date(1791417600000)\/","FullScanEndTime":null}`, nil, true,
+			[3]string{"2026-10-08T00:00:00Z", "Quick Scan", "Clean"}},
+		{"PowerShell 7", `{"QuickScanEndTime":"2026-10-08T06:00:00.123+06:00","FullScanEndTime":"1601-01-01T00:00:00Z"}`, nil, true,
+			[3]string{"2026-10-08T00:00:00Z", "Quick Scan", "Clean"}},
+		{"the later scan wins", `{"QuickScanEndTime":"\/Date(1791417600000)\/","FullScanEndTime":"\/Date(1791504000000)\/"}`, nil, true,
+			[3]string{"2026-10-09T00:00:00Z", "Full Scan", "Clean"}},
+		{"a later quick scan", `{"QuickScanEndTime":"\/Date(1791504000000)\/","FullScanEndTime":"\/Date(1791417600000)\/"}`, nil, true,
+			[3]string{"2026-10-09T00:00:00Z", "Quick Scan", "Clean"}},
+		{"decorated date", `{"QuickScanEndTime":{"value":"\/Date(1791417600000+0600)\/","DisplayHint":2}}`, nil, true,
+			[3]string{"2026-10-08T00:00:00Z", "Quick Scan", "Clean"}},
+		{"never scanned", `{"QuickScanEndTime":null,"FullScanEndTime":"\/Date(-11644473600000)\/"}`, nil, true,
+			[3]string{"Unknown", "Unknown", "Unknown"}},
+		{"threat history unreadable", `{"QuickScanEndTime":"\/Date(1791417600000)\/"}`, nil, false,
+			[3]string{"2026-10-08T00:00:00Z", "Quick Scan", "Unknown"}},
+		{"threats", `{"QuickScanEndTime":null}`, threat, true, [3]string{"Unknown", "Unknown", "Threats Detected"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var raw map[string]interface{}
+			if err := json.Unmarshal([]byte(c.json), &raw); err != nil {
+				t.Fatal(err)
+			}
+			got := defenderScanInfo(raw, c.threats, c.read)
+			if [3]string{got.LastScanTime, got.ScanType, got.ScanResult} != c.want {
+				t.Errorf("got %+v, want %v", got, c.want)
+			}
+		})
 	}
 }

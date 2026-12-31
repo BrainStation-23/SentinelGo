@@ -9,7 +9,10 @@ type ServiceInfo struct {
 	Description string `json:"description"`
 	Source      string `json:"source"` // windows_services, systemd, launchd
 	PID         int    `json:"pid"`    // 0 if not running
-	RunAs       string `json:"run_as"` // service account (Windows: LocalSystem; Linux/macOS: empty)
-	FirstSeenAt string `json:"first_seen_at"`
-	UpdatedAt   string `json:"updated_at"`
+	RunAs       string `json:"run_as"` // service account (Windows: LocalSystem; Linux: root unless User= is set; macOS: empty)
+	// ExecutablePath is what the service runs (#733): the full command line on
+	// Windows (Win32_Service.PathName), the program's path on Linux and macOS.
+	ExecutablePath string `json:"executable_path"`
+	FirstSeenAt    string `json:"first_seen_at"`
+	UpdatedAt      string `json:"updated_at"`
 }

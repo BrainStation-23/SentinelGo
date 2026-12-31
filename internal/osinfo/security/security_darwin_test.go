@@ -27,12 +27,14 @@ const (
 	darwinCmdProfiles  = "profiles status -type bootstraptoken"
 	darwinCmdSecToken  = "sysadminctl -secureTokenStatus "
 	darwinCmdSWUpdate  = "softwareupdate -l"
-	darwinCmdXProtect1 = "defaults read /System/Library/CoreServices/XProtect.bundle/Contents/Info CFBundleShortVersionString"
-	darwinCmdXProtect2 = "defaults read /Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info CFBundleShortVersionString"
+	darwinCmdConsole   = "stat -f %Su /dev/console"
+	darwinCmdHistory   = "plutil -convert xml1 -o - /Library/Receipts/InstallHistory.plist"
 
-	darwinMRTPath1 = "/System/Library/CoreServices/MRT.app"
-	darwinMRTPath2 = "/Library/Apple/System/Library/CoreServices/MRT.app"
-	darwinMRTLog   = "/var/log/MRT.log"
+	darwinXProtectPath    = "/Library/Apple/System/Library/CoreServices/XProtect.bundle"
+	darwinXProtectVarPath = "/var/protected/xprotect/XProtect.bundle"
+	darwinRemediatorPath  = "/Library/Apple/System/Library/CoreServices/XProtect.app"
+	darwinMRTPath1        = "/System/Library/CoreServices/MRT.app"
+	darwinMRTLog          = "/var/log/MRT.log"
 )
 
 // stubDarwinSecurityCommands replaces darwinRunCommand and
@@ -109,29 +111,6 @@ func ranCommand(calls []string, key string) bool {
 		}
 	}
 	return false
-}
-
-func TestParseAllowUSBRestrictedJSON(t *testing.T) {
-	cases := []struct {
-		name  string
-		input string
-		want  string
-	}{
-		{"allowed true → enabled", `{"allowUSBRestricted":true}`, "enabled"},
-		{"allowed false → disabled", `{"allowUSBRestricted":false}`, "disabled"},
-		{"key absent → empty", `{"otherKey":true}`, ""},
-		{"empty object → empty", `{}`, ""},
-		{"invalid json → empty", `not json`, ""},
-		{"wrong value type → empty", `{"allowUSBRestricted":"yes"}`, ""},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := parseAllowUSBRestrictedJSON(c.input)
-			if got != c.want {
-				t.Errorf("got %q, want %q", got, c.want)
-			}
-		})
-	}
 }
 
 func TestKnownAVApps(t *testing.T) {
@@ -231,6 +210,7 @@ func TestCollectFirewallProfiles(t *testing.T) {
 			[]shared.FirewallProfile{{Name: "Application Firewall", Enabled: true}}},
 		{"disabled", strRef("Firewall is disabled. (State = 0)\n"),
 			[]shared.FirewallProfile{{Name: "Application Firewall", Enabled: false}}},
+		{"unrecognised output", strRef("Operation not permitted\n"), nil},
 		{"command fails", nil, nil},
 	}
 	for _, c := range cases {
@@ -273,126 +253,52 @@ func TestBuildAVProtection(t *testing.T) {
 	}
 }
 
-func TestDetectXProtectVersion(t *testing.T) {
-	cases := []struct {
-		name      string
-		responses map[string]string
-		want      string
-	}{
-		{"primary location", map[string]string{darwinCmdXProtect1: "2178\n", darwinCmdXProtect2: "9999\n"}, "2178"},
-		{"fallback location", map[string]string{darwinCmdXProtect2: "  5299 \n"}, "5299"},
-		{"neither readable", map[string]string{}, ""},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			stubDarwinSecurityCommands(t, c.responses)
-			if got := detectXProtectVersion(); got != c.want {
-				t.Errorf("detectXProtectVersion() = %q, want %q", got, c.want)
-			}
-		})
-	}
+func bundlePlistCmd(bundle string) string {
+	return "plutil -convert xml1 -o - " + bundle + "/Contents/Info.plist"
 }
 
-func TestDetectMRTInstalled(t *testing.T) {
-	cases := []struct {
-		name     string
-		existing []string
-		want     bool
-	}{
-		{"absent", nil, false},
-		{"primary location", []string{darwinMRTPath1}, true},
-		{"fallback location", []string{darwinMRTPath2}, true},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			stubDarwinSecurityFS(t, c.existing, nil)
-			if got := detectMRTInstalled(); got != c.want {
-				t.Errorf("detectMRTInstalled() = %v, want %v", got, c.want)
-			}
-		})
-	}
+func versionPlist(version string) string {
+	return `<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>` + version + `</string></dict></plist>`
 }
 
-func TestCollectMRTScanInfo(t *testing.T) {
-	threat := shared.ThreatDetails{
-		ThreatName:    "Malware",
-		Severity:      "High",
-		FilePath:      "Check /var/log/MRT.log",
-		ActionTaken:   "Removed",
-		DetectionTime: "2024-03-04 05:06:07",
-	}
-	cases := []struct {
-		name string
-		log  *string
-		want shared.SecurityScanInfo
-	}{
-		{
-			name: "log missing",
-			log:  nil,
-			want: shared.SecurityScanInfo{LastScanTime: "Unknown", ScanType: "On-Access", ScanResult: "Clean"},
-		},
-		{
-			name: "empty log",
-			log:  strRef(""),
-			want: shared.SecurityScanInfo{LastScanTime: "Unknown", ScanType: "On-Access", ScanResult: "Clean"},
-		},
-		{
-			name: "clean scan uses last non-empty line",
-			log:  strRef("2024-01-01 10:00:00 MRT removed OSX.Old\n2024-01-02 11:22:33 MRT finished scan\n\n   \n"),
-			want: shared.SecurityScanInfo{LastScanTime: "2024-01-02 11:22:33", ScanType: "On-Access", ScanResult: "Clean"},
-		},
-		{
-			name: "threat removed on last line",
-			log:  strRef("2024-03-04 05:00:00 MRT started\n2024-03-04 05:06:07 Removing OSX.Foo from /tmp/x\n"),
-			want: shared.SecurityScanInfo{
-				LastScanTime:  "2024-03-04 05:06:07",
-				ScanType:      "On-Access",
-				ScanResult:    "Threats Detected",
-				RecentThreats: []shared.ThreatDetails{threat},
+func TestCollectAppleMalwareTools(t *testing.T) {
+	t.Run("versions and install dates", func(t *testing.T) {
+		stubDarwinSecurityFS(t, []string{darwinXProtectPath, darwinXProtectVarPath, darwinRemediatorPath, darwinMRTPath1}, nil)
+		stubDarwinSecurityCommands(t, map[string]string{
+			// The newest XProtect copy is the one in use.
+			bundlePlistCmd(darwinXProtectPath):    versionPlist("5377"),
+			bundlePlistCmd(darwinXProtectVarPath): versionPlist("5380"),
+			bundlePlistCmd(darwinRemediatorPath):  versionPlist("171"),
+			darwinCmdHistory:                      installHistoryFixture,
+			// MRT's plist can't be read.
+		})
+		got := collectAppleMalwareTools()
+		tool := func(name, version, updated string) shared.AntivirusDetails {
+			return shared.AntivirusDetails{
+				ProductName: name, Vendor: "Apple", Version: version, LastUpdateTime: updated,
+				RealTimeProtectionState: "Unknown", ServiceStatus: "Unknown", UpdateStatus: "Unknown",
+			}
+		}
+		want := appleMalwareTools{
+			xprotectVersion: "5380",
+			mrtInstalled:    true,
+			details: []shared.AntivirusDetails{
+				tool("XProtect", "5380", "2026-12-18T11:11:42Z"),
+				tool("XProtect Remediator", "171", "2026-11-21T12:46:03Z"),
+				tool("Malware Removal Tool", "Unknown", ""),
 			},
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			files := map[string]string{}
-			if c.log != nil {
-				files[darwinMRTLog] = *c.log
-			}
-			stubDarwinSecurityFS(t, nil, files)
-			if got := collectMRTScanInfo(); !reflect.DeepEqual(got, c.want) {
-				t.Errorf("collectMRTScanInfo() =\n  %+v\nwant\n  %+v", got, c.want)
-			}
-		})
-	}
-}
-
-func TestParseMRTLogLine_SingleToken(t *testing.T) {
-	scan := shared.SecurityScanInfo{LastScanTime: "Unknown", ScanResult: "Clean"}
-	parseMRTLogLine("REMOVED", &scan)
-	if scan.LastScanTime != "Unknown" {
-		t.Errorf("LastScanTime = %q, want %q (no timestamp fields)", scan.LastScanTime, "Unknown")
-	}
-	if scan.ScanResult != "Threats Detected" {
-		t.Errorf("ScanResult = %q, want %q", scan.ScanResult, "Threats Detected")
-	}
-	if len(scan.RecentThreats) != 1 || scan.RecentThreats[0].DetectionTime != "Unknown" {
-		t.Errorf("RecentThreats = %+v, want one threat detected at %q", scan.RecentThreats, "Unknown")
-	}
-}
-
-func TestBuildMRTDetails(t *testing.T) {
-	stubDarwinSecurityFS(t, nil, map[string]string{darwinMRTLog: "2024-05-06 07:08:09 MRT scan complete\n"})
-	got := buildMRTDetails()
-	if got.ProductName != "Malware Removal Tool" || got.Vendor != "Apple" || got.Version != "Unknown" ||
-		got.RealTimeProtectionState != "Enabled" || got.ServiceStatus != "Running" || got.UpdateStatus != "Unknown" {
-		t.Errorf("buildMRTDetails() = %+v", got)
-	}
-	if got.ScanInfo == nil {
-		t.Fatal("ScanInfo is nil")
-	}
-	if got.ScanInfo.LastScanTime != "2024-05-06 07:08:09" || got.ScanInfo.ScanResult != "Clean" {
-		t.Errorf("ScanInfo = %+v", *got.ScanInfo)
-	}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("got  %+v\nwant %+v", got, want)
+		}
+	})
+	t.Run("nothing installed", func(t *testing.T) {
+		stubDarwinSecurityFS(t, nil, nil)
+		stubDarwinSecurityCommands(t, nil)
+		if got := collectAppleMalwareTools(); !reflect.DeepEqual(got, appleMalwareTools{}) {
+			t.Errorf("got %+v, want nothing", got)
+		}
+	})
 }
 
 func TestCollectEDRInfo(t *testing.T) {
@@ -401,6 +307,16 @@ func TestCollectEDRInfo(t *testing.T) {
 		stubDarwinSecurityFS(t, nil, nil)
 		if got := collectEDRInfo(); got.Agents != nil {
 			t.Errorf("Agents = %+v, want nil", got.Agents)
+		}
+	})
+
+	t.Run("installed, but ps fails", func(t *testing.T) {
+		stubDarwinSecurityCommands(t, nil)
+		stubDarwinSecurityFS(t, []string{"/opt/osquery"}, nil)
+		got := collectEDRInfo().Agents
+		if len(got) != 1 || got[0].ServiceStatus != "Unknown" || got[0].HealthStatus != "Unknown" ||
+			got[0].Running || got[0].Stopped || got[0].Healthy || got[0].Unhealthy || got[0].Offline {
+			t.Errorf("agents = %+v, want Osquery in an unknown state", got)
 		}
 	})
 
@@ -450,8 +366,8 @@ func TestCollectDeviceEncryption(t *testing.T) {
 			name:      "fdesetup fails",
 			responses: map[string]string{darwinCmdFdeKey: "true\n"},
 			want: shared.DeviceEncryptionInfo{
-				EncryptionProvider: "None", EncryptionStatus: "Unencrypted",
-				ProtectionStatus: "Disabled", RecoveryKeyBackupStatus: "Unknown",
+				EncryptionProvider: "Unknown", EncryptionStatus: "Unknown",
+				ProtectionStatus: "Unknown", RecoveryKeyBackupStatus: "Unknown",
 			},
 			wantKeyQ: false,
 		},
@@ -523,13 +439,14 @@ func TestCollectHardwareSecurity(t *testing.T) {
 			name: "Intel without T2",
 			responses: map[string]string{
 				darwinCmdHardware: "Hardware Overview:\n  Model Name: iMac\n  Processor Name: 6-Core Intel Core i5\n  Activation Lock Status: Enabled\n",
+				darwinCmdIBridge:  "",
 			},
 			wantEnclave: "Unsupported", wantLock: "Enabled", wantSB: "unknown",
 		},
 		{
 			name:        "system_profiler fails",
 			responses:   map[string]string{},
-			wantEnclave: "Unsupported", wantLock: "Unknown", wantSB: "unknown",
+			wantEnclave: "Unknown", wantLock: "Unknown", wantSB: "unknown",
 		},
 	}
 	for _, c := range cases {
@@ -552,20 +469,28 @@ func TestCollectHardwareSecurity(t *testing.T) {
 	}
 }
 
+// signInAt makes user the one signed in at the console.
+func signInAt(responses map[string]string, user string) {
+	if user != "" {
+		responses[darwinCmdConsole] = user + "\n"
+		responses["id -u "+user] = "501\n"
+	}
+}
+
 func TestCollectIdentityAccessControl(t *testing.T) {
 	type want struct {
 		touchID, bootstrap, secureToken, patch, rsr string
 	}
 	cases := []struct {
-		name          string
-		user, logname string
-		responses     map[string]string
-		want          want
-		wantTokenCmd  string // "" means sysadminctl must not run
+		name         string
+		console      string // "" when nobody is signed in
+		responses    map[string]string
+		want         want
+		wantTokenCmd string // "" means sysadminctl must not run
 	}{
 		{
-			name: "everything enabled, rapid security response pending",
-			user: "alice",
+			name:    "everything enabled, rapid security response pending",
+			console: "alice",
 			responses: map[string]string{
 				darwinCmdBioutil:            "System Touch ID configuration:\n\tTouch ID functionality: 1\n\tTouch ID for unlock: 1\n",
 				darwinCmdProfiles:           "profiles: Bootstrap Token supported on server: YES\nprofiles: Bootstrap Token escrowed to server: YES\n",
@@ -576,17 +501,16 @@ func TestCollectIdentityAccessControl(t *testing.T) {
 			wantTokenCmd: darwinCmdSecToken + "alice",
 		},
 		{
-			name:    "LOGNAME fallback, secure token disabled, all else fails",
-			user:    "",
-			logname: "svc",
+			name:    "secure token disabled, all else fails",
+			console: "svc",
 			responses: map[string]string{
 				darwinCmdSecToken + "svc": "Secure token is DISABLED for user svc\n",
 			},
-			want:         want{"Disabled", "Disabled", "Disabled", "Compliant", "Up to Date"},
+			want:         want{"Unknown", "Unknown", "Disabled", "Unknown", "Unknown"},
 			wantTokenCmd: darwinCmdSecToken + "svc",
 		},
 		{
-			name: "no user: secure token not queried; ordinary security update",
+			name: "nobody signed in: secure token not queried; ordinary security update",
 			responses: map[string]string{
 				darwinCmdBioutil:  "System Touch ID configuration:\n\tTouch ID functionality: 1\n\tTouch ID for unlock: 0\n",
 				darwinCmdProfiles: "profiles: Bootstrap Token supported on server: YES\nprofiles: Bootstrap Token escrowed to server: YES\n",
@@ -595,20 +519,21 @@ func TestCollectIdentityAccessControl(t *testing.T) {
 			want: want{"Disabled", "Enabled", "Unknown", "Non-Compliant", "Up to Date"},
 		},
 		{
-			name: "unrecognised secure token output; non-security update",
-			user: "bob",
+			name:    "unrecognised secure token output; non-security update",
+			console: "bob",
 			responses: map[string]string{
 				darwinCmdSecToken + "bob": "something unexpected\n",
 				darwinCmdSWUpdate:         "* Label: Safari17.4\n\tTitle: Safari, Version: 17.4, Recommended: YES,\n",
 			},
-			want:         want{"Disabled", "Disabled", "Unknown", "Compliant", "Up to Date"},
+			want:         want{"Unknown", "Unknown", "Unknown", "Compliant", "Up to Date"},
 			wantTokenCmd: darwinCmdSecToken + "bob",
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("USER", c.user)
-			t.Setenv("LOGNAME", c.logname)
+			// The agent's own account must not be asked about (#717).
+			t.Setenv("USER", "root")
+			signInAt(c.responses, c.console)
 			calls := stubDarwinSecurityCommands(t, c.responses)
 
 			id := collectIdentityAccessControl()
@@ -635,48 +560,19 @@ func TestCollectIdentityAccessControl(t *testing.T) {
 }
 
 func TestCollectAV(t *testing.T) {
-	gatekeeper := func(enabled string) shared.AntivirusProduct {
-		return shared.AntivirusProduct{Name: "Gatekeeper", Enabled: enabled, UpToDate: "unknown", Source: "gatekeeper"}
-	}
+	stubDarwinSecurityCommands(t, map[string]string{darwinCmdSpctl: "assessments enabled\n"})
+	stubDarwinSecurityFS(t, []string{
+		"/Applications/Falcon.app",
+		"/Library/CS/falconctl",
+		"/Library/Sophos Anti-Virus Extension",
+	}, nil)
 	process := func(name string) shared.AntivirusProduct {
 		return shared.AntivirusProduct{Name: name, Enabled: "unknown", UpToDate: "unknown", Source: "process"}
 	}
-	cases := []struct {
-		name      string
-		existing  []string
-		responses map[string]string
-		want      []shared.AntivirusProduct
-	}{
-		{
-			name: "duplicate product paths are reported once",
-			existing: []string{
-				"/Applications/Falcon.app",
-				"/Library/CS/falconctl",
-				"/Library/Sophos Anti-Virus Extension",
-			},
-			responses: map[string]string{darwinCmdSpctl: "assessments enabled\n"},
-			want:      []shared.AntivirusProduct{process(avCrowdStrikeFalcon), process("Sophos AV"), gatekeeper("enabled")},
-		},
-		{
-			name:      "gatekeeper disabled",
-			responses: map[string]string{darwinCmdSpctl: "assessments disabled\n"},
-			want:      []shared.AntivirusProduct{gatekeeper("disabled")},
-		},
-		{
-			name:      "spctl fails",
-			existing:  []string{"/Applications/Malwarebytes.app"},
-			responses: map[string]string{},
-			want:      []shared.AntivirusProduct{process("Malwarebytes"), gatekeeper("disabled")},
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			stubDarwinSecurityCommands(t, c.responses)
-			stubDarwinSecurityFS(t, c.existing, nil)
-			if got := collectAV(); !reflect.DeepEqual(got, c.want) {
-				t.Errorf("collectAV() =\n  %+v\nwant\n  %+v", got, c.want)
-			}
-		})
+	// A product at two paths is listed once; Gatekeeper isn't an antivirus (#717).
+	want := []shared.AntivirusProduct{process(avCrowdStrikeFalcon), process("Sophos AV")}
+	if got := collectAV(); !reflect.DeepEqual(got, want) {
+		t.Errorf("collectAV() = %+v, want %+v", got, want)
 	}
 }
 
@@ -762,8 +658,6 @@ func TestCollectUSBMassStorage(t *testing.T) {
 // command output and a fake filesystem. Listening ports still come from the
 // real host via gopsutil, so nothing derived from them is asserted.
 func TestCollect_DarwinStubbed(t *testing.T) {
-	t.Setenv("USER", "")
-	t.Setenv("LOGNAME", "")
 	stubDarwinSecurityCommands(t, map[string]string{
 		darwinCmdSocketFW:  "Firewall is enabled. (State = 1)\n",
 		darwinCmdCsrutil:   "System Integrity Protection status: enabled.\n",
@@ -774,10 +668,13 @@ func TestCollect_DarwinStubbed(t *testing.T) {
 		darwinCmdPs:        "launchd\n",
 		darwinCmdFdeStatus: "FileVault is On.\n",
 		darwinCmdFdeKey:    "true\n",
-		darwinCmdXProtect1: "5299\n",
+		darwinCmdSWUpdate:  "Software Update Tool\n\nFinding available software\nNo new software available.\n",
+		darwinCmdHistory:   installHistoryFixture,
+
+		bundlePlistCmd(darwinXProtectPath): versionPlist("5380"),
 	})
 	stubDarwinSecurityFS(t,
-		[]string{darwinMRTPath1},
+		[]string{darwinMRTPath1, darwinXProtectPath},
 		map[string]string{darwinMRTLog: "2024-05-06 07:08:09 MRT scan complete\n"})
 
 	info := Collect()
@@ -788,7 +685,7 @@ func TestCollect_DarwinStubbed(t *testing.T) {
 	if want := []shared.FirewallProfile{{Name: "Application Firewall", Enabled: true}}; !reflect.DeepEqual(info.FirewallProfiles, want) {
 		t.Errorf("FirewallProfiles = %+v, want %+v", info.FirewallProfiles, want)
 	}
-	wantAV := []shared.AntivirusProduct{{Name: "Gatekeeper", Enabled: "enabled", UpToDate: "unknown", Source: "gatekeeper"}}
+	wantAV := []shared.AntivirusProduct{{Name: "XProtect", Enabled: "unknown", UpToDate: "unknown", Source: "bundle"}}
 	if !reflect.DeepEqual(info.AntivirusProducts, wantAV) {
 		t.Errorf("AntivirusProducts = %+v, want %+v", info.AntivirusProducts, wantAV)
 	}
@@ -807,21 +704,28 @@ func TestCollect_DarwinStubbed(t *testing.T) {
 	}
 
 	av := info.AntivirusProtection
-	if av.XProtectVersion != "5299" {
-		t.Errorf("XProtectVersion = %q, want 5299", av.XProtectVersion)
+	if av.XProtectVersion != "5380" {
+		t.Errorf("XProtectVersion = %q, want 5380", av.XProtectVersion)
 	}
 	if !av.MRTInstalled {
 		t.Error("MRTInstalled = false, want true")
 	}
 	if len(av.Products) != 2 {
-		t.Fatalf("AntivirusProtection.Products = %+v, want Gatekeeper + MRT", av.Products)
+		t.Fatalf("AntivirusProtection.Products = %+v, want XProtect + MRT", av.Products)
 	}
-	if av.Products[0].ProductName != "Gatekeeper" || av.Products[0].RealTimeProtectionState != "Enabled" {
-		t.Errorf("Products[0] = %+v, want enabled Gatekeeper", av.Products[0])
+	if xp := av.Products[0]; xp.ProductName != "XProtect" || xp.Version != "5380" ||
+		xp.LastUpdateTime != "2026-12-18T11:11:42Z" || xp.RealTimeProtectionState != "Unknown" {
+		t.Errorf("Products[0] = %+v, want XProtect with its version and date", xp)
 	}
-	if av.Products[1].ProductName != "Malware Removal Tool" || av.Products[1].ScanInfo == nil ||
-		av.Products[1].ScanInfo.LastScanTime != "2024-05-06 07:08:09" {
-		t.Errorf("Products[1] = %+v, want MRT with scan time from log", av.Products[1])
+	if mrt := av.Products[1]; mrt.ProductName != "Malware Removal Tool" || mrt.ServiceStatus != "Unknown" ||
+		mrt.ScanInfo == nil || mrt.ScanInfo.LastScanTime != "2024-05-06 07:08:09" || mrt.ScanInfo.ScanResult != "Unknown" {
+		t.Errorf("Products[1] = %+v, want MRT with the log's time and nothing claimed", mrt)
+	}
+	if ac := info.ApplicationControl; ac == nil || ac.Product != shared.AppControlGatekeeper {
+		t.Errorf("ApplicationControl = %+v, want Gatekeeper", ac)
+	}
+	if ps := info.PostureSummary; ps.AntivirusHealth != "Unknown" {
+		t.Errorf("AntivirusHealth = %q, want Unknown", ps.AntivirusHealth)
 	}
 
 	if len(info.EDRXDRDetection.Agents) != 0 {
@@ -835,7 +739,7 @@ func TestCollect_DarwinStubbed(t *testing.T) {
 		t.Errorf("HardwareSecurity = %+v", hw)
 	}
 	id := info.IdentityAccessControl
-	if id.SecureTokenStatus != "Unknown" || id.PatchComplianceStatus != "Compliant" || id.TouchIDStatus != "Disabled" {
+	if id.SecureTokenStatus != "Unknown" || id.PatchComplianceStatus != "Compliant" || id.TouchIDStatus != "Unknown" {
 		t.Errorf("IdentityAccessControl = %+v", id)
 	}
 }
@@ -860,20 +764,61 @@ func TestCollectSecurity_RunsChecksTogether(t *testing.T) {
 		meet(strings.Join(append([]string{name}, args...), " "))
 		return run(name, args...)
 	}
+	runOutput := darwinRunCommandOutput
+	darwinRunCommandOutput = func(name string, args ...string) (string, int, error) {
+		meet(strings.Join(append([]string{name}, args...), " "))
+		return runOutput(name, args...)
+	}
 
 	info := collectSecurity()
 
 	assertCheckTimings(t, []string{
 		"software_update", "device_encryption", "hardware_security", "identity_access", "firewall",
-		"antivirus", "xprotect", "mrt", "core_isolation", "secure_boot", "listening_ports",
+		"antivirus", "xprotect", "core_isolation", "secure_boot", "listening_ports",
 		"usb_storage", "edr",
 		"screen_lock", "password_policy", "login_window", "remote_access", "patching",
 		"audit_logging", "time_sync", "backup", "app_control",
 	})
-	if id := info.IdentityAccessControl; id.PatchComplianceStatus != "Non-Compliant" || id.TouchIDStatus != "Disabled" {
+	if id := info.IdentityAccessControl; id.PatchComplianceStatus != "Non-Compliant" || id.TouchIDStatus != "Unknown" {
 		t.Errorf("identity = %+v, want the security update from its own check", id)
 	}
 	if info.DeviceEncryption.EncryptionProvider != "FileVault" || info.CoreIsolation.SIPEnabled != "enabled" {
 		t.Errorf("encryption = %+v, SIP = %q", info.DeviceEncryption, info.CoreIsolation.SIPEnabled)
+	}
+}
+
+// With every command and file unreadable, nothing may be sent as a definite
+// answer (#714, #734).
+func TestCollectSecurity_EverythingFails(t *testing.T) {
+	stubDarwinSecurityCommands(t, nil)
+	stubDarwinSecurityFS(t, nil, nil)
+	info := collectSecurity()
+	for field, got := range map[string]string{
+		"encryption_status":      info.DeviceEncryption.EncryptionStatus,
+		"encryption_provider":    info.DeviceEncryption.EncryptionProvider,
+		"protection_status":      info.DeviceEncryption.ProtectionStatus,
+		"recovery_key_backup":    info.DeviceEncryption.RecoveryKeyBackupStatus,
+		"secure_enclave_status":  info.HardwareSecurity.SecureEnclaveStatus,
+		"activation_lock_status": info.HardwareSecurity.ActivationLockStatus,
+		"secure_boot_status":     info.HardwareSecurity.SecureBootStatus,
+		"secure_boot_enabled":    info.SecureBootEnabled,
+		"sip_enabled":            info.CoreIsolation.SIPEnabled,
+		"touch_id_status":        info.IdentityAccessControl.TouchIDStatus,
+		"bootstrap_token_status": info.IdentityAccessControl.BootstrapTokenStatus,
+		"secure_token_status":    info.IdentityAccessControl.SecureTokenStatus,
+		"patch_compliance":       info.IdentityAccessControl.PatchComplianceStatus,
+		"rapid_security":         info.IdentityAccessControl.RapidSecurityResponses,
+		"firewall_state":         info.FirewallSecurity.FirewallState,
+		"usb_mass_storage":       info.USBMassStorageEnabled,
+	} {
+		if !strings.EqualFold(got, "Unknown") {
+			t.Errorf("%s = %q, want Unknown", field, got)
+		}
+	}
+	if info.FirewallEnabled != nil || info.ScreenLock != nil || info.TimeSync != nil || info.ApplicationControl != nil {
+		t.Errorf("unread values sent: %+v", info)
+	}
+	if len(info.AntivirusProducts) != 0 || len(info.AntivirusProtection.Products) != 0 || len(info.EDRXDRDetection.Agents) != 0 {
+		t.Errorf("products sent: %+v %+v", info.AntivirusProtection, info.EDRXDRDetection)
 	}
 }

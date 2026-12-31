@@ -2,6 +2,7 @@ package security
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +14,13 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// Test seams: production always runs the real commands.
+var (
+	windowsRunCommand       = shared.RunCommand
+	windowsRunCommandOutput = shared.RunCommandOutput
+	windowsRunPowerShell    = shared.RunPowerShell
+)
+
 // collectSecurity runs the checks that need nothing else at the same time
 // (#680), then derives the summaries from their results. One after another
 // they took 35-50 s on a Windows 11 test machine, most of it the Windows
@@ -22,6 +30,7 @@ func collectSecurity() shared.SecurityInfo {
 		profiles      []shared.FirewallProfile
 		avProducts    []shared.AntivirusProduct
 		coreIsolation shared.CoreIsolationInfo
+		guards        guardStates
 		secureBoot    string
 		ports         []shared.ListeningPort
 		usb           string
@@ -42,7 +51,7 @@ func collectSecurity() shared.SecurityInfo {
 		{"windows_firewall", func() { fw, fwOK = collectWindowsFirewall() }},
 		{"firewall_profiles", func() { profiles = collectFirewallProfiles() }},
 		{"antivirus", func() { avProducts = collectAV() }},
-		{"core_isolation", func() { coreIsolation = collectCoreIsolation() }},
+		{"core_isolation", func() { coreIsolation, guards = collectCoreIsolation() }},
 		{"secure_boot", func() { secureBoot = collectSecureBoot() }},
 		{"listening_ports", func() { ports = collectListeningPorts() }},
 		{"usb_storage", func() { usb = collectUSBMassStorage() }},
@@ -88,7 +97,7 @@ func collectSecurity() shared.SecurityInfo {
 		VBSEnabled:             coreIsolation.VBSEnabled,
 		USBMassStorageEnabled:  usb,
 	}
-	idAccess := collectIdentityAccessControl(coreIsolation, updates)
+	idAccess := collectIdentityAccessControl(guards, updates)
 	netExposure := analyzeNetworkExposure(ports, fwCheck)
 
 	posture := generatePostureSummary(fwSec, avProtection, edrXdr, devEnc, hwSec, idAccess, netExposure)
@@ -118,14 +127,18 @@ func collectSecurity() shared.SecurityInfo {
 
 func collectWindowsDefenderDetails() *shared.WindowsDefenderDetails {
 	output, err := shared.RunPowerShell(
-		"Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,IsTamperProtected,AntivirusSignatureLastUpdated,LastQuickScanTime,LastFullScanTime | ConvertTo-Json -Compress")
+		"Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,IsTamperProtected,AntivirusSignatureLastUpdated,QuickScanEndTime,FullScanEndTime | ConvertTo-Json -Compress")
 	if err != nil {
 		return nil
 	}
 	var details shared.WindowsDefenderDetails
 	var raw map[string]interface{}
 	if json.Unmarshal([]byte(strings.TrimSpace(output)), &raw) != nil {
-		return &details
+		return nil
+	}
+	// Without this the answer isn't Defender's status, and "off" would be a guess.
+	if _, ok := raw["RealTimeProtectionEnabled"].(bool); !ok {
+		return nil
 	}
 
 	applyDefenderBasicFields(&details, raw)
@@ -139,9 +152,10 @@ func collectWindowsDefenderDetails() *shared.WindowsDefenderDetails {
 // the Get-MpComputerStatus JSON output, and SmartScreen from the registry.
 func applyDefenderBasicFields(details *shared.WindowsDefenderDetails, raw map[string]interface{}) {
 	rtEnabled, _ := raw["RealTimeProtectionEnabled"].(bool)
-	tamper, _ := raw["IsTamperProtected"].(bool)
 	details.RealTimeProtectionEnabled = rtEnabled
-	details.TamperProtectionEnabled = tamper
+	if tamper, ok := raw["IsTamperProtected"].(bool); ok {
+		details.TamperProtectionEnabled = &tamper
+	}
 
 	sigTime, _ := raw["AntivirusSignatureLastUpdated"].(string)
 	details.SignatureLastUpdated = sigTime
@@ -157,7 +171,7 @@ const mpPreferenceScript = "Get-MpPreference | Select-Object EnableControlledFol
 
 // applyDefenderPreferences fills Controlled folder access and the ASR rule
 // counts from Get-MpPreference (#649, #651). When it fails (Defender absent
-// or passive) Controlled folder access stays off with no mode, and the ASR
+// or passive) Controlled folder access is left out, and the ASR
 // count falls back to the Group Policy registry key.
 func applyDefenderPreferences(details *shared.WindowsDefenderDetails) {
 	output, err := shared.RunPowerShell(mpPreferenceScript)
@@ -170,7 +184,9 @@ func applyDefenderPreferences(details *shared.WindowsDefenderDetails) {
 		return
 	}
 	details.ControlledFolderAccessMode = pref.cfaMode
-	details.ControlledFolderAccess = controlledFolderAccessOn(pref.cfaMode)
+	if pref.cfaMode != "" {
+		details.ControlledFolderAccess = shared.Bool(controlledFolderAccessOn(pref.cfaMode))
+	}
 	details.ASRRulesCount = pref.asrBlock
 	details.ASRRulesAuditCount = pref.asrAudit
 	details.ASRRulesWarnCount = pref.asrWarn
@@ -200,52 +216,25 @@ func collectSmartScreen() *bool {
 // collectDefenderScanInfo builds the scan-time and recent-threats portion of
 // the Windows Defender details.
 func collectDefenderScanInfo(raw map[string]interface{}) *shared.SecurityScanInfo {
-	var scan shared.SecurityScanInfo
-	scan.LastScanTime = "Unknown"
-	scan.ScanType = "Unknown"
-	scan.ScanResult = "Clean"
-
-	applyDefenderScanTimes(&scan, raw)
-	scan.RecentThreats = collectRecentThreats(&scan)
-
+	threats, ok := collectRecentThreats()
+	scan := defenderScanInfo(raw, threats, ok)
 	return &scan
 }
 
-// applyDefenderScanTimes prefers the last full scan time, falling back to the
-// last quick scan time; "1601" marks .NET's zero DateTime, meaning no scan
-// has run yet.
-func applyDefenderScanTimes(scan *shared.SecurityScanInfo, raw map[string]interface{}) {
-	lastQuick, _ := raw["LastQuickScanTime"].(string)
-	lastFull, _ := raw["LastFullScanTime"].(string)
-
-	if lastFull != "" && !strings.Contains(lastFull, "1601") {
-		scan.LastScanTime = lastFull
-		scan.ScanType = "Full Scan"
-	} else if lastQuick != "" && !strings.Contains(lastQuick, "1601") {
-		scan.LastScanTime = lastQuick
-		scan.ScanType = "Quick Scan"
+// collectRecentThreats queries recently detected Defender threats; ok is
+// false when the query fails.
+func collectRecentThreats() (threats []shared.ThreatDetails, ok bool) {
+	out, err := windowsRunPowerShell(
+		"Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpThreatDetection -ErrorAction Stop | Select-Object ThreatName,SeverityID,InitialDetectionTime,ActionID | ConvertTo-Json -Compress")
+	if err != nil {
+		return nil, false
 	}
-}
-
-// collectRecentThreats queries recently detected Defender threats and marks
-// scan.ScanResult when any are found.
-func collectRecentThreats(scan *shared.SecurityScanInfo) []shared.ThreatDetails {
-	threatsOutput, threatsErr := shared.RunPowerShell(
-		"Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpThreatDetection | Select-Object ThreatName,SeverityID,InitialDetectionTime,ActionID | ConvertTo-Json -Compress")
-	if threatsErr != nil || strings.TrimSpace(threatsOutput) == "" {
-		return nil
-	}
-
-	var threats []shared.ThreatDetails
-	for _, rt := range decodeAVProductsJSON(threatsOutput) {
-		threat, ok := buildThreatDetails(rt)
-		if !ok {
-			continue
+	for _, rt := range decodeAVProductsJSON(out) {
+		if threat, ok := buildThreatDetails(rt); ok {
+			threats = append(threats, threat)
 		}
-		threats = append(threats, threat)
-		scan.ScanResult = "Threats Detected"
 	}
-	return threats
+	return threats, true
 }
 
 // buildThreatDetails converts one MSFT_MpThreatDetection record into a
@@ -305,10 +294,21 @@ func threatActionLabel(v int) string {
 	}
 }
 
+// scServiceMissing is ERROR_SERVICE_DOES_NOT_EXIST, sc.exe's exit code for a
+// service that isn't installed.
+const scServiceMissing = 1060
+
 func queryServiceStatus(svcName string) (exists bool, status string, startup string) {
-	out, err := shared.RunCommand("sc.exe", "query", svcName)
-	if err != nil {
-		return false, "Stopped", "Disabled"
+	exists, status, startup, _ = readServiceStatus(svcName)
+	return exists, status, startup
+}
+
+// readServiceStatus asks sc.exe about a service. known is false when sc.exe
+// failed for any reason other than the service not being installed.
+func readServiceStatus(svcName string) (exists bool, status, startup string, known bool) {
+	out, code, err := windowsRunCommandOutput("sc.exe", "query", svcName)
+	if err != nil || code != 0 {
+		return false, "Stopped", "Disabled", err == nil && code == scServiceMissing
 	}
 	exists = true
 	status = "Unknown"
@@ -318,7 +318,7 @@ func queryServiceStatus(svcName string) (exists bool, status string, startup str
 		status = "Stopped"
 	}
 
-	qcOut, qcErr := shared.RunCommand("sc.exe", "qc", svcName)
+	qcOut, qcErr := windowsRunCommand("sc.exe", "qc", svcName)
 	startup = "Auto"
 	if qcErr == nil {
 		if strings.Contains(qcOut, "DISABLED") {
@@ -327,8 +327,33 @@ func queryServiceStatus(svcName string) (exists bool, status string, startup str
 			startup = "Manual"
 		}
 	}
-	return exists, status, startup
+	return exists, status, startup, true
 }
+
+// senseService is Microsoft Defender for Endpoint's service.
+const senseService = "Sense"
+
+// readMDEOnboardingState reads OnboardingState; a missing key or value means
+// the device was never onboarded (0). readable is false on any other error.
+func readMDEOnboardingState() (value int, readable bool) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE,
+		`SOFTWARE\Microsoft\Windows Advanced Threat Protection\Status`, regAccess)
+	if err != nil {
+		return 0, errors.Is(err, registry.ErrNotExist)
+	}
+	defer func() { _ = k.Close() }()
+	v, _, err := k.GetIntegerValue("OnboardingState")
+	if err != nil {
+		return 0, errors.Is(err, registry.ErrNotExist)
+	}
+	if v == 1 {
+		return 1, true
+	}
+	return 0, true
+}
+
+// readMDEOnboarding is swapped in tests.
+var readMDEOnboarding = readMDEOnboardingState
 
 func collectEDRInfo() shared.EDRXDRDetectionInfo {
 	var info shared.EDRXDRDetectionInfo
@@ -339,7 +364,7 @@ func collectEDRInfo() shared.EDRXDRDetectionInfo {
 	}{
 		{"CSFalconService", "CrowdStrike Falcon", "CrowdStrike"},
 		{"SentinelAgent", "SentinelOne Singularity", "SentinelOne"},
-		{"Sense", "Microsoft Defender for Endpoint", "Microsoft"},
+		{senseService, "Microsoft Defender for Endpoint", "Microsoft"},
 		{"cyserver", "Cortex XDR", "Palo Alto Networks"},
 		{"cbdaemon", "Carbon Black Cloud", "VMware"},
 		{"Sophos System Protection", "Sophos MDR", "Sophos"},
@@ -357,6 +382,13 @@ func collectEDRInfo() shared.EDRXDRDetectionInfo {
 
 	for _, e := range knownEDR {
 		exists, status, startup := queryServiceStatus(e.svc)
+		if e.svc == senseService {
+			value, readable := readMDEOnboarding()
+			var onboarded bool
+			if onboarded, info.MDEOnboardingState = mdeOnboarding(exists, value, readable); !onboarded {
+				continue
+			}
+		}
 		if !exists {
 			continue
 		}
@@ -420,111 +452,44 @@ func parseRegSZ(output, valueName string) string {
 }
 
 func collectDeviceEncryption() shared.DeviceEncryptionInfo {
-	var enc shared.DeviceEncryptionInfo
-	enc.EncryptionProvider = "None"
-	enc.EncryptionStatus = "Unencrypted"
-	enc.ProtectionStatus = "Disabled"
-	enc.RecoveryKeyBackupStatus = "Unknown"
-
-	output, err := shared.RunCommand("manage-bde", "-status", "C:")
-	if err != nil {
-		output, err = shared.RunCommand("manage-bde", "-status")
+	if out, err := windowsRunCommand("manage-bde", "-status", "C:"); err == nil {
+		return parseManageBDE(out, false)
 	}
-	if err == nil {
-		lower := strings.ToLower(output)
-		if strings.Contains(lower, "bitlocker version") {
-			enc.EncryptionProvider = "BitLocker"
-		}
-		if strings.Contains(lower, "percentage encrypted: 100") || strings.Contains(lower, "fully encrypted") {
-			enc.EncryptionStatus = "Encrypted"
-		} else if strings.Contains(lower, "percentage encrypted:") {
-			enc.EncryptionStatus = "Partially Encrypted"
-		}
-		if strings.Contains(lower, "protection on") {
-			enc.ProtectionStatus = "Enabled"
-		} else if strings.Contains(lower, "protection off") {
-			enc.ProtectionStatus = "Disabled"
-		}
-
-		fveOut, fveErr := shared.RunCommand("reg", "query", `HKLM\SOFTWARE\Policies\Microsoft\FVE`)
-		if fveErr == nil {
-			if strings.Contains(fveOut, "RequireBackupToADDS") || strings.Contains(fveOut, "BackupToAAD") {
-				enc.RecoveryKeyBackupStatus = "Backed Up"
-			}
-		}
+	if out, err := windowsRunCommand("manage-bde", "-status"); err == nil {
+		return parseManageBDE(out, true)
 	}
-	return enc
+	return unknownDeviceEncryption()
 }
 
 func collectHardwareSecurity() shared.HardwareSecurityInfo {
 	var hw shared.HardwareSecurityInfo
 	hw.SecureBootStatus = collectSecureBoot()
-
-	tpmOut, err := shared.RunPowerShell(
-		"Get-CimInstance -Namespace root/CIMV2/Security/MicrosoftTpm -ClassName Win32_Tpm | Select-Object IsEnabled_InitialValue,SpecVersion | ConvertTo-Json -Compress")
-	hw.TPMStatus = "Unsupported"
-	hw.TPMVersion = "None"
-	if err == nil && strings.TrimSpace(tpmOut) != "" {
-		var raw map[string]interface{}
-		if json.Unmarshal([]byte(strings.TrimSpace(tpmOut)), &raw) == nil {
-			hw.TPMStatus = "Disabled"
-			enabled, _ := raw["IsEnabled_InitialValue"].(bool)
-			if enabled {
-				hw.TPMStatus = "Enabled"
-			}
-			ver, _ := raw["SpecVersion"].(string)
-			if ver != "" {
-				parts := strings.Split(ver, ",")
-				hw.TPMVersion = strings.TrimSpace(parts[0])
-			}
-		}
-	}
+	out, err := windowsRunPowerShell(
+		"Get-CimInstance -Namespace root/CIMV2/Security/MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop | Select-Object IsEnabled_InitialValue,SpecVersion | ConvertTo-Json -Compress")
+	hw.TPMStatus, hw.TPMVersion = windowsTPM(out, err == nil)
 	return hw
 }
 
-func collectIdentityAccessControl(core shared.CoreIsolationInfo, updates missingUpdatesResult) shared.IdentityAccessControlInfo {
+func collectIdentityAccessControl(guards guardStates, updates missingUpdatesResult) shared.IdentityAccessControlInfo {
 	var id shared.IdentityAccessControlInfo
 
 	id.WindowsHelloStatus = collectWindowsHello()
-
-	id.CredentialGuardStatus = "Disabled"
-	if core.CredentialGuardEnabled {
-		id.CredentialGuardStatus = "Enabled"
-	}
-
-	id.DeviceGuardStatus = "Disabled"
-	if core.VBSEnabled {
-		id.DeviceGuardStatus = "Enabled"
-	}
+	id.CredentialGuardStatus = guards.credentialGuard
+	id.DeviceGuardStatus = guards.deviceGuard
 
 	const uacPolicy = `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
 	id.UACStatus = uacStatus(
 		regInt(registry.LOCAL_MACHINE, uacPolicy, "EnableLUA"),
 		regInt(registry.LOCAL_MACHINE, uacPolicy, "ConsentPromptBehaviorAdmin"))
 
-	id.PatchComplianceStatus = "Compliant"
-	id.CriticalKBsMissing = 0
+	// A failed search leaves the count out: the console takes any number as
+	// proof that the check ran (#713).
 	if updates.ok {
-		id.CriticalKBsMissing = updates.critical
-		if updates.critical > 0 {
-			id.PatchComplianceStatus = "Non-Compliant"
-		}
+		id.CriticalKBsMissing = shared.Int(updates.critical)
 	}
+	id.PatchComplianceStatus = patchCompliance(id.CriticalKBsMissing)
 
 	return id
-}
-
-// uacStatus maps EnableLUA and ConsentPromptBehaviorAdmin (-1 when absent)
-// to the reported UAC state. UAC is off when EnableLUA isn't 1. The slider's
-// "Never notify" notch leaves EnableLUA = 1 but sets
-// ConsentPromptBehaviorAdmin = 0, so admin apps elevate silently: that is
-// reported as Disabled too (#654). A missing ConsentPromptBehaviorAdmin is
-// Windows' default, 5 (prompt for consent).
-func uacStatus(enableLUA, consentAdmin int) string {
-	if enableLUA != 1 || consentAdmin == 0 {
-		return "Disabled"
-	}
-	return "Enabled"
 }
 
 // missingUpdatesResult is one Windows Update search, shared by
@@ -752,30 +717,31 @@ func parseNetshFirewall(output string) []shared.FirewallProfile {
 // EnableVirtualizationBasedSecurity, Credential Guard turned on by
 // LsaCfgFlags or by default doesn't set its Scenarios key, and a configured
 // feature may still fail to start.
-func collectCoreIsolation() shared.CoreIsolationInfo {
+func collectCoreIsolation() (shared.CoreIsolationInfo, guardStates) {
 	if ci, ok := readDeviceGuard(); ok {
-		return ci
+		return ci, guardStates{credentialGuard: onOff(ci.CredentialGuardEnabled), deviceGuard: onOff(ci.VBSEnabled)}
 	}
+	const deviceGuard = `HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard`
+	read := func(key, name string) int { return parseRegDWORD(queryRegistry(key, name), name) }
+	hvci := read(deviceGuard+`\Scenarios\HypervisorEnforcedCodeIntegrity`, "Enabled")
+	vbs := read(deviceGuard, "EnableVirtualizationBasedSecurity")
+	credGuard := read(deviceGuard+`\Scenarios\CredentialGuard`, "Enabled")
 	return shared.CoreIsolationInfo{
-		MemoryIntegrityEnabled: queryRegistryBool(
-			`HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity`,
-			"Enabled"),
-		VBSEnabled: queryRegistryBool(
-			`HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard`,
-			"EnableVirtualizationBasedSecurity"),
-		CredentialGuardEnabled: queryRegistryBool(
-			`HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\CredentialGuard`,
-			"Enabled"),
+		MemoryIntegrityEnabled: hvci == 1,
+		VBSEnabled:             vbs == 1,
+		CredentialGuardEnabled: credGuard == 1,
+	}, guardStates{
+		credentialGuard: registrySwitch(credGuard),
+		deviceGuard:     registrySwitch(vbs),
 	}
 }
 
-// queryRegistryBool returns true when the named DWORD registry value equals 1.
-func queryRegistryBool(keyPath, valueName string) bool {
-	output, err := shared.RunCommand("reg", "query", keyPath, "/v", valueName)
-	if err != nil {
-		return false
-	}
-	return parseRegDWORD(output, valueName) == 1
+// guardStates are the Credential Guard and Device Guard (VBS) states of the
+// identity summary: "Unknown" when Win32_DeviceGuard can't be queried and the
+// registry doesn't configure them either.
+type guardStates struct {
+	credentialGuard string
+	deviceGuard     string
 }
 
 // parseRegDWORD extracts the integer value of a REG_DWORD entry from reg query output.

@@ -1,0 +1,1 @@
+- Windows: Microsoft Defender for Endpoint is listed only on a device that is onboarded to it. The onboarding state is reported in `mde_onboarding_state` (#726).

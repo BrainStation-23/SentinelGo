@@ -18,6 +18,9 @@ import (
 
 const rpcTimeout = 60 * time.Second
 
+// InventoryRPC is the RPC the inventory is uploaded with.
+const InventoryRPC = "agent_enqueue_inventory"
+
 // AgentUpdatePayload represents data structure for updating agent information
 type AgentUpdatePayload struct {
 	Hostname     string      `json:"hostname"`
@@ -28,10 +31,13 @@ type AgentUpdatePayload struct {
 	// device reported no real serial (#610).
 	SerialSource string `json:"serial_source,omitempty"`
 	// AssetTag is the SMBIOS asset tag, "" when unset or a placeholder.
-	AssetTag         string      `json:"asset_tag"`
-	HardwareModel    string      `json:"hardware_model"`
-	LocalUsers       interface{} `json:"local_users,omitempty"`
-	BatteryCondition string      `json:"battery_condition,omitempty"`
+	AssetTag      string      `json:"asset_tag"`
+	HardwareModel string      `json:"hardware_model"`
+	LocalUsers    interface{} `json:"local_users,omitempty"`
+	// BatteryCondition, FQDN and ChassisType are sent as "" when the device
+	// has none, which clears the stored value as for asset_tag; the key is
+	// left out only when the value couldn't be read (#722).
+	BatteryCondition *string     `json:"battery_condition,omitempty"`
 	RAMS             interface{} `json:"rams,omitempty"`
 	Display          interface{} `json:"display,omitempty"`
 	AgentVersion     string      `json:"agent_version,omitempty"`
@@ -43,8 +49,8 @@ type AgentUpdatePayload struct {
 	// the server checks (Compliance-OS#1076). Always sent, [] for the
 	// read-only build; a missing key means an older, full agent.
 	BuildFeatures   []string    `json:"build_features"`
-	FQDN            string      `json:"fqdn,omitempty"`
-	ChassisType     string      `json:"chassis_type,omitempty"`
+	FQDN            *string     `json:"fqdn,omitempty"`
+	ChassisType     *string     `json:"chassis_type,omitempty"`
 	KernelVersion   string      `json:"kernel_version,omitempty"`
 	GPUs            interface{} `json:"gpus,omitempty"`
 	Disks           interface{} `json:"disks,omitempty"`
@@ -67,6 +73,9 @@ type AgentUpdatePayload struct {
 	// PowerTelemetry covers the time since the last successful upload
 	// (#198); left out until a sampling interval has completed.
 	PowerTelemetry *shared.PowerTelemetry `json:"power_telemetry,omitempty"`
+	// LastRejectedUpload is the latest inventory upload the server refused
+	// since the last accepted one (#723).
+	LastRejectedUpload *shared.RejectedUpload `json:"last_rejected_upload,omitempty"`
 	// Sessions are the signed-in users' session helpers with their
 	// capabilities, including notification readiness (#323). The DLP status
 	// carries them too, but it isn't sent while DLP is off. Left out when
@@ -120,7 +129,7 @@ func NewAgentService() *AgentService {
 	}
 }
 
-// UpdateAgentInfo updates agent information via the agent_enqueue_inventory RPC.
+// UpdateAgentInfo updates agent information via InventoryRPC.
 func (s *AgentService) UpdateAgentInfo(ctx context.Context, cfg *config.Config, sysInfo *shared.SystemInfo) error {
 	payload := buildPayload(sysInfo)
 	if cfg != nil && cfg.Path != "" {
@@ -135,7 +144,7 @@ func (s *AgentService) UpdateAgentInfo(ctx context.Context, cfg *config.Config, 
 
 	c := supabase.FromConfig(cfg, supabase.WithHTTPClient(s.client))
 	params := map[string]interface{}{"payload": payload}
-	return rpcutil.PostEnqueue(ctx, c, "agent_enqueue_inventory", params, "inventory")
+	return rpcutil.PostEnqueue(ctx, c, InventoryRPC, params, "inventory")
 }
 
 // listOrOmit returns s as an interface, or a nil interface when s is nil.
@@ -160,37 +169,38 @@ func buildPayload(sysInfo *shared.SystemInfo) AgentUpdatePayload {
 		"version": sysInfo.FirmwareVersion,
 	}
 	return AgentUpdatePayload{
-		Hostname:         sysInfo.Hostname,
-		ComputerName:     sysInfo.Hostname,
-		CPUInfo:          sysInfo.CPUInfoDetailed,
-		SerialNumber:     sysInfo.SerialNumber,
-		SerialSource:     sysInfo.SerialSource,
-		AssetTag:         sysInfo.AssetTag,
-		HardwareModel:    sysInfo.HardwareModel,
-		BatteryCondition: sysInfo.BatteryCondition,
-		RAMS:             sysInfo.RAMs,
-		LocalUsers:       listOrOmit(sysInfo.LocalUsers),
-		Display:          listOrOmit(sysInfo.Displays),
-		AgentVersion:     sysInfo.AgentVersion,
-		FQDN:             sysInfo.FQDN,
-		ChassisType:      sysInfo.ChassisType,
-		KernelVersion:    sysInfo.KernelVersion,
-		GPUs:             listOrOmit(sysInfo.GPUs),
-		Disks:            listOrOmit(sysInfo.Disks),
-		Firmware:         firmware,
-		NetworkAdapters:  listOrOmit(sysInfo.NetworkAdapters),
-		Peripherals:      listOrOmit(sysInfo.Peripherals),
-		AudioDevices:     listOrOmit(sysInfo.AudioDevices),
-		Printers:         listOrOmit(sysInfo.Printers),
-		OSInformation:    sysInfo.OSInformation,
-		SecurityInfo:     sysInfo.SecurityInfo,
-		MDM:              sysInfo.MDM,
-		Board:            sysInfo.Board,
-		Batteries:        listOrOmit(sysInfo.Batteries),
-		PowerTelemetry:   sysInfo.PowerTelemetry,
-		BuildFlavor:      buildflavor.Flavor,
-		BuildFeatures:    buildflavor.Features(),
-		Capabilities:     constants.Capabilities(),
-		UserIdentity:     sysInfo.UserIdentity,
+		Hostname:           sysInfo.Hostname,
+		ComputerName:       sysInfo.Hostname,
+		CPUInfo:            sysInfo.CPUInfoDetailed,
+		SerialNumber:       sysInfo.SerialNumber,
+		SerialSource:       sysInfo.SerialSource,
+		AssetTag:           sysInfo.AssetTag,
+		HardwareModel:      sysInfo.HardwareModel,
+		BatteryCondition:   sysInfo.BatteryCondition,
+		RAMS:               sysInfo.RAMs,
+		LocalUsers:         listOrOmit(sysInfo.LocalUsers),
+		Display:            listOrOmit(sysInfo.Displays),
+		AgentVersion:       sysInfo.AgentVersion,
+		FQDN:               sysInfo.FQDN,
+		ChassisType:        sysInfo.ChassisType,
+		KernelVersion:      sysInfo.KernelVersion,
+		GPUs:               listOrOmit(sysInfo.GPUs),
+		Disks:              listOrOmit(sysInfo.Disks),
+		Firmware:           firmware,
+		NetworkAdapters:    listOrOmit(sysInfo.NetworkAdapters),
+		Peripherals:        listOrOmit(sysInfo.Peripherals),
+		AudioDevices:       listOrOmit(sysInfo.AudioDevices),
+		Printers:           listOrOmit(sysInfo.Printers),
+		OSInformation:      sysInfo.OSInformation,
+		SecurityInfo:       sysInfo.SecurityInfo,
+		MDM:                sysInfo.MDM,
+		Board:              sysInfo.Board,
+		Batteries:          listOrOmit(sysInfo.Batteries),
+		PowerTelemetry:     sysInfo.PowerTelemetry,
+		LastRejectedUpload: sysInfo.LastRejectedUpload,
+		BuildFlavor:        buildflavor.Flavor,
+		BuildFeatures:      buildflavor.Features(),
+		Capabilities:       constants.Capabilities(),
+		UserIdentity:       sysInfo.UserIdentity,
 	}
 }

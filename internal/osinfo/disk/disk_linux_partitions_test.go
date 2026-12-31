@@ -3,7 +3,11 @@
 package disk
 
 import (
+	"errors"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"sentinelgo/internal/osinfo/shared"
 )
@@ -187,5 +191,124 @@ func TestParseLinuxDiskLayouts_Malformed(t *testing.T) {
 	var none []shared.DiskPartition
 	if s, _ := summarizeDiskEncryption(none); s != "unknown" {
 		t.Errorf("no partitions = %s, want unknown", s)
+	}
+}
+
+// stubStatFS makes statFS answer from free, keyed by mount point; anything
+// else can't be read.
+func stubStatFS(t *testing.T, free map[string]uint64) {
+	t.Helper()
+	orig := statFS
+	statFS = func(mp string) (uint64, bool) {
+		n, ok := free[mp]
+		return n, ok
+	}
+	t.Cleanup(func() { statFS = orig })
+}
+
+// stubDiskCommands makes runCommand answer from outputs, keyed by the whole
+// command line; any other command fails.
+func stubDiskCommands(t *testing.T, outputs map[string]string) {
+	t.Helper()
+	orig := runCommand
+	runCommand = func(name string, args ...string) (string, error) {
+		if out, ok := outputs[strings.Join(append([]string{name}, args...), " ")]; ok {
+			return out, nil
+		}
+		return "", errors.New("command failed: " + name)
+	}
+	t.Cleanup(func() { runCommand = orig })
+}
+
+const lsblkDisksCmd = "lsblk --json -d -b -o NAME,TYPE,MODEL,SERIAL,SIZE,ROTA,TRAN"
+
+// A disk's free space is the sum over everything mounted from it (#716).
+func TestGetDisks_FreeSpaceSum(t *testing.T) {
+	stubDiskCommands(t, map[string]string{
+		lsblkDisksCmd: `{"blockdevices":[
+			{"name":"nvme0n1","type":"disk","model":"Samsung SSD 980","serial":"S1","size":512110190592,"rota":false,"tran":"nvme"},
+			{"name":"sda","type":"disk","model":"WDC","serial":"S2","size":"2000398934016","rota":"1","tran":"sata"}]}`,
+		"lsblk -J -b -o " + lsblkTreeColumns: lsblkLUKSInstall,
+	})
+	stubStatFS(t, map[string]uint64{"/boot/efi": 1000, "/boot": 20000, "/": 300000, "/data": 5})
+
+	disks := getDisks()
+	if len(disks) != 2 {
+		t.Fatalf("got %d disks, want 2", len(disks))
+	}
+	if got := disks[0].FreeCapacity; got != 321000 {
+		t.Errorf("nvme0n1 free = %d, want 321000", got)
+	}
+	for i, want := range []uint64{1000, 20000, 300000} {
+		if got := disks[0].Partitions[i].FreeBytes; got != want {
+			t.Errorf("partition %d free = %d, want %d", i+1, got, want)
+		}
+	}
+	if got := disks[1].FreeCapacity; got != 5 {
+		t.Errorf("sda free = %d, want 5", got)
+	}
+}
+
+// One LVM volume over two partitions is counted once, two volumes in one
+// partition are both counted, and free space never exceeds the disk.
+func TestLinuxDiskFreeBytes_SharedVolumes(t *testing.T) {
+	const tree = `{"blockdevices":[{"name":"sda","type":"disk","size":1000,"children":[
+	 {"name":"sda1","type":"part","size":500,"fstype":"LVM2_member","uuid":"pv1","children":[
+	   {"name":"vg-root","type":"lvm","size":700,"fstype":"ext4","mountpoint":"/","uuid":"root"},
+	   {"name":"vg-home","type":"lvm","size":200,"fstype":"ext4","mountpoint":"/home"}]},
+	 {"name":"sda2","type":"part","size":400,"fstype":"LVM2_member","uuid":"pv2","children":[
+	   {"name":"vg-root","type":"lvm","size":700,"fstype":"ext4","mountpoint":"/","uuid":"root"}]},
+	 {"name":"sda3","type":"part","size":100,"fstype":"btrfs","mountpoint":"/srv","uuid":"unreadable"},
+	 {"name":"sda4","type":"part","size":100,"fstype":"swap","mountpoint":"[SWAP]","uuid":"swap"}]}]}`
+	stubDiskCommands(t, map[string]string{"lsblk -J -b -o " + lsblkTreeColumns: tree})
+	stubStatFS(t, map[string]uint64{"/": 600, "/home": 50})
+
+	l := linuxDiskLayouts()["sda"]
+	if l.freeBytes != 650 {
+		t.Errorf("disk free = %d, want 650", l.freeBytes)
+	}
+	for i, want := range []uint64{650, 600, 0, 0} {
+		if got := l.partitions[i].FreeBytes; got != want {
+			t.Errorf("partition %d free = %d, want %d", i+1, got, want)
+		}
+	}
+
+	stubDiskCommands(t, map[string]string{
+		lsblkDisksCmd:                        `{"blockdevices":[{"name":"sda","type":"disk","size":600}]}`,
+		"lsblk -J -b -o " + lsblkTreeColumns: tree,
+	})
+	if got := getDisks()[0].FreeCapacity; got != 600 {
+		t.Errorf("free = %d, want it capped at the disk's 600", got)
+	}
+}
+
+// The free space counts root's reserved blocks, so it is never below what
+// df calls available.
+func TestLinuxStatFS(t *testing.T) {
+	var st unix.Statfs_t
+	if err := unix.Statfs("/", &st); err != nil {
+		t.Skip(err)
+	}
+	free, ok := linuxStatFS("/")
+	if !ok || free < st.Bavail*uint64(st.Frsize)/2 {
+		t.Errorf("linuxStatFS(/) = %d, %v; available %d blocks of %d", free, ok, st.Bavail, st.Frsize)
+	}
+	if _, ok := linuxStatFS("/no/such/mount"); ok {
+		t.Error("a missing path was read")
+	}
+}
+
+func TestGetDisks_CommandsFail(t *testing.T) {
+	stubStatFS(t, nil)
+	stubDiskCommands(t, nil)
+	if disks := getDisks(); len(disks) != 0 {
+		t.Errorf("lsblk failed: got %+v, want none", disks)
+	}
+	// Only the partition tree fails: nothing definite about encryption.
+	stubDiskCommands(t, map[string]string{lsblkDisksCmd: `{"blockdevices":[{"name":"sda","type":"disk","size":600}]}`})
+	disks := getDisks()
+	if len(disks) != 1 || disks[0].EncryptionStatus != "unknown" || disks[0].EncryptionType != "unknown" ||
+		disks[0].Partitions == nil {
+		t.Errorf("tree failed: got %+v, want unknown encryption", disks)
 	}
 }

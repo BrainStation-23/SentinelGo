@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"sentinelgo/internal/osinfo/shared"
@@ -56,7 +57,7 @@ var knownAVServices = []struct {
 // verdict needs the profiles and the listening ports, so it runs after.
 func collectSecurity() shared.SecurityInfo {
 	var (
-		profiles       []shared.FirewallProfile
+		firewall       linuxFirewall
 		avProducts     []shared.AntivirusProduct
 		avProtection   shared.AntivirusProtectionInfo
 		coreIsolation  shared.CoreIsolationInfo
@@ -67,7 +68,7 @@ func collectSecurity() shared.SecurityInfo {
 		devEnc         shared.DeviceEncryptionInfo
 		hwSec          shared.HardwareSecurityInfo
 		ssh            sshSettings
-		pendingPatches int
+		pendingPatches *int
 		comp           linuxCompliance
 	)
 	runChecks(append([]check{
@@ -75,7 +76,7 @@ func collectSecurity() shared.SecurityInfo {
 		{"device_encryption", func() { devEnc = collectDeviceEncryption() }},
 		{"hardware_security", func() { hwSec = collectHardwareSecurity() }},
 		{"ssh_config", func() { ssh = collectSSHConfig() }},
-		{"firewall_profiles", func() { profiles = collectFirewallProfiles() }},
+		{"firewall_profiles", func() { firewall = collectLinuxFirewall() }},
 		{"antivirus", func() {
 			avProducts = collectAV()
 			avProtection = buildAVProtection(avProducts)
@@ -87,7 +88,7 @@ func collectSecurity() shared.SecurityInfo {
 		{"edr", func() { edrXdr = collectEDRInfo() }},
 	}, comp.checks()...)...)
 
-	fwSec, fwEnabled := linuxFirewallReport(profiles)
+	fwSec, fwEnabled := firewall.report()
 
 	kernelHard := shared.KernelHardeningInfo{
 		MemoryIntegrityEnabled: false,
@@ -98,14 +99,14 @@ func collectSecurity() shared.SecurityInfo {
 		USBMassStorageEnabled:  usb,
 	}
 	idAccess := identityAccessControl(ssh, pendingPatches)
-	netExposure := collectNetworkExposure(ports, ssh, linuxFirewallCheck(profiles, ports))
+	netExposure := collectNetworkExposure(ports, ssh, linuxFirewallCheck(firewall, ports))
 
 	posture := generatePostureSummary(fwSec, avProtection, edrXdr, devEnc, hwSec, idAccess, netExposure)
 
 	info := shared.SecurityInfo{
 		AntivirusProducts:     avProducts,
 		FirewallEnabled:       fwEnabled,
-		FirewallProfiles:      profiles,
+		FirewallProfiles:      firewall.profiles,
 		CoreIsolation:         coreIsolation,
 		SecureBootEnabled:     secureBoot,
 		ListeningPorts:        uploadedListeningPorts(ports),
@@ -163,12 +164,13 @@ func applyAVEnabledState(details *shared.AntivirusDetails, enabledStr string) {
 
 // collectClamAVScanInfo reads the ClamAV log for the most recent scan summary
 // time, scanned-file count, and any infected-file detections. Only the newest
-// "SCAN SUMMARY" block is considered; older scans in the log are ignored.
+// "SCAN SUMMARY" block is considered; older scans in the log are ignored. The
+// result is "Unknown" until a summary's infected-file count has been read.
 func collectClamAVScanInfo() shared.SecurityScanInfo {
 	var scan shared.SecurityScanInfo
 	scan.LastScanTime = "Unknown"
 	scan.ScanType = "Scheduled/On-Demand"
-	scan.ScanResult = "Clean"
+	scan.ScanResult = stateUnknown
 
 	logData, err := os.ReadFile(securityHostRoot + "/var/log/clamav/clamav.log")
 	if err != nil {
@@ -206,7 +208,11 @@ func parseClamAVLogLine(line string, scan *shared.SecurityScanInfo) {
 		}
 	}
 	if strings.Contains(line, "Infected files:") {
-		if count, ok := parseClamAVCount(line); ok && count > 0 {
+		count, ok := parseClamAVCount(line)
+		if ok && count == 0 {
+			scan.ScanResult = "Clean"
+		}
+		if ok && count > 0 {
 			scan.ScanResult = "Threats Detected"
 			scan.RecentThreats = append(scan.RecentThreats, shared.ThreatDetails{
 				ThreatName:    "Infected File",
@@ -291,22 +297,30 @@ func runningProcNames() map[string]bool {
 	return running
 }
 
-// detectEDRServiceState probes systemctl (and, as a fallback, the running
+// systemdUnitState asks systemd about a unit; ok is false when it can't be
+// asked. A stopped unit and one that doesn't exist both make "is-active" fail
+// with "inactive", so LoadState decides whether the product is there (#718).
+func systemdUnitState(unit string) (unitState, bool) {
+	out, err := securityRunCommand("systemctl", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "UnitFileState")
+	if err != nil {
+		return unitState{}, false
+	}
+	return parseUnitShow(out)
+}
+
+// detectEDRServiceState probes systemd (and, as a fallback, the running
 // process table) to determine whether an EDR candidate is installed and its
 // current service status/startup mode.
 func detectEDRServiceState(e edrCandidate, runningProcs map[string]bool) (installed bool, status, startup string) {
 	status = "Stopped"
 	startup = "Disabled"
 
-	if activeOut, err := securityRunCommand("systemctl", "is-active", e.svc); err == nil {
+	if u, ok := systemdUnitState(e.svc); ok && u.installed {
 		installed = true
-		if strings.TrimSpace(activeOut) == "active" {
+		if u.active {
 			status = "Running"
 		}
-	}
-	if enabledOut, err := securityRunCommand("systemctl", "is-enabled", e.svc); err == nil {
-		installed = true
-		if strings.TrimSpace(enabledOut) == "enabled" {
+		if u.enabled {
 			startup = "Auto"
 		}
 	}
@@ -348,46 +362,79 @@ func buildEDRAgent(e edrCandidate, status, startup string) shared.EDRXDRAgentDet
 	return agent
 }
 
+// collectDeviceEncryption reports whether the root and home file systems are
+// on LUKS; everything is "Unknown" when lsblk can't tell. MOUNTPOINTS needs
+// util-linux 2.37 and lsblk rejects an unknown column, so older systems are
+// asked again for MOUNTPOINT.
 func collectDeviceEncryption() shared.DeviceEncryptionInfo {
-	var enc shared.DeviceEncryptionInfo
-	enc.EncryptionProvider = "None"
-	enc.EncryptionStatus = "Unencrypted"
-	enc.ProtectionStatus = "Disabled"
-	enc.RecoveryKeyBackupStatus = "Unknown"
-
-	if output, err := securityRunCommand("lsblk", "-o", "NAME,FSTYPE"); err == nil {
-		if strings.Contains(output, "crypto_LUKS") {
-			enc.EncryptionProvider = "LUKS"
-			enc.EncryptionStatus = "Encrypted"
-			enc.ProtectionStatus = "Enabled"
+	for _, mounts := range []string{"MOUNTPOINTS", "MOUNTPOINT"} {
+		out, err := securityRunCommand("lsblk", "--json", "-o", "NAME,TYPE,FSTYPE,"+mounts)
+		if err != nil {
+			continue
 		}
+		if enc, ok := linuxDiskEncryption(out); ok {
+			enc.RecoveryKeyBackupStatus = stateUnknown
+			return enc
+		}
+		break
 	}
-	return enc
+	return unknownDeviceEncryption()
 }
 
 func collectHardwareSecurity() shared.HardwareSecurityInfo {
 	var hw shared.HardwareSecurityInfo
 	hw.SecureBootStatus = collectSecureBoot()
-	hw.TPMStatus = "Unsupported"
-	hw.TPMVersion = "None"
+	hw.TPMStatus, hw.TPMVersion = collectTPM()
 	hw.SecureEnclaveStatus = "Unsupported"
 	hw.ActivationLockStatus = "Unsupported"
+	return hw
+}
 
-	if _, err := os.Stat(securityHostRoot + "/dev/tpm0"); err == nil {
-		hw.TPMStatus = "Enabled"
-		hw.TPMVersion = "1.2"
-
-		if data, err := os.ReadFile(securityHostRoot + "/sys/class/tpm/tpm0/tpm_version_major"); err == nil {
-			hw.TPMVersion = strings.TrimSpace(string(data)) + ".0"
-		} else if data, err = os.ReadFile(securityHostRoot + "/sys/class/tpm/tpm0/device/description"); err == nil {
-			if strings.Contains(string(data), "2.0") {
-				hw.TPMVersion = "2.0"
+// collectTPM reports the TPM's state and version. The kernel creates
+// /sys/class/tpm whether or not there is a TPM; only a tpm<N> entry in it
+// means one is there, and it's usable when it has a device node (#730).
+func collectTPM() (status, version string) {
+	entries, err := os.ReadDir(securityHostRoot + "/sys/class/tpm")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return stateUnknown, stateUnknown
+	}
+	var tpms []string
+	for _, e := range entries {
+		// tpmrm<N> is the resource manager of the same TPM.
+		if n, ok := strings.CutPrefix(e.Name(), "tpm"); ok {
+			if _, err := strconv.Atoi(n); err == nil {
+				tpms = append(tpms, e.Name())
 			}
 		}
-	} else if _, err := os.Stat(securityHostRoot + "/sys/class/tpm"); err == nil {
-		hw.TPMStatus = "Disabled"
 	}
-	return hw
+	if len(tpms) == 0 {
+		tpms = []string{"tpm0"}
+		if !hostFileExists("/dev/tpm0") {
+			return "Unsupported", "None"
+		}
+	}
+	for _, name := range tpms {
+		if hostFileExists("/dev/" + name) {
+			return "Enabled", tpmVersion("/sys/class/tpm/" + name)
+		}
+	}
+	return "Disabled", tpmVersion("/sys/class/tpm/" + tpms[0])
+}
+
+// tpmVersion reads a TPM's version: tpm_version_major since Linux 5.6, else
+// the ACPI description where the driver has one.
+func tpmVersion(dir string) string {
+	if major, err := readHostFile(dir + "/tpm_version_major"); err == nil {
+		return tpmMajorVersion(major)
+	}
+	if desc, err := readHostFile(dir + "/device/description"); err == nil {
+		for _, v := range []string{"2.0", "1.2"} {
+			if strings.Contains(desc, v) {
+				return v
+			}
+		}
+	}
+	return stateUnknown
 }
 
 // sshSettings is the sshd configuration reported in the posture: the
@@ -682,19 +729,17 @@ func collectIdentityAccessControl(ssh sshSettings) shared.IdentityAccessControlI
 
 // identityAccessControl builds the identity summary from the SSH settings
 // and the pending security patch count, which collectSecurity gets from
-// separate checks.
-func identityAccessControl(ssh sshSettings, pendingPatches int) shared.IdentityAccessControlInfo {
+// separate checks. A nil count means the update check failed: the status is
+// "Unknown" and no count is sent (#713).
+func identityAccessControl(ssh sshSettings, pendingPatches *int) shared.IdentityAccessControlInfo {
 	var id shared.IdentityAccessControlInfo
 	id.SSHRootLogin = ssh.rootLogin
 	id.SSHPasswordAuth = ssh.passwordAuth
 
 	id.SudoPrivilege = detectSudoPrivilegeState()
 
-	id.PatchComplianceStatus = "Compliant"
+	id.PatchComplianceStatus = patchCompliance(pendingPatches)
 	id.PendingSecurityPatches = pendingPatches
-	if id.PendingSecurityPatches > 0 {
-		id.PatchComplianceStatus = "Non-Compliant"
-	}
 
 	return id
 }
@@ -717,61 +762,66 @@ func detectSudoPrivilegeState() string {
 
 // pendingSecurityPatchCount queries the system's package manager for the
 // number of pending security updates, trying apt-check, then apt-get, then
-// yum in turn.
-func pendingSecurityPatchCount() int {
-	if _, err := os.Stat(securityHostRoot + "/usr/lib/update-notifier/apt-check"); err == nil {
+// yum (also dnf's name on RHEL and Fedora) in turn. It returns nil when none
+// of them is there or the query fails.
+func pendingSecurityPatchCount() *int {
+	switch {
+	case hostFileExists("/usr/lib/update-notifier/apt-check"):
 		return pendingPatchesFromAptCheck()
-	}
-	if _, err := os.Stat(securityHostRoot + "/usr/bin/apt-get"); err == nil {
+	case hostFileExists("/usr/bin/apt-get"):
 		return pendingPatchesFromAptGet()
-	}
-	if _, err := os.Stat(securityHostRoot + "/usr/bin/yum"); err == nil {
+	case hostFileExists("/usr/bin/yum"):
 		return pendingPatchesFromYum()
 	}
-	return 0
+	return nil
 }
 
 // pendingPatchesFromAptCheck parses the "N;M" output of apt-check, where M is
 // the count of pending security updates. apt-check writes that summary to
 // stderr (stdout is empty), so combined output is read and the last line,
 // which follows any Python warnings, is parsed.
-func pendingPatchesFromAptCheck() int {
+func pendingPatchesFromAptCheck() *int {
 	out, exitCode, err := securityRunCommandOutput("/usr/lib/update-notifier/apt-check")
 	if err != nil || exitCode != 0 {
-		return 0
+		return nil
 	}
 	out = strings.TrimSpace(out)
 	if i := strings.LastIndex(out, "\n"); i >= 0 {
 		out = out[i+1:]
 	}
-	parts := strings.Split(strings.TrimSpace(out), ";")
-	if len(parts) < 2 {
-		return 0
+	_, security, ok := strings.Cut(strings.TrimSpace(out), ";")
+	if !ok {
+		return nil
 	}
-	var sec int
-	if _, err := fmt.Sscanf(parts[1], "%d", &sec); err != nil {
-		return 0
+	n, err := strconv.Atoi(strings.TrimSpace(security))
+	if err != nil {
+		return nil
 	}
-	return sec
+	return &n
 }
 
-func pendingPatchesFromAptGet() int {
+func pendingPatchesFromAptGet() *int {
 	out, err := securityRunCommand("apt-get", "-s", "upgrade")
 	if err != nil {
-		return 0
+		return nil
 	}
-	return countAptSecurityUpdates(out)
+	return shared.Int(countAptSecurityUpdates(out))
 }
 
 // pendingPatchesFromYum runs yum check-update --security, which exits 100
 // when updates are available and 0 when there are none; RunCommandOutput
-// captures output for both exit codes.
-func pendingPatchesFromYum() int {
+// captures output for both exit codes. Exit 100 with no line recognised as a
+// security update is a contradiction, not a 0.
+func pendingPatchesFromYum() *int {
 	out, exitCode, err := securityRunCommandOutput("yum", "check-update", "--security")
 	if err != nil || (exitCode != 0 && exitCode != 100) {
-		return 0
+		return nil
 	}
-	return countYumSecurityUpdates(out)
+	n := countYumSecurityUpdates(out)
+	if exitCode == 100 && n == 0 {
+		return nil
+	}
+	return &n
 }
 
 func collectNetworkExposure(ports []shared.ListeningPort, ssh sshSettings, check firewallCheck) shared.NetworkExposureAccessInfo {
@@ -800,7 +850,7 @@ func collectUSBMassStorage() string {
 }
 
 // usbStorageStateFromModprobeDir scans *.conf files in dir for a blacklist or
-// install-to-/bin/false directive that disables the usb_storage module.
+// install-to-true/false directive that disables the usb_storage module.
 // Returns "disabled" when found, "" otherwise (including when dir is unreadable).
 func usbStorageStateFromModprobeDir(dir string) string {
 	entries, err := os.ReadDir(dir)
@@ -822,78 +872,38 @@ func usbStorageStateFromModprobeDir(dir string) string {
 // that disable usb_storage. Returns "disabled" when found, "" otherwise.
 func usbStorageStateFromConfFile(path string) string {
 	data, err := os.ReadFile(path) // #nosec G304 — path comes from os.ReadDir, not user input
-	if err != nil {
+	if err != nil || !modprobeBlocksUSBStorage(string(data)) {
 		return ""
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		l := strings.TrimSpace(strings.ToLower(line))
-		if strings.HasPrefix(l, "blacklist") && strings.Contains(l, "usb_storage") {
-			return "disabled"
-		}
-		if strings.HasPrefix(l, "install usb_storage") && strings.Contains(l, "/bin/false") {
-			return "disabled"
-		}
-	}
-	return ""
+	return "disabled"
 }
 
-// collectAV probes systemctl for known AV daemons.
+// collectAV asks systemd for the known AV daemons. A product with several unit
+// names is reported once, as enabled when any of its units is active.
 func collectAV() []shared.AntivirusProduct {
 	var products []shared.AntivirusProduct
-	seen := map[string]bool{}
+	index := map[string]int{}
 	for _, svc := range knownAVServices {
-		if seen[svc.name] {
+		u, ok := systemdUnitState(svc.service)
+		if !ok || !u.installed {
 			continue
 		}
-		if p, ok := probeAVService(svc.service, svc.name); ok {
-			seen[svc.name] = true
-			products = append(products, p)
+		i, seen := index[svc.name]
+		if !seen {
+			i = len(products)
+			index[svc.name] = i
+			products = append(products, shared.AntivirusProduct{
+				Name:     svc.name,
+				Enabled:  "disabled",
+				UpToDate: "unknown",
+				Source:   "service",
+			})
+		}
+		if u.active {
+			products[i].Enabled = "enabled"
 		}
 	}
 	return products
-}
-
-func probeAVService(service, name string) (shared.AntivirusProduct, bool) {
-	output, err := securityRunCommand("systemctl", "is-active", service)
-	if err != nil {
-		return shared.AntivirusProduct{}, false
-	}
-	state := strings.TrimSpace(output)
-	if state != "active" && state != "inactive" {
-		return shared.AntivirusProduct{}, false
-	}
-	avEnabled := "disabled"
-	if state == "active" {
-		avEnabled = "enabled"
-	}
-	return shared.AntivirusProduct{
-		Name:     name,
-		Enabled:  avEnabled,
-		UpToDate: "unknown",
-		Source:   "service",
-	}, true
-}
-
-// collectFirewallProfiles tries ufw, then firewalld, then iptables.
-func collectFirewallProfiles() []shared.FirewallProfile {
-	if output, err := securityRunCommand("ufw", "status"); err == nil {
-		// First line is "Status: active" or "Status: inactive".
-		first := strings.ToLower(strings.SplitN(output, "\n", 2)[0])
-		active := strings.Contains(first, "active") && !strings.Contains(first, "inactive")
-		return []shared.FirewallProfile{{Name: "ufw", Enabled: active}}
-	}
-	if output, err := securityRunCommand("firewall-cmd", "--state"); err == nil {
-		running := strings.TrimSpace(strings.ToLower(output)) == "running"
-		return []shared.FirewallProfile{{Name: "firewalld", Enabled: running}}
-	}
-	// iptables is a last resort: report enabled only when DROP/REJECT rules exist.
-	// An empty ACCEPT-all ruleset is not a meaningful firewall.
-	if output, err := securityRunCommand("iptables", "-L", "-n"); err == nil {
-		lower := strings.ToLower(output)
-		hasRules := strings.Contains(lower, "drop") || strings.Contains(lower, "reject")
-		return []shared.FirewallProfile{{Name: "iptables", Enabled: hasRules}}
-	}
-	return nil
 }
 
 func collectCoreIsolation() shared.CoreIsolationInfo {

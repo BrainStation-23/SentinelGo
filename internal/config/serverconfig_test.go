@@ -27,7 +27,7 @@ func serverTestConfig(t *testing.T) *config.Config {
 
 const serverBlockV7 = `{"audit_logs_enabled": false, "task_polling_interval": "30s",
 	"log_flush_interval": "2m0s", "software_sync_interval": "15m0s",
-	"services_sync_interval": "15m0s", "version": 7, "future_key": 1}`
+	"services_sync_interval": "15m0s", "packages_sync_interval": "1h0m0s", "version": 7, "future_key": 1}`
 
 func TestApplyServerConfig_NewerVersionApplies(t *testing.T) {
 	cfg := serverTestConfig(t)
@@ -46,6 +46,7 @@ func TestApplyServerConfig_NewerVersionApplies(t *testing.T) {
 		"log_flush":     {cfg.GetLogFlushInterval(), 2 * time.Minute},
 		"software_sync": {cfg.GetSoftwareInfoUpdateInterval(), 15 * time.Minute},
 		"services_sync": {cfg.GetServicesUpdateInterval(), 15 * time.Minute},
+		"packages_sync": {cfg.GetPackagesSyncInterval(), time.Hour},
 	}
 	for name, v := range want {
 		if v[0] != v[1] {
@@ -88,12 +89,13 @@ func TestApplyServerConfig_OlderOrEqualVersionIgnored(t *testing.T) {
 func TestApplyServerConfig_ClampsIntervals(t *testing.T) {
 	cfg := serverTestConfig(t)
 	ch, err := cfg.ApplyServerConfig([]byte(`{"task_polling_interval": "1s", "log_flush_interval": "1s",
-		"software_sync_interval": "10s", "services_sync_interval": "48h", "version": 1}`))
+		"software_sync_interval": "10s", "services_sync_interval": "48h",
+		"packages_sync_interval": "1m", "version": 1}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ch.Clamped) != 4 {
-		t.Errorf("clamped = %v, want all four", ch.Clamped)
+	if len(ch.Clamped) != 5 {
+		t.Errorf("clamped = %v, want all five", ch.Clamped)
 	}
 	checks := []struct {
 		name      string
@@ -103,6 +105,7 @@ func TestApplyServerConfig_ClampsIntervals(t *testing.T) {
 		{"log_flush", cfg.GetLogFlushInterval(), config.MinServerLogFlushInterval},
 		{"software_sync", cfg.GetSoftwareInfoUpdateInterval(), config.MinServerSyncInterval},
 		{"services_sync", cfg.GetServicesUpdateInterval(), config.MaxServerInterval},
+		{"packages_sync", cfg.GetPackagesSyncInterval(), config.MinServerPackagesSyncInterval},
 	}
 	for _, c := range checks {
 		if c.got != c.want {
@@ -190,5 +193,42 @@ func TestApplyServerConfig_ConcurrentWithSave(t *testing.T) {
 	wg.Wait()
 	if cfg.ServerConfigVersion() != 20 {
 		t.Errorf("version = %d, want the highest, 20", cfg.ServerConfigVersion())
+	}
+}
+
+// An older server sends no packages_sync_interval: packages stay at 6 h (#721).
+func TestPackagesSyncInterval_FallsBackToSixHours(t *testing.T) {
+	cfg := serverTestConfig(t)
+	if got := cfg.GetPackagesSyncInterval(); got != 6*time.Hour {
+		t.Errorf("no server config: %v, want 6h", got)
+	}
+	if _, err := cfg.ApplyServerConfig([]byte(`{"services_sync_interval": "15m0s", "version": 1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.GetPackagesSyncInterval(); got != 6*time.Hour {
+		t.Errorf("server config without the key: %v, want 6h", got)
+	}
+}
+
+// The same version applies again when it was stored by an agent that didn't
+// know packages_sync_interval yet; the server won't raise it for an update.
+func TestPackagesSyncInterval_AppliedAfterAgentUpdate(t *testing.T) {
+	cfg := serverTestConfig(t)
+	const old = `{"task_polling_interval": "30s", "version": 7}`
+	const same = `{"task_polling_interval": "30s", "packages_sync_interval": "1h", "version": 7}`
+	for i, c := range []struct {
+		block string
+		want  bool
+	}{{old, true}, {old, false}, {same, true}, {same, false}} {
+		ch, err := cfg.ApplyServerConfig([]byte(c.block))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ch.Applied != c.want {
+			t.Errorf("block %d applied = %v, want %v", i, ch.Applied, c.want)
+		}
+	}
+	if got := cfg.GetPackagesSyncInterval(); got != time.Hour {
+		t.Errorf("interval = %v, want 1h", got)
 	}
 }

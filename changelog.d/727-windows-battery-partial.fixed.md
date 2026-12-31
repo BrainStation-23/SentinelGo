@@ -1,0 +1,1 @@
+- Windows: battery details no longer disappear when Windows denies one battery query. Only the details from that query are left out (#727).

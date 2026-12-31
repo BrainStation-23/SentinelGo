@@ -1,118 +1,53 @@
-//go:build darwin
-
 package software
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
 
-func TestParseSystemProfilerApps(t *testing.T) {
-	cases := []struct {
-		name      string
-		input     string
-		wantNames []string
-		wantSrc   []string
-	}{
-		{
-			name:      "empty/invalid JSON",
-			input:     "",
-			wantNames: nil,
-		},
-		{
-			name:      "single application",
-			input:     `{"SPApplicationsDataType":[{"_name":"Safari","version":"17.0","path":"/Applications/Safari.app","obtained_from":"apple","lastModified":"2023-10-01"}]}`,
-			wantNames: []string{"Safari"},
-			wantSrc:   []string{"applications"},
-		},
-		{
-			name:      "mac_app_store source",
-			input:     `{"SPApplicationsDataType":[{"_name":"Xcode","version":"15.0","path":"/Applications/Xcode.app","obtained_from":"mac_app_store"}]}`,
-			wantNames: []string{"Xcode"},
-			wantSrc:   []string{"app_store"},
-		},
-		{
-			name:      "app with empty name skipped",
-			input:     `{"SPApplicationsDataType":[{"_name":"","version":"1.0","path":"/Applications/Unknown.app","obtained_from":"apple"}]}`,
-			wantNames: nil,
-		},
-		{
-			name:      "multiple apps",
-			input:     `{"SPApplicationsDataType":[{"_name":"Finder","version":"14.0","path":"/System/Library/CoreServices/Finder.app","obtained_from":"apple"},{"_name":"Terminal","version":"2.13","path":"/System/Applications/Utilities/Terminal.app","obtained_from":"apple"}]}`,
-			wantNames: []string{"Finder", "Terminal"},
-			wantSrc:   []string{"applications", "applications"},
-		},
+// getMacApplications falls back to Info.plist for an app Spotlight gives no
+// bundle ID.
+func TestGetMacApplications_InfoPlistFallback(t *testing.T) {
+	orig := runCollectCmd
+	t.Cleanup(func() { runCollectCmd = orig })
+	runCollectCmd = func(name string, args ...string) ([]byte, error) {
+		switch name {
+		case "system_profiler":
+			return []byte(`{"SPApplicationsDataType":[{"_name":"Tool","version":"1.0","path":"/Volumes/Data/Tool.app"}]}`), nil
+		case "mdls":
+			return []byte("(null)\x00(null)\x00(null)\x00(null)\x00"), nil
+		case "plutil":
+			if args[len(args)-1] == "/Volumes/Data/Tool.app/Contents/Info.plist" {
+				return []byte("com.example.tool\n"), nil
+			}
+		}
+		return nil, errors.New("unexpected command " + name)
 	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var got []SoftwareInfo
-			parseSystemProfilerApps([]byte(tc.input), &got)
-			if len(got) != len(tc.wantNames) {
-				t.Fatalf("got %d apps, want %d", len(got), len(tc.wantNames))
-			}
-			for i, s := range got {
-				if s.Name != tc.wantNames[i] {
-					t.Errorf("[%d] Name = %q, want %q", i, s.Name, tc.wantNames[i])
-				}
-				if tc.wantSrc != nil && s.Source != tc.wantSrc[i] {
-					t.Errorf("[%d] Source = %q, want %q", i, s.Source, tc.wantSrc[i])
-				}
-			}
-		})
+	apps, ok := (&SoftwareService{}).getMacApplications()
+	if !ok || len(apps) != 1 || apps[0].BundleID != "com.example.tool" {
+		t.Fatalf("apps = %+v, ok = %v; want Tool with bundle ID com.example.tool", apps, ok)
 	}
 }
 
-func TestParseHomebrewPackages(t *testing.T) {
-	cases := []struct {
-		name      string
-		input     string
-		source    string
-		wantNames []string
-	}{
-		{name: "empty", input: "", source: "homebrew", wantNames: nil},
-		{
-			name:      "single package",
-			input:     "git 2.43.0\n",
-			source:    "homebrew",
-			wantNames: []string{"git"},
-		},
-		{
-			name:      "cask package",
-			input:     "docker 24.0.7\n",
-			source:    "homebrew_cask",
-			wantNames: []string{"docker"},
-		},
-		{
-			name:      "line with fewer than 2 fields skipped",
-			input:     "onlyone\ngit 2.43.0\n",
-			source:    "homebrew",
-			wantNames: []string{"git"},
-		},
-		{
-			name:      "multiple packages",
-			input:     "git 2.43.0\ncurl 8.5.0\n",
-			source:    "homebrew",
-			wantNames: []string{"git", "curl"},
-		},
+// Without Spotlight, plutil and brew the apps are still listed, with the
+// metadata left out (#734).
+func TestPlatformSoftware_OnlySystemProfilerWorks(t *testing.T) {
+	stubCollectCmd(t, func(name string) ([]byte, error) {
+		if name == "system_profiler" {
+			return []byte(`{"SPApplicationsDataType":[{"_name":"Tool","version":"1.0","path":"/Applications/Tool.app"}]}`), nil
+		}
+		return nil, errors.New("exit status 1")
+	})
+	apps, ok := (&SoftwareService{}).getMacApplications()
+	if !ok || len(apps) != 1 {
+		t.Fatalf("apps = %+v, ok = %v", apps, ok)
 	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var got []SoftwareInfo
-			parseHomebrewPackages([]byte(tc.input), &got, tc.source)
-			if len(got) != len(tc.wantNames) {
-				t.Fatalf("got %d packages, want %d", len(got), len(tc.wantNames))
-			}
-			for i, s := range got {
-				if s.Name != tc.wantNames[i] {
-					t.Errorf("[%d] Name = %q, want %q", i, s.Name, tc.wantNames[i])
-				}
-				if s.Source != tc.source {
-					t.Errorf("[%d] Source = %q, want %q", i, s.Source, tc.source)
-				}
-			}
-		})
+	if a := apps[0]; a.BundleID != "" || a.LastOpened != "" || a.InstallDate != "" || a.SizeBytes != 0 {
+		t.Errorf("metadata invented for %+v", a)
+	}
+	if f, c := getHomebrewInfo(); f != nil || c != nil {
+		t.Errorf("brew info failed but gave %v, %v", f, c)
 	}
 }
 

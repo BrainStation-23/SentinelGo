@@ -9,13 +9,102 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
-// linuxFirewallCheck returns the firewall check for the firewall that
-// collectFirewallProfiles found filtering inbound traffic: ufw when active,
-// otherwise firewalld when running. Rules loaded straight into iptables or
-// nftables aren't evaluated, so they give "unknown"; with no firewall at all
-// every risky service is "disabled".
-func linuxFirewallCheck(profiles []shared.FirewallProfile, ports []shared.ListeningPort) firewallCheck {
+// linuxFirewall is the state of the host's packet filters.
+type linuxFirewall struct {
+	// profiles are the firewalls filtering inbound traffic; when none does,
+	// the first one that is there, disabled. nil when the host has none or
+	// the state is unknown.
+	profiles []shared.FirewallProfile
+	// unknown: nothing was seen filtering, but the rules in force couldn't be
+	// read either, so the firewall can't be called off.
+	unknown bool
+	// drops: no firewall filters inbound traffic, but some rule drops part of
+	// it, so a service may or may not be reachable.
+	drops bool
+}
+
+// collectLinuxFirewall asks ufw, firewalld, iptables and nftables (#715): an
+// installed but inactive ufw says nothing about the others. ufw and firewalld
+// load their rules into iptables or nftables, so those are asked only when
+// neither manager is on.
+func collectLinuxFirewall() linuxFirewall {
+	var found []shared.FirewallProfile
+	add := func(name string, on bool) { found = append(found, shared.FirewallProfile{Name: name, Enabled: on}) }
+
+	if out, err := securityRunCommand("ufw", "status"); err == nil {
+		add("ufw", ufwActive(out))
+	}
+	// firewall-cmd exits 252 when firewalld is stopped.
+	if out, _, err := securityRunCommandOutput("firewall-cmd", "--state"); err == nil {
+		switch state := strings.ToLower(strings.TrimSpace(out)); {
+		case state == "running":
+			add("firewalld", true)
+		case strings.Contains(state, "not running"):
+			add("firewalld", false)
+		}
+	}
+	if on := enabledProfiles(found); on != nil {
+		return linuxFirewall{profiles: on}
+	}
+
+	var rules inboundRules
+	read := false
+	if out, err := securityRunCommand("iptables", "-S"); err == nil {
+		if r, ok := parseIptablesInput(out); ok {
+			read = true
+			rules = rules.merge(r)
+			add("iptables", r.filters)
+		}
+	}
+	// iptables-nft shows the same rules in both, so one entry is enough.
+	if !rules.filters {
+		if out, err := securityRunCommand("nft", "list", "ruleset"); err == nil {
+			read = true
+			r := parseNftInput(out)
+			rules = rules.merge(r)
+			add("nftables", r.filters)
+		}
+	}
+	if on := enabledProfiles(found); on != nil {
+		return linuxFirewall{profiles: on}
+	}
+	if !read && (firewallToolInstalled("iptables") || firewallToolInstalled("nft")) {
+		return linuxFirewall{unknown: true}
+	}
+	if len(found) > 0 {
+		found = found[:1]
+	}
+	return linuxFirewall{profiles: found, drops: rules.drops}
+}
+
+// ufwActive reads the first line of `ufw status`: "Status: active" or
+// "Status: inactive".
+func ufwActive(out string) bool {
+	first, _, _ := strings.Cut(strings.ToLower(out), "\n")
+	return strings.Contains(first, "active") && !strings.Contains(first, "inactive")
+}
+
+func enabledProfiles(profiles []shared.FirewallProfile) []shared.FirewallProfile {
+	var on []shared.FirewallProfile
 	for _, p := range profiles {
+		if p.Enabled {
+			on = append(on, p)
+		}
+	}
+	return on
+}
+
+func firewallToolInstalled(name string) bool {
+	_, err := securityLookupBinary(name)
+	return err == nil
+}
+
+// linuxFirewallCheck returns the firewall check for the firewall that
+// collectLinuxFirewall found filtering inbound traffic. Rules loaded straight
+// into iptables or nftables aren't evaluated, so they give "unknown"; with no
+// firewall at all every risky service is "disabled".
+func linuxFirewallCheck(fw linuxFirewall, ports []shared.ListeningPort) firewallCheck {
+	for _, p := range fw.profiles {
 		if !p.Enabled {
 			continue
 		}
@@ -33,38 +122,20 @@ func linuxFirewallCheck(profiles []shared.FirewallProfile, ports []shared.Listen
 		}
 		return constantCheck(firewallUnknown)
 	}
-	if rawFirewallRules() {
+	if fw.unknown || fw.drops {
 		return constantCheck(firewallUnknown)
 	}
 	return constantCheck(firewallDisabled)
 }
 
-// linuxFirewallReport returns the firewall state and FirewallEnabled value.
-// With no profile found it agrees with linuxFirewallCheck: filtering rules
-// loaded straight into iptables or nftables make the state unknown; without
-// them the host has no firewall, which is reported as off.
-func linuxFirewallReport(profiles []shared.FirewallProfile) (shared.FirewallSecurityInfo, *bool) {
-	fwSec, enabled := collectFirewallSecurity(profiles), firewallEnabledReport(profiles)
-	if len(profiles) == 0 && !rawFirewallRules() {
-		off := false
-		fwSec.FirewallState, enabled = "Disabled", &off
+// report returns the firewall state and FirewallEnabled value. A host with no
+// firewall at all is reported as off.
+func (fw linuxFirewall) report() (shared.FirewallSecurityInfo, *bool) {
+	fwSec, enabled := collectFirewallSecurity(fw.profiles), firewallEnabledReport(fw.profiles)
+	if len(fw.profiles) == 0 && !fw.unknown {
+		fwSec.FirewallState, enabled = "Disabled", shared.Bool(false)
 	}
 	return fwSec, enabled
-}
-
-// rawFirewallRules reports whether iptables or nftables has a DROP/REJECT
-// rule or policy that no firewall manager accounts for (collectFirewallProfiles
-// stops at the first manager it finds, even an inactive ufw).
-func rawFirewallRules() bool {
-	for _, args := range [][]string{{"iptables", "-L", "-n"}, {"nft", "list", "ruleset"}} {
-		if out, err := securityRunCommand(args[0], args[1:]...); err == nil {
-			lower := strings.ToLower(out)
-			if strings.Contains(lower, "drop") || strings.Contains(lower, "reject") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // readUFWAppProfiles returns the contents of ufw's application profiles.

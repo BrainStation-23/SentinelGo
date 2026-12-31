@@ -71,31 +71,6 @@ func TestInstanceSerial(t *testing.T) {
 	}
 }
 
-func TestFormatResolution(t *testing.T) {
-	tests := []struct {
-		name   string
-		width  uint32
-		height uint32
-		want   string
-	}{
-		{"1080p", 1920, 1080, "1920x1080"},
-		{"1440p", 2560, 1440, "2560x1440"},
-		{"4K", 3840, 2160, "3840x2160"},
-		{"zero width", 0, 1080, ""},
-		{"zero height", 1920, 0, ""},
-		{"both zero", 0, 0, ""},
-		{"1200p", 1920, 1200, "1920x1200"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := formatResolution(tc.width, tc.height)
-			if got != tc.want {
-				t.Errorf("formatResolution(%d, %d) = %q, want %q", tc.width, tc.height, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestGetDisplays_Integration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in -short mode")

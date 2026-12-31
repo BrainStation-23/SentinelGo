@@ -51,42 +51,128 @@ const batteryCapacityRelative = 0x40000000
 // batteryUnknownValue is BATTERY_UNKNOWN_CAPACITY / _UNKNOWN_*.
 const batteryUnknownValue = 0xFFFFFFFF
 
-type windowsBattery struct {
-	ManufactureName     string `json:"ManufactureName"`
-	SerialNumber        string `json:"SerialNumber"`
-	Chemistry           int64  `json:"Chemistry"`
-	Capabilities        int64  `json:"Capabilities"`
-	DesignedCapacity    int64  `json:"DesignedCapacity"`
-	FullChargedCapacity int64  `json:"FullChargedCapacity"`
-	CycleCount          int64  `json:"CycleCount"`
+// windowsBatteryData is windowsBatteryQuery's output. A nil list is a class
+// that couldn't be read.
+type windowsBatteryData struct {
+	Static []struct {
+		InstanceName     string `json:"InstanceName"`
+		ManufactureName  string `json:"ManufactureName"`
+		SerialNumber     string `json:"SerialNumber"`
+		Chemistry        int64  `json:"Chemistry"`
+		Capabilities     int64  `json:"Capabilities"`
+		DesignedCapacity int64  `json:"DesignedCapacity"`
+	} `json:"Static"`
+	Full []struct {
+		InstanceName        string `json:"InstanceName"`
+		FullChargedCapacity int64  `json:"FullChargedCapacity"`
+	} `json:"Full"`
+	Cycles []struct {
+		InstanceName string `json:"InstanceName"`
+		CycleCount   int64  `json:"CycleCount"`
+	} `json:"Cycles"`
+	Win32 []windowsWin32Battery `json:"Win32"`
 }
 
-// parseWindowsBatteries reads windowsBatteryQuery's output. ok is false
-// when it isn't the expected JSON.
+type windowsWin32Battery struct {
+	Chemistry          int64 `json:"Chemistry"`
+	DesignCapacity     int64 `json:"DesignCapacity"`
+	FullChargeCapacity int64 `json:"FullChargeCapacity"`
+}
+
+// parseWindowsBatteries joins windowsBatteryQuery's classes by InstanceName,
+// leaving out the fields of a class that couldn't be read. No battery in any
+// class is an empty list, as long as BatteryStaticData or Win32_Battery was
+// read; ok is false when neither was, or the output isn't the expected JSON.
 func parseWindowsBatteries(out string) ([]shared.Battery, bool) {
-	out = strings.TrimSpace(out)
-	if out == "" {
-		return []shared.Battery{}, true
-	}
-	var raw []windowsBattery
-	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+	var raw windowsBatteryData
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &raw); err != nil {
 		return nil, false
 	}
-	bats := make([]shared.Battery, 0, len(raw))
-	for _, r := range raw {
-		b := shared.Battery{
-			Manufacturer: cleanName(r.ManufactureName),
-			Serial:       cleanSerial(r.SerialNumber),
-			Chemistry:    windowsChemistry(r.Chemistry),
-			CycleCount:   windowsValue(r.CycleCount),
+
+	bats := []shared.Battery{}
+	index := map[string]int{}
+	relative := map[string]bool{}
+	battery := func(instance string) *shared.Battery {
+		i, ok := index[instance]
+		if !ok {
+			i = len(bats)
+			index[instance] = i
+			bats = append(bats, shared.Battery{})
 		}
-		if r.Capabilities&batteryCapacityRelative == 0 {
+		return &bats[i]
+	}
+	for _, r := range raw.Static {
+		b := battery(r.InstanceName)
+		b.Manufacturer = cleanName(r.ManufactureName)
+		b.Serial = cleanSerial(r.SerialNumber)
+		b.Chemistry = windowsChemistry(r.Chemistry)
+		relative[r.InstanceName] = r.Capabilities&batteryCapacityRelative != 0
+		if !relative[r.InstanceName] {
 			b.DesignCapacityMWh = windowsValue(r.DesignedCapacity)
+		}
+	}
+	for _, r := range raw.Full {
+		b := battery(r.InstanceName)
+		if rel, known := relative[r.InstanceName]; !rel && (known || r.FullChargedCapacity > maxRelativeCapacity) {
 			b.FullChargeCapacityMWh = windowsValue(r.FullChargedCapacity)
 		}
-		bats = append(bats, b)
+	}
+	for _, r := range raw.Cycles {
+		battery(r.InstanceName).CycleCount = windowsValue(r.CycleCount)
+	}
+
+	switch {
+	case len(bats) == 0:
+		for _, w := range raw.Win32 {
+			bats = append(bats, shared.Battery{})
+			fillFromWin32(&bats[len(bats)-1], w)
+		}
+	case raw.Static == nil && len(bats) == 1 && len(raw.Win32) == 1:
+		// Win32_Battery has no InstanceName, so it is matched only when
+		// there is one battery.
+		fillFromWin32(&bats[0], raw.Win32[0])
+	}
+	if len(bats) == 0 && raw.Static == nil && raw.Win32 == nil {
+		return nil, false
 	}
 	return bats, true
+}
+
+// maxRelativeCapacity is the largest capacity a battery that reports in
+// relative units (percent) can have. When BatteryStaticData, which says the
+// unit, wasn't read, a value up to it isn't taken for mWh.
+const maxRelativeCapacity = 100
+
+// fillFromWin32 fills the fields b is missing from Win32_Battery, which has
+// no manufacturer or serial.
+func fillFromWin32(b *shared.Battery, w windowsWin32Battery) {
+	if b.Chemistry == "" {
+		b.Chemistry = win32Chemistry(w.Chemistry)
+	}
+	if b.DesignCapacityMWh == 0 && w.DesignCapacity > maxRelativeCapacity {
+		b.DesignCapacityMWh = windowsValue(w.DesignCapacity)
+	}
+	if b.FullChargeCapacityMWh == 0 && w.FullChargeCapacity > maxRelativeCapacity {
+		b.FullChargeCapacityMWh = windowsValue(w.FullChargeCapacity)
+	}
+}
+
+// win32Chemistry maps Win32_Battery.Chemistry to the names BatteryStaticData
+// uses.
+func win32Chemistry(v int64) string {
+	switch v {
+	case 3:
+		return "PbAc"
+	case 4:
+		return "NiCd"
+	case 5:
+		return "NiMH"
+	case 6:
+		return "LION"
+	case 8:
+		return "LiP"
+	}
+	return ""
 }
 
 // windowsValue maps the "unknown" sentinel and negatives to 0.

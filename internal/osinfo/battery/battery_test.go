@@ -11,34 +11,64 @@ import (
 
 // windowsBatteryJSON is windowsBatteryQuery's output on a ThinkPad: one
 // battery, Chemistry "LiP " (0x2050694C).
-const windowsBatteryJSON = `[{"ManufactureName":"SMP","SerialNumber":"1290","Chemistry":542140748,"Capabilities":2147483648,"DesignedCapacity":57000,"FullChargedCapacity":49870,"CycleCount":312}]`
+const windowsBatteryJSON = `{"Static":[{"InstanceName":"ACPI\\PNP0C0A\\0_0","ManufactureName":"SMP","SerialNumber":"1290","Chemistry":542140748,"Capabilities":2147483648,"DesignedCapacity":57000}],` +
+	`"Full":[{"InstanceName":"ACPI\\PNP0C0A\\0_0","FullChargedCapacity":49870}],` +
+	`"Cycles":[{"InstanceName":"ACPI\\PNP0C0A\\0_0","CycleCount":312}],` +
+	`"Win32":[{"Chemistry":2,"DesignCapacity":null,"FullChargeCapacity":null}]}`
 
 func TestParseWindowsBatteries(t *testing.T) {
-	got, ok := parseWindowsBatteries(windowsBatteryJSON)
-	want := []shared.Battery{{
-		Manufacturer: "SMP", Serial: "1290", Chemistry: "LiP",
-		DesignCapacityMWh: 57000, FullChargeCapacityMWh: 49870, CycleCount: 312,
-	}}
-	if !ok || !reflect.DeepEqual(got, want) {
-		t.Errorf("got %+v (ok %v), want %+v", got, ok, want)
+	const (
+		static = `"Static":[{"InstanceName":"a","ManufactureName":"SMP","SerialNumber":"1290","Chemistry":542140748,"Capabilities":2147483648,"DesignedCapacity":57000}]`
+		full   = `"Full":[{"InstanceName":"a","FullChargedCapacity":49870}]`
+		cycles = `"Cycles":[{"InstanceName":"a","CycleCount":312}]`
+		win32  = `"Win32":[{"Chemistry":6,"DesignCapacity":57010,"FullChargeCapacity":49000}]`
+	)
+	all := shared.Battery{Manufacturer: "SMP", Serial: "1290", Chemistry: "LiP",
+		DesignCapacityMWh: 57000, FullChargeCapacityMWh: 49870, CycleCount: 312}
+	without := func(change func(b *shared.Battery)) []shared.Battery {
+		b := all
+		change(&b)
+		return []shared.Battery{b}
 	}
-
-	// Relative capacities aren't mWh; unknown values and placeholders clear.
-	got, _ = parseWindowsBatteries(`[{"ManufactureName":"","SerialNumber":"0000","Chemistry":1313818956,"Capabilities":1073741824,"DesignedCapacity":100,"FullChargedCapacity":97,"CycleCount":4294967295}]`)
-	want = []shared.Battery{{Chemistry: "LION"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("relative: got %+v, want %+v", got, want)
+	cases := []struct {
+		name, in string
+		want     []shared.Battery
+		wantOK   bool
+	}{
+		{"every class", windowsBatteryJSON, []shared.Battery{all}, true},
+		{"static denied, Win32_Battery fills in (#727)", `{"Static":null,` + full + `,` + cycles + `,` + win32 + `}`,
+			[]shared.Battery{{Chemistry: "LION", DesignCapacityMWh: 57010, FullChargeCapacityMWh: 49870, CycleCount: 312}}, true},
+		{"static and Win32_Battery denied", `{"Static":null,` + full + `,` + cycles + `,"Win32":null}`,
+			[]shared.Battery{{FullChargeCapacityMWh: 49870, CycleCount: 312}}, true},
+		{"static denied, relative capacity isn't mWh", `{"Static":null,"Full":[{"InstanceName":"a","FullChargedCapacity":97}],"Cycles":null,"Win32":null}`,
+			[]shared.Battery{{}}, true},
+		{"full denied", `{` + static + `,"Full":null,` + cycles + `,` + win32 + `}`,
+			without(func(b *shared.Battery) { b.FullChargeCapacityMWh = 0 }), true},
+		{"cycles denied", `{` + static + `,` + full + `,"Cycles":null,` + win32 + `}`,
+			without(func(b *shared.Battery) { b.CycleCount = 0 }), true},
+		{"only Win32_Battery", `{"Static":null,"Full":null,"Cycles":null,` + win32 + `}`,
+			[]shared.Battery{{Chemistry: "LION", DesignCapacityMWh: 57010, FullChargeCapacityMWh: 49000}}, true},
+		{"relative capacities, unknown cycles, placeholder serial",
+			`{"Static":[{"InstanceName":"a","ManufactureName":"","SerialNumber":"0000","Chemistry":1313818956,"Capabilities":1073741824,"DesignedCapacity":100}],` +
+				`"Full":[{"InstanceName":"a","FullChargedCapacity":97}],"Cycles":[{"InstanceName":"a","CycleCount":4294967295}],"Win32":[]}`,
+			[]shared.Battery{{Chemistry: "LION"}}, true},
+		{"two batteries, Win32_Battery can't be matched",
+			`{"Static":null,"Full":[{"InstanceName":"a","FullChargedCapacity":20000},{"InstanceName":"b","FullChargedCapacity":30000}],"Cycles":[{"InstanceName":"b","CycleCount":9}],` +
+				`"Win32":[{"DesignCapacity":25000},{"DesignCapacity":35000}]}`,
+			[]shared.Battery{{FullChargeCapacityMWh: 20000}, {FullChargeCapacityMWh: 30000, CycleCount: 9}}, true},
+		{"desktop", `{"Static":[],"Full":[],"Cycles":[],"Win32":[]}`, []shared.Battery{}, true},
+		{"desktop, static denied", `{"Static":null,"Full":[],"Cycles":[],"Win32":[]}`, []shared.Battery{}, true},
+		{"everything denied", `{"Static":null,"Full":null,"Cycles":null,"Win32":null}`, nil, false},
+		{"no output", "", nil, false},
+		{"junk", "Get-CimInstance : error", nil, false},
 	}
-
-	// A desktop: no battery is [], not a failure.
-	for _, in := range []string{"[]", ""} {
-		got, ok = parseWindowsBatteries(in)
-		if !ok || got == nil || len(got) != 0 {
-			t.Errorf("parseWindowsBatteries(%q) = %+v (ok %v), want []", in, got, ok)
-		}
-	}
-	if got, ok = parseWindowsBatteries("Get-CimInstance : error"); ok || got != nil {
-		t.Errorf("junk: got %+v (ok %v), want nil, false", got, ok)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := parseWindowsBatteries(c.in)
+			if ok != c.wantOK || !reflect.DeepEqual(got, c.want) {
+				t.Errorf("got %+v (ok %v)\nwant %+v (ok %v)", got, ok, c.want, c.wantOK)
+			}
+		})
 	}
 }
 

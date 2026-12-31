@@ -1,5 +1,3 @@
-//go:build darwin
-
 package display
 
 // Fuzz target for the macOS system_profiler display parsers. The refresh rate

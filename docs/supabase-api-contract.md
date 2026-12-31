@@ -23,11 +23,12 @@ Storage paths are concatenated verbatim, with no escaping. The updater depends o
 ```json
 "config": { "audit_logs_enabled": false, "task_polling_interval": "30s",
             "log_flush_interval": "2m0s", "software_sync_interval": "15m0s",
-            "services_sync_interval": "15m0s", "version": 7 }
+            "services_sync_interval": "15m0s", "packages_sync_interval": "1h0m0s",
+            "version": 7 }
 ```
 
-- `version` is monotonic. The agent applies a block only when it is newer than the last one it applied, and persists it as `server_config` in `config.json`.
-- Durations are Go-style (`"30s"`, `"15m0s"`, `"1h"`). The agent clamps them to `task_polling_interval` ≥ 10s, `log_flush_interval` ≥ 30s, the two syncs ≥ 5m, all ≤ 24h; a value that doesn't parse is ignored.
+- `version` is monotonic. The agent applies a block only when it is newer than the last one it applied (or the same version, when that was stored by an agent that didn't know `packages_sync_interval` yet), and persists it as `server_config` in `config.json`.
+- Durations are Go-style (`"30s"`, `"15m0s"`, `"1h"`). The agent clamps them to `task_polling_interval` ≥ 10s, `log_flush_interval` ≥ 30s, `software_sync_interval` and `services_sync_interval` ≥ 5m, `packages_sync_interval` ≥ 15m (6h when absent), all ≤ 24h; a value that doesn't parse is ignored.
 - Unknown members are ignored, and a missing `config` (an older server) changes nothing.
 - `audit_logs_enabled: false` stops the agent's audit-log pipeline. A local `audit_logs_enabled: false` in `config.json` stays off whatever the server sends. While the setting is off the server also drops older agents' uploads and answers `{"enqueued": false, "disabled": true}`.
 
