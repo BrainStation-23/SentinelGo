@@ -28,6 +28,10 @@ func unixHomeRoots() []homeRoot {
 		{kindNodeModules, ".bun/install/global/node_modules"},
 		{kindNodeModules, ".asdf/installs/nodejs/*/lib/node_modules"},
 		{kindNodeModules, ".local/share/mise/installs/node/*/lib/node_modules"},
+		// Packages run with npx and uvx. uv's environments-v2 only links to
+		// the environments in archive-v0.
+		{kindNpxCache, ".npm/_npx/*/node_modules"},
+		{kindUvxCache, ".cache/uv/archive-v0/*/lib/python*/site-packages"},
 		// pip install --user, pyenv, asdf, mise.
 		{kindSitePackages, ".local/lib/python*/site-packages"},
 		{kindSitePackages, ".pyenv/versions/*/lib/python*/site-packages"},

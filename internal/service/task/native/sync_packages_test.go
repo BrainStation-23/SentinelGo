@@ -57,3 +57,12 @@ func TestSyncPackages_Error(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestSyncPackages_ToolsOnly(t *testing.T) {
+	out, err := runSyncPackages(t, func(context.Context) (pkgsvc.Result, error) {
+		return pkgsvc.Result{ToolsEnabled: true, Tools: 4, Complete: true}, nil
+	})
+	if err != nil || out != "MCP servers and agent skills synced: 4" {
+		t.Errorf("got %q, %v", out, err)
+	}
+}

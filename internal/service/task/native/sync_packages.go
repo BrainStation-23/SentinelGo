@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"sentinelgo/internal/config"
@@ -52,10 +53,17 @@ func (h *syncPackagesHandler) Run(ctx context.Context, _ *config.Config, _ tasks
 	if err != nil {
 		return "", fmt.Errorf("sync-packages: %w", err)
 	}
-	if !res.Enabled {
+	if !res.Enabled && !res.ToolsEnabled {
 		return "package inventory is turned off for this organisation; nothing collected", nil
 	}
-	msg := fmt.Sprintf("packages synced: %d packages in %d upload(s)", res.Packages, res.Parts)
+	var done []string
+	if res.Enabled {
+		done = append(done, fmt.Sprintf("packages synced: %d packages in %d upload(s)", res.Packages, res.Parts))
+	}
+	if res.ToolsEnabled {
+		done = append(done, fmt.Sprintf("MCP servers and agent skills synced: %d", res.Tools))
+	}
+	msg := strings.Join(done, "; ")
 	if !res.Complete {
 		msg += " (some locations could not be read; nothing was retired)"
 	}

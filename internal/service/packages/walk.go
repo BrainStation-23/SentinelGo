@@ -2,17 +2,18 @@ package packages
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"sentinelgo/internal/sanitize"
+	"sentinelgo/internal/service/aitools"
 )
 
 // Budget of one project-scan run. A pass that doesn't fit continues in the
@@ -163,6 +164,12 @@ type projectScanner struct {
 	// binaryLocks counts bun.lockb files: Bun's old binary lockfile can't be
 	// read without running Bun.
 	binaryLocks int
+
+	// What the pass collects, and the MCP servers and agent skills found
+	// (#740, #741): kept as current, last are.
+	wantPackages, wantTools bool
+	homes                   []string
+	tools, lastTools        []aitools.Item
 }
 
 func newProjectScanner() *projectScanner { return &projectScanner{} }
@@ -178,6 +185,7 @@ func (p *projectScanner) reset() {
 // The caller holds mu.
 func (p *projectScanner) clear(key string) {
 	p.key, p.roots, p.queue, p.current, p.last, p.hasLast, p.errors, p.binaryLocks = key, nil, nil, nil, nil, false, 0, 0
+	p.tools, p.lastTools = nil, nil
 }
 
 // run continues the current pass within the run budget. It returns the
@@ -192,7 +200,9 @@ func (p *projectScanner) run(ctx context.Context, s Settings) (pkgs []Package, c
 	if depth <= 0 {
 		depth = defaultMaxDepth
 	}
-	key := strconv.Itoa(depth) + "\x00" + strings.Join(s.Roots, "\x00")
+	// The pass also runs for MCP servers and skills alone.
+	p.wantPackages, p.wantTools = s.Enabled || !s.AITools, s.AITools
+	key := fmt.Sprint(depth, p.wantPackages, p.wantTools) + "\x00" + strings.Join(s.Roots, "\x00")
 	if key != p.key {
 		// New roots or depth: what earlier passes found no longer answers
 		// for this configuration.
@@ -219,12 +229,22 @@ func (p *projectScanner) run(ctx context.Context, s Settings) (pkgs []Package, c
 			log.Printf("[packages] project scan: skipped %d bun.lockb files (binary; re-save as bun.lock to report them)", p.binaryLocks)
 		}
 		p.last, p.hasLast, p.current = p.current, true, nil
+		p.lastTools, p.tools = p.tools, nil
 		return slices.Clone(p.last), true, false
 	}
 	if p.hasLast {
 		return append(slices.Clone(p.last), p.current...), true, true
 	}
 	return slices.Clone(p.current), false, true
+}
+
+// foundTools returns the MCP servers and agent skills to report with what run
+// just returned: what this pass found so far, which is newer, then the last
+// finished pass. aitools.Normalize keeps the first of two for the same item.
+func (p *projectScanner) foundTools() []aitools.Item {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append(slices.Clone(p.tools), p.lastTools...)
 }
 
 // startPass queues the roots: the configured ones, or each user's home.
@@ -235,6 +255,7 @@ func (p *projectScanner) startPass(configured []string) {
 		paths = homes
 	}
 	p.roots, p.queue, p.current, p.errors, p.binaryLocks = nil, nil, nil, 0, 0
+	p.tools, p.homes = nil, homes
 	for _, path := range paths {
 		path = filepath.Clean(path)
 		if !filepath.IsAbs(path) {
@@ -266,6 +287,9 @@ func (p *projectScanner) visit(item walkItem, maxDepth int) int {
 		}
 	}
 	read := len(entries)
+	if p.wantTools {
+		p.visitTools(item.dir, entries, root.user)
+	}
 	pyLocked := false
 	reqFiles, reqPinned := 0, 0
 	var venvs []fs.DirEntry
@@ -376,7 +400,7 @@ func (p *projectScanner) parseLockfileInfo(path string, info fs.FileInfo, ecosys
 // readLockfile reads a lockfile within the size cap. Cloud placeholders
 // are never read: reading one would download it.
 func (p *projectScanner) readLockfile(path string, info fs.FileInfo) []byte {
-	if placeholder(info) {
+	if !p.wantPackages || placeholder(info) {
 		return nil
 	}
 	if info.Size() > maxLockfileBytes {
@@ -428,6 +452,9 @@ func (p *projectScanner) visitGoModule(dir string, e fs.DirEntry, hasSum bool, u
 // as a global install is, and nothing else in it is walked. The location is
 // the virtualenv. It returns the entries read.
 func (p *projectScanner) visitVenv(venv, user string) int {
+	if !p.wantPackages {
+		return 0
+	}
 	if info, err := os.Lstat(filepath.Join(venv, "pyvenv.cfg")); err != nil || !info.Mode().IsRegular() {
 		return 0
 	}

@@ -34,6 +34,12 @@ Storage paths are concatenated verbatim, with no escaping. The updater depends o
 
 See [02-config-module.md](02-config-module.md#server-side-settings-server_config) for how the agent applies each key.
 
+## MCP servers and agent skills
+
+`agent_get_package_settings` may answer `"ai_tools": true` (SentinelGo#740, SentinelGo#741). The agent then sends the MCP servers and agent skills it finds through `agent_enqueue_ai_tools`, with the same snapshot envelope as `agent_enqueue_packages` and `items` in place of `packages`. Without the key it collects none. It doesn't need `enabled`; `project_scan`, `roots` and `max_depth` apply to both.
+
+The fields of an item are in `internal/service/aitools/aitools.go`. Environment names and values, headers, arguments and a URL's user, path, query and fragment are never sent. Config files that are symbolic links are not read.
+
 ## Error responses
 
 | # | Case | Expected status | Expected body | Classification | Verified |
