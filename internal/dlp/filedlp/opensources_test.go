@@ -103,6 +103,9 @@ func TestOpenFileSources(t *testing.T) {
 func TestIsCopyProgram(t *testing.T) {
 	for p, want := range map[Process]bool{
 		{Exe: "/usr/bin/cp"}:                  true,
+		{Exe: "/usr/bin/gnucp", Name: "cp"}:   true, // Ubuntu 26.04
+		{Exe: "/usr/bin/gnumv", Name: "mv"}:   true,
+		{Exe: "/usr/bin/gnucat", Name: "cat"}: false,
 		{Exe: "/usr/bin/nautilus"}:            true,
 		{Exe: "/usr/libexec/kf6/kioworker"}:   true,
 		{Name: "rsync"}:                       true,
