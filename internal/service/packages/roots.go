@@ -29,6 +29,7 @@ const (
 	kindPubGlobal    = "pub-global"    // a dart pub global activate package (holds pubspec.lock)
 	kindPubCache     = "pub-cache"     // the Pub hosted cache (hosted/pub.dev)
 	kindRLibrary     = "r-library"     // an R library (<pkg>/DESCRIPTION)
+	kindEditorExt    = "editor-ext"    // the extensions folder of VS Code or an editor built on it
 )
 
 // rootEcosystem is the ecosystem each root kind reports. A root whose
@@ -43,7 +44,7 @@ var rootEcosystem = map[string]string{
 	kindCargoHome: EcosystemCargo, kindCargoCache: EcosystemCargo,
 	kindGemDir:    EcosystemRubyGems,
 	kindPubGlobal: EcosystemPub, kindPubCache: EcosystemPub,
-	kindRLibrary: EcosystemCRAN,
+	kindRLibrary: EcosystemCRAN, kindEditorExt: EcosystemVSCode,
 }
 
 // root is a global install location. pattern may hold * in a path segment
@@ -70,6 +71,8 @@ var userHomeDirs = userhomes.Dirs
 var (
 	systemRootsFn = systemRoots
 	homeRootsFn   = homeRoots
+	// editorExtRootsFn are the same folders on every OS.
+	editorExtRootsFn = editorExtRoots
 )
 
 // CollectGlobal returns the packages installed globally (and, for the
@@ -88,7 +91,7 @@ func CollectGlobal(ctx context.Context, accepts func(ecosystem string) bool) (pk
 	}
 	for _, home := range userHomeDirs() {
 		user := filepath.Base(home)
-		for _, hr := range homeRootsFn() {
+		for _, hr := range append(homeRootsFn(), editorExtRootsFn()...) {
 			if wanted(hr.kind) {
 				s.collectRoot(root{kind: hr.kind, pattern: filepath.Join(home, hr.rel)}, user)
 			}
@@ -141,6 +144,8 @@ func (s *scan) collectRoot(r root, user string) {
 			s.collectPubCache(dir, user)
 		case kindRLibrary:
 			s.collectRLibrary(dir, user)
+		case kindEditorExt:
+			s.collectEditorExtensions(dir, user)
 		}
 	}
 }
