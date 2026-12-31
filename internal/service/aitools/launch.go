@@ -2,6 +2,7 @@ package aitools
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -98,67 +99,59 @@ func (f flagSet) target(args []string) string {
 	return ""
 }
 
+// launcher is how one way to start a package names it. words come before the
+// flags, as in "npm exec".
+type launcher struct {
+	command string
+	words   []string
+	flags   flagSet
+	ref     func(spec string) pkgRef
+}
+
+var launchers = []launcher{
+	{"npx", nil, npxFlags, npmRef},
+	{"npm", []string{"exec"}, npxFlags, npmRef},
+	{"npm", []string{"x"}, npxFlags, npmRef},
+	{"bunx", nil, dlxFlags, npmRef},
+	{"bun", []string{"x"}, dlxFlags, npmRef},
+	{"pnpx", nil, dlxFlags, npmRef},
+	{"pnpm", []string{"dlx"}, dlxFlags, npmRef},
+	{"yarn", []string{"dlx"}, dlxFlags, npmRef},
+	{"uvx", nil, uvxFlags, pypiRef},
+	{"uv", []string{"tool", "run"}, uvxFlags, pypiRef},
+	{"pipx", []string{"run"}, pipxFlags, pypiRef},
+	{"docker", []string{"run"}, dockerFlags, dockerRef},
+	{"docker", []string{"container", "run"}, dockerFlags, dockerRef},
+	{"podman", []string{"run"}, dockerFlags, dockerRef},
+	{"podman", []string{"container", "run"}, dockerFlags, dockerRef},
+}
+
 // launchedPackage recognises the package a command runs through npx, uvx,
 // pipx or Docker (and what stands in for them). Any other command gives
 // nothing.
 func launchedPackage(command string, args []string) pkgRef {
-	if len(args) == 0 && strings.Contains(command, " ") {
-		// Some tools accept the whole command line as the command.
-		if f := strings.Fields(command); len(f) > 1 && !strings.ContainsAny(command, `"'\`) {
-			command, args = f[0], f[1:]
-		}
+	command, args = splitCommand(command, args)
+	if launcherName(command) == "cmd" && len(args) > 1 && strings.EqualFold(args[0], "/c") {
+		command, args = splitCommand(args[1], args[2:]) // Windows: cmd /c npx …
 	}
-	first := func(i int, words ...string) bool { // args[i] is one of words
-		if i >= len(args) {
-			return false
-		}
-		for _, w := range words {
-			if strings.EqualFold(args[i], w) {
-				return true
-			}
-		}
-		return false
-	}
-	switch launcherName(command) {
-	case "cmd": // Windows: cmd /c npx …
-		if first(0, "/c") && len(args) > 1 && launcherName(args[1]) != "cmd" {
-			return launchedPackage(args[1], args[2:])
-		}
-	case "npx":
-		return npmRef(npxFlags.target(args))
-	case "bunx", "pnpx":
-		return npmRef(dlxFlags.target(args))
-	case "npm":
-		if first(0, "exec", "x") {
-			return npmRef(npxFlags.target(args[1:]))
-		}
-	case "pnpm", "yarn":
-		if first(0, "dlx") {
-			return npmRef(dlxFlags.target(args[1:]))
-		}
-	case "bun":
-		if first(0, "x") {
-			return npmRef(dlxFlags.target(args[1:]))
-		}
-	case "uvx":
-		return pypiRef(uvxFlags.target(args))
-	case "uv":
-		if first(0, "tool") && first(1, "run") {
-			return pypiRef(uvxFlags.target(args[2:]))
-		}
-	case "pipx":
-		if first(0, "run") {
-			return pypiRef(pipxFlags.target(args[1:]))
-		}
-	case "docker", "podman":
-		if first(0, "container") {
-			args = args[1:]
-		}
-		if first(0, "run") {
-			return dockerRef(dockerFlags.target(args[1:]))
+	name := launcherName(command)
+	for _, l := range launchers {
+		n := len(l.words)
+		if l.command == name && len(args) >= n && slices.EqualFunc(args[:n], l.words, strings.EqualFold) {
+			return l.ref(l.flags.target(args[n:]))
 		}
 	}
 	return pkgRef{}
+}
+
+// splitCommand splits a whole command line given as the command, which some
+// tools accept. One with quotes is left alone.
+func splitCommand(command string, args []string) (string, []string) {
+	f := strings.Fields(command)
+	if len(args) > 0 || len(f) < 2 || strings.ContainsAny(command, `"'\`) {
+		return command, args
+	}
+	return f[0], f[1:]
 }
 
 // launcherName is a command's file name in lower case, without the folder and

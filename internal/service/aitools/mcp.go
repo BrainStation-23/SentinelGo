@@ -86,47 +86,59 @@ func decodeJSON(data []byte, v any) bool {
 func stripJSONC(data []byte) []byte {
 	out := make([]byte, 0, len(data))
 	comma := -1 // index in out of a comma nothing but space has followed
-	for i := 0; i < len(data); i++ {
-		c := data[i]
-		switch {
-		case c == '"':
-			start := i
-			for i++; i < len(data) && data[i] != '"'; i++ {
-				if data[i] == '\\' {
-					i++
-				}
-			}
-			out = append(out, data[start:min(i+1, len(data))]...)
-			comma = -1
-		case c == '/' && i+1 < len(data) && data[i+1] == '/':
-			for i < len(data) && data[i] != '\n' {
-				i++
-			}
-			out = append(out, '\n')
-		case c == '/' && i+1 < len(data) && data[i+1] == '*':
-			end := bytes.Index(data[i+2:], []byte("*/"))
-			if end < 0 {
-				return out
-			}
-			i += 2 + end + 1
-			out = append(out, ' ')
-		default:
-			switch c {
-			case ',':
-				comma = len(out)
-			case '}', ']':
-				if comma >= 0 {
-					out[comma] = ' '
-				}
-				comma = -1
-			case ' ', '\t', '\r', '\n':
-			default:
-				comma = -1
-			}
-			out = append(out, c)
+	for len(data) > 0 {
+		if n := commentLen(data); n > 0 {
+			out, data = append(out, ' '), data[n:]
+			continue
 		}
+		n := 1
+		switch data[0] {
+		case ' ', '\t', '\r', '\n':
+		case ',':
+			comma = len(out)
+		case '}', ']':
+			if comma >= 0 {
+				out[comma] = ' '
+			}
+			comma = -1
+		case '"':
+			n, comma = stringLen(data), -1
+		default:
+			comma = -1
+		}
+		out, data = append(out, data[:n]...), data[n:]
 	}
 	return out
+}
+
+// commentLen is the length of the comment data starts with, 0 for none.
+func commentLen(data []byte) int {
+	end, skip := []byte("\n"), 0
+	switch {
+	case bytes.HasPrefix(data, []byte("//")):
+	case bytes.HasPrefix(data, []byte("/*")):
+		end, skip = []byte("*/"), 2
+	default:
+		return 0
+	}
+	i := bytes.Index(data[2:], end)
+	if i < 0 {
+		return len(data)
+	}
+	return 2 + i + skip
+}
+
+// stringLen is the length of the JSON string data starts with.
+func stringLen(data []byte) int {
+	for i := 1; i < len(data); i++ {
+		switch data[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return len(data)
 }
 
 // parseServers reads a map of server name to config entry. An entry that

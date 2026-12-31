@@ -1,6 +1,7 @@
 package aitools
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -9,60 +10,75 @@ import (
 // reads only the command, args and url keys of those tables, so no TOML
 // library is needed. Their subtables (env, http_headers) are never read.
 func ParseCodex(data []byte) []Item {
-	var items []Item
-	var cur *server
-	name := ""
-	flush := func() {
-		if cur != nil {
-			items = append(items, cur.item(ClientCodex, name))
-		}
-		cur = nil
-	}
-	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	for i := 0; i < len(lines); i++ {
-		line := strings.TrimSpace(lines[i])
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		if line[0] == '[' {
-			flush()
-			if n, ok := codexTable(line); ok {
-				name, cur = n, &server{}
-			}
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		value = strings.TrimSpace(value)
-		if q := multilineQuote(value); q != "" { // text over several lines: skip it
-			for i++; i < len(lines) && !strings.Contains(lines[i], q); i++ {
-			}
-			continue
-		}
-		if strings.HasPrefix(value, "[") {
-			var args []string
-			var used int
-			args, used = tomlStrings(value, lines[i+1:])
-			i += used
-			if cur != nil && strings.TrimSpace(key) == "args" {
-				cur.args = args
-			}
-			continue
-		}
-		if cur == nil {
-			continue
-		}
-		switch strings.TrimSpace(key) {
-		case "command":
-			cur.command, _, _ = tomlString(value)
-		case "url":
-			cur.url, _, _ = tomlString(value)
+	p := codexParser{lines: strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")}
+	for len(p.lines) > 0 {
+		line := strings.TrimSpace(p.lines[0])
+		p.lines = p.lines[1:]
+		if strings.HasPrefix(line, "[") {
+			p.table(line)
+		} else if key, value, ok := strings.Cut(line, "="); ok && line[0] != '#' {
+			p.setting(strings.TrimSpace(key), strings.TrimSpace(value))
 		}
 	}
-	flush()
-	return items
+	p.flush()
+	return p.items
+}
+
+type codexParser struct {
+	lines []string // not read yet
+	items []Item
+	name  string
+	cur   *server // the server whose table this is; nil in any other table
+}
+
+func (p *codexParser) flush() {
+	if p.cur != nil {
+		p.items = append(p.items, p.cur.item(ClientCodex, p.name))
+	}
+	p.cur = nil
+}
+
+func (p *codexParser) table(header string) {
+	p.flush()
+	if name, ok := codexTable(header); ok {
+		p.name, p.cur = name, &server{}
+	}
+}
+
+// setting reads one key. Text and arrays over several lines are read to their
+// end in every table, so nothing in them is taken for a table or key.
+func (p *codexParser) setting(key, value string) {
+	if q := multilineQuote(value); q != "" {
+		p.skipPast(q)
+		return
+	}
+	var args []string
+	if strings.HasPrefix(value, "[") {
+		var used int
+		args, used = tomlStrings(value, p.lines)
+		p.lines = p.lines[used:]
+	}
+	if p.cur == nil {
+		return
+	}
+	switch key {
+	case "args":
+		p.cur.args = args
+	case "command":
+		p.cur.command, _, _ = tomlString(value)
+	case "url":
+		p.cur.url, _, _ = tomlString(value)
+	}
+}
+
+// skipPast drops the lines up to and including the one with q.
+func (p *codexParser) skipPast(q string) {
+	end := slices.IndexFunc(p.lines, func(l string) bool { return strings.Contains(l, q) })
+	if end < 0 {
+		p.lines = nil
+		return
+	}
+	p.lines = p.lines[end+1:]
 }
 
 // codexTable returns the server name of a [mcp_servers.<name>] header. The
@@ -122,32 +138,36 @@ func tomlStrings(first string, more []string) (values []string, used int) {
 	s, valid := first[1:], true
 	for {
 		s = strings.TrimLeft(s, " \t,")
-		switch {
-		case s == "" || s[0] == '#':
+		if s == "" || s[0] == '#' {
 			if used >= len(more) {
 				return nil, used
 			}
 			s = more[used]
 			used++
-		case s[0] == ']':
-			if !valid {
-				return nil, used
-			}
-			return values, used
-		default:
-			v, rest, ok := tomlString(s)
-			if !ok {
-				// Still find the end. After a broken string that is the rest
-				// of the line, which keeps this linear.
-				valid = false
-				if s[0] == '"' || s[0] == '\'' {
-					s = rest
-				} else {
-					s = s[1:]
-				}
-				continue
-			}
-			values, s = append(values, v), rest
+			continue
 		}
+		if s[0] == ']' {
+			break
+		}
+		v, rest, ok := arrayString(s)
+		if ok {
+			values = append(values, v)
+		}
+		valid, s = valid && ok, rest
 	}
+	if !valid {
+		return nil, used
+	}
+	return values, used
+}
+
+// arrayString reads the string s starts with. When there is none, rest is
+// where to go on looking for the end of the array: after a broken string that
+// is the next line, which keeps a crafted file from taking quadratic time.
+func arrayString(s string) (value, rest string, ok bool) {
+	value, rest, ok = tomlString(s)
+	if !ok && s[0] != '"' && s[0] != '\'' {
+		rest = s[1:]
+	}
+	return value, rest, ok
 }

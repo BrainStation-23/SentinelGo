@@ -156,25 +156,31 @@ func (t *toolScan) skills(base string, locks []string, scope, user string) {
 	}
 	for _, d := range skillDirs {
 		dir := filepath.Join(base, filepath.FromSlash(d.rel))
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			if !missing(err) {
-				t.complete = false
+		for _, name := range t.skillFolders(dir) {
+			if !known[name] {
+				t.add([]aitools.Item{aitools.LooseSkill(d.client, name)}, scope, filepath.Join(dir, name), user)
 			}
-			continue
-		}
-		for _, e := range entries[:min(len(entries), maxDirEntries)] {
-			name := e.Name()
-			if !isDir(e) || strings.HasPrefix(name, ".") || known[name] {
-				continue
-			}
-			folder := filepath.Join(dir, name)
-			if info, err := os.Lstat(filepath.Join(folder, "SKILL.md")); err != nil || !info.Mode().IsRegular() {
-				continue
-			}
-			t.add([]aitools.Item{aitools.LooseSkill(d.client, name)}, scope, folder, user)
 		}
 	}
+}
+
+// skillFolders returns the names of the folders in dir that hold a SKILL.md.
+func (t *toolScan) skillFolders(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.complete = t.complete && missing(err)
+		return nil
+	}
+	var names []string
+	for _, e := range entries[:min(len(entries), maxDirEntries)] {
+		if !isDir(e) || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if info, err := os.Lstat(filepath.Join(dir, e.Name(), "SKILL.md")); err == nil && info.Mode().IsRegular() {
+			names = append(names, e.Name())
+		}
+	}
+	return names
 }
 
 // missing reports whether err means there is nothing at the path, including
