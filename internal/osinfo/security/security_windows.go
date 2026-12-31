@@ -355,6 +355,18 @@ func readMDEOnboardingState() (value int, readable bool) {
 // readMDEOnboarding is swapped in tests.
 var readMDEOnboarding = readMDEOnboardingState
 
+// falconVersion is the installed CrowdStrike Falcon version.
+func falconVersion() string {
+	out, err := windowsRunCommand("reg", "query", `HKLM\SOFTWARE\CrowdStrike\Falcon`, "/v", "version")
+	if err != nil {
+		return stateUnknown
+	}
+	if v := parseRegSZ(out, "version"); v != "" {
+		return v
+	}
+	return stateUnknown
+}
+
 func collectEDRInfo() shared.EDRXDRDetectionInfo {
 	var info shared.EDRXDRDetectionInfo
 	knownEDR := []struct {
@@ -421,13 +433,7 @@ func collectEDRInfo() shared.EDRXDRDetectionInfo {
 		}
 
 		if e.svc == "CSFalconService" {
-			vOut, vErr := windowsRunCommand("reg", "query", `HKLM\SOFTWARE\CrowdStrike\Falcon`, "/v", "version")
-			if vErr == nil {
-				parsedVer := parseRegSZ(vOut, "version")
-				if parsedVer != "" {
-					agent.AgentVersion = parsedVer
-				}
-			}
+			agent.AgentVersion = falconVersion()
 		}
 
 		info.Agents = append(info.Agents, agent)
