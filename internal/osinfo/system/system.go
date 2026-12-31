@@ -35,7 +35,7 @@ func GetOSQueryVersion() string {
 	if runtime.GOOS == "windows" {
 		cmdName = "osqueryi.exe"
 	}
-	if output, err := shared.RunCommand(cmdName, "--version"); err == nil {
+	if output, err := runCommand(cmdName, "--version"); err == nil {
 		if v := parseOSQueryVersion(output); v != "" {
 			return v
 		}
@@ -51,12 +51,15 @@ func GetSerialInfo() (serial, source string) { return getSerialInfo() }
 func GetSerialNumber() string                   { s, _ := getSerialInfo(); return s }
 func GetAssetTag() string                       { return getAssetTag() }
 func GetHardwareModel() string                  { return getHardwareModel() }
-func GetBatteryCondition() string               { return getBatteryCondition() }
-func GetFQDN() string                           { return getFQDN() }
-func GetChassisType() string                    { return getChassisType() }
 func GetTPMVersion() string                     { return getTPMVersion() }
 func GetFirmwareInfo() (string, string, string) { return getFirmwareInfo() }
 func GetOSInformation() shared.OSInformation    { return getOSInformation() }
+
+// GetBatteryCondition, GetFQDN and GetChassisType return nil when the value
+// couldn't be read and "" when the device has none (#722, see clearable.go).
+func GetBatteryCondition() *string { return getBatteryCondition() }
+func GetFQDN() *string             { return getFQDN() }
+func GetChassisType() *string      { return getChassisType() }
 
 // osInfoBase fills the fields that don't vary by OS: arch, platform, timezone, boot time.
 func osInfoBase() shared.OSInformation {
@@ -69,7 +72,7 @@ func osInfoBase() shared.OSInformation {
 	osInfo.Architecture = arch
 	osInfo.OSPlatform = runtime.GOOS
 
-	tz, tzOffsetSecs := time.Now().Zone()
+	tz, tzOffsetSecs := hostZone(time.Now())
 	osInfo.OSTimeZone = tz
 	osInfo.OSTimeZoneOffsetMinutes = tzOffsetSecs / 60
 

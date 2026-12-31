@@ -21,6 +21,8 @@ import (
 //     collection loop reset their tickers.
 //   - software_sync_interval, services_sync_interval: the scheduler resets
 //     the software-sync and services-collect tickers.
+//   - packages_sync_interval: the package syncer reads it on its next tick
+//     (at most 15 minutes later), so there is nothing to reconcile.
 
 // watchServerConfig registers the handler for server config blocks.
 func (mi *MainIntegration) watchServerConfig() {
@@ -75,6 +77,7 @@ func logServerConfigChange(ch config.ServerConfigChange) {
 		{"log_flush_interval", b.LogFlushInterval, a.LogFlushInterval},
 		{"software_sync_interval", b.SoftwareSyncInterval, a.SoftwareSyncInterval},
 		{"services_sync_interval", b.ServicesSyncInterval, a.ServicesSyncInterval},
+		{"packages_sync_interval", b.PackagesSyncInterval, a.PackagesSyncInterval},
 	} {
 		if d.before != d.after {
 			log.Printf("Server config: %s %v -> %v", d.name, d.before, d.after)

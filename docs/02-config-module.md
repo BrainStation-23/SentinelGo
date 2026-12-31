@@ -198,6 +198,7 @@ components follow within one task poll; nothing restarts.
 | `log_flush_interval`      | `log_flush_interval`       | 30s – 24h   | The log collection loop resets its ticker. |
 | `software_sync_interval`  | `update_interval`          | 5m – 24h    | The scheduler retimes `software-sync`. |
 | `services_sync_interval`  | `services_update_interval` | 5m – 24h    | The scheduler retimes `services-collect`. |
+| `packages_sync_interval`  | none (default 6h)          | 15m – 24h   | The package syncer reads it on its next tick, at most 15 minutes later. |
 
 The local fields are never rewritten: the getters (`GetTaskPollingInterval`,
 `GetAuditLogsEnabled`, ..., `Effective`) return the server's value when it

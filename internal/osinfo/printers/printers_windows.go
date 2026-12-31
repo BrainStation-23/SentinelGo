@@ -7,17 +7,23 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// Command runners; variables so tests can make them fail.
+var (
+	runPowerShell = shared.RunPowerShell
+	runCommand    = shared.RunCommand
+)
+
 func getPrinters() []shared.Printer {
 	var printers []shared.Printer
 	seen := make(map[string]bool)
 
-	if output, err := shared.RunPowerShell(
+	if output, err := runPowerShell(
 		"Get-Printer | Select-Object Name, DriverName, Type | ConvertTo-Json -Depth 2"); err == nil {
 		printers = append(printers, parseWindowsPrinterJSON(output, seen)...)
 	}
 
 	if len(printers) == 0 {
-		if output, err := shared.RunCommand("wmic", "printer", "list", "brief"); err == nil {
+		if output, err := runCommand("wmic", "printer", "list", "brief"); err == nil {
 			printers = append(printers, parseWMICPrinterOutput(output, seen)...)
 		}
 	}

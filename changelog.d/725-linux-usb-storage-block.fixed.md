@@ -1,0 +1,1 @@
+- Linux: USB storage blocked with the `usb-storage` spelling or with `install usb-storage /bin/true` is reported as disabled (#725).

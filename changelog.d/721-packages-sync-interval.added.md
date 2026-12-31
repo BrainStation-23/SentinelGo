@@ -1,0 +1,1 @@
+- Packages: the console can set how often the package inventory is collected (`packages_sync_interval`, 15 minutes to 24 hours). Without the setting it stays at 6 hours (#721).

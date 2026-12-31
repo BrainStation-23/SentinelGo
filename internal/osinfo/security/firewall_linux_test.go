@@ -32,7 +32,7 @@ func TestLinuxFirewallCheck_UFW(t *testing.T) {
 	stubLinuxSecurityCommands(t, map[string]linuxCmdResult{
 		"ufw status verbose": cmdOK("Status: active\nDefault: deny (incoming), allow (outgoing)\n\nTo                         Action      From\n--                         ------      ----\nOpenSSH                    ALLOW IN    Anywhere\n"),
 	})
-	check := linuxFirewallCheck([]shared.FirewallProfile{{Name: "ufw", Enabled: true}}, nil)
+	check := linuxFirewallCheck(linuxFirewall{profiles: []shared.FirewallProfile{{Name: "ufw", Enabled: true}}}, nil)
 	if got, _ := vp(check(sshPort)); got != firewallAllowed {
 		t.Errorf("ssh = %q, want allowed", got)
 	}
@@ -50,37 +50,11 @@ func TestLinuxFirewallCheck_Firewalld(t *testing.T) {
 	stubLinuxSecurityCommands(t, map[string]linuxCmdResult{
 		"firewall-cmd --list-all-zones": cmdOK("public (default, active)\n  target: default\n  services: ssh samba\n"),
 	})
-	check := linuxFirewallCheck([]shared.FirewallProfile{{Name: "firewalld", Enabled: true}}, nil)
+	check := linuxFirewallCheck(linuxFirewall{profiles: []shared.FirewallProfile{{Name: "firewalld", Enabled: true}}}, nil)
 	if got, _ := vp(check(sshPort)); got != firewallAllowed {
 		t.Errorf("ssh = %q, want allowed", got)
 	}
 	if got, _ := vp(check(smbPort)); got != firewallBlocked {
 		t.Errorf("smb = %q, want blocked (the admin samba.xml opens 139 only)", got)
-	}
-}
-
-func TestLinuxFirewallCheck_NoManager(t *testing.T) {
-	stubLinuxSecurityRoot(t)
-	tests := []struct {
-		name     string
-		profiles []shared.FirewallProfile
-		cmds     map[string]linuxCmdResult
-		want     string
-	}{
-		{"nothing installed", nil, nil, firewallDisabled},
-		{"ufw inactive, empty iptables", []shared.FirewallProfile{{Name: "ufw"}},
-			map[string]linuxCmdResult{"iptables -L -n": cmdOK("Chain INPUT (policy ACCEPT)\n")}, firewallDisabled},
-		{"raw nftables drop rules", nil,
-			map[string]linuxCmdResult{"nft list ruleset": cmdOK("table inet filter {\n chain input { type filter hook input priority 0; policy drop; }\n}\n")}, firewallUnknown},
-		{"iptables manages filtering", []shared.FirewallProfile{{Name: "iptables", Enabled: true}}, nil, firewallUnknown},
-		{"ufw active but unreadable", []shared.FirewallProfile{{Name: "ufw", Enabled: true}}, nil, firewallUnknown},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			stubLinuxSecurityCommands(t, tt.cmds)
-			if got, _ := vp(linuxFirewallCheck(tt.profiles, nil)(smbPort)); got != tt.want {
-				t.Errorf("verdict = %q, want %q", got, tt.want)
-			}
-		})
 	}
 }

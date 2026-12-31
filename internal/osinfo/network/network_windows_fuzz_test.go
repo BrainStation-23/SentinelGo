@@ -14,8 +14,8 @@ import (
 
 func FuzzWindowsNetworkParsers(f *testing.F) {
 	for _, s := range []string{
-		netshInterfaceSpeed, netshInterfaceSpeedGbps, netshIPConfig, netshDNS, netshWlanInterfaces,
-		"Speed: -5 Mbps", "Speed: 9223372036854775807 Gbps", "Speed:", "Default Gateway: None",
+		netshIPConfig, netshDNS, netshWlanInterfaces,
+		"Default Gateway: None",
 		"Default Gateway: not-an-ip", "Signal : 99999999%", "Signal : -5%", "Channel : -3",
 		"SSID : ", ":", "", "\n\n\n",
 	} {
@@ -24,9 +24,6 @@ func FuzzWindowsNetworkParsers(f *testing.F) {
 	f.Add(netshWlanInterfaces, "")
 
 	f.Fuzz(func(t *testing.T, output, iface string) {
-		if n := parseSpeedMbps(output); n < 0 {
-			t.Fatalf("parseSpeedMbps = %d, want >= 0", n)
-		}
 		if gw := parseDefaultGateway(output); gw != "" && !isIPAddress(gw) {
 			t.Fatalf("gateway %q is not an IP address", gw)
 		}
@@ -35,7 +32,6 @@ func FuzzWindowsNetworkParsers(f *testing.F) {
 				t.Fatalf("DNS server %q is not an IP address", s)
 			}
 		}
-		_ = parseDeviceName(output)
 		if info := parseWiFiInfo(output, iface); info != nil {
 			if info.SSID == "" {
 				t.Fatal("parseWiFiInfo returned info with an empty SSID")

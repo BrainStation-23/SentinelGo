@@ -66,6 +66,8 @@ var knownPaths = absoluteOnly(func() map[string][]string {
 		"dsconfigad":      {"/usr/sbin/dsconfigad"},
 		"profiles":        {"/usr/bin/profiles"},
 		"open":            {"/usr/bin/open"},
+		"ifconfig":        {"/sbin/ifconfig", "/usr/sbin/ifconfig"},
+		"ipconfig":        {"/usr/sbin/ipconfig"},
 		// Homebrew's own prefixes: Apple Silicon, then Intel. Neither is a
 		// system directory, but each is fixed, unlike a PATH search.
 		"brew": {"/opt/homebrew/bin/brew", "/usr/local/bin/brew"},
@@ -109,6 +111,7 @@ var knownPaths = absoluteOnly(func() map[string][]string {
 		"gsettings":        {"/usr/bin/gsettings", "/bin/gsettings"},
 		"lastlog":          {"/usr/bin/lastlog", "/bin/lastlog"},
 		"lastlog2":         {"/usr/bin/lastlog2", "/bin/lastlog2"},
+		"nmcli":            {"/usr/bin/nmcli", "/bin/nmcli"},
 		"loginctl":         {"/usr/bin/loginctl", "/bin/loginctl"},
 		"needrestart":      {"/usr/sbin/needrestart", "/sbin/needrestart"},
 		"needs-restarting": {"/usr/bin/needs-restarting", "/bin/needs-restarting"},
@@ -149,6 +152,8 @@ var knownPaths = absoluteOnly(func() map[string][]string {
 		"sc.exe":     {filepath.Join(sys32, "sc.exe")},
 		"secedit":    {filepath.Join(sys32, "secedit.exe")},
 		"dsregcmd":   {filepath.Join(sys32, "dsregcmd.exe")},
+		"manage-bde": {filepath.Join(sys32, "manage-bde.exe")},
+		"w32tm":      {filepath.Join(sys32, "w32tm.exe")},
 		// MDM client: starts an OMA-DM session for an enrollment (#357).
 		"deviceenroller": {filepath.Join(sys32, "deviceenroller.exe")},
 		"schtasks":       {filepath.Join(sys32, "schtasks.exe")},

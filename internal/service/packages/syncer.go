@@ -21,10 +21,13 @@ const (
 	// TickInterval is how often the scheduler calls Tick. Each tick polls
 	// the settings, so a change in the console is picked up within it.
 	TickInterval = 15 * time.Minute
-	// collectInterval is how often packages are collected. Reading every
-	// global install folder is cheap, but there's no need to do it more
-	// often: package installs are rare compared with the software list.
+	// collectInterval is how often packages are collected unless SetInterval
+	// says otherwise (the server's packages_sync_interval, #721).
 	collectInterval = 6 * time.Hour
+	// tickSlack makes a collection due on the tick that lands on its
+	// interval rather than the one after: the last run started a moment
+	// after its own tick.
+	tickSlack = time.Minute
 	// resumeInterval is how soon a project scan pass that didn't fit in
 	// one run continues.
 	resumeInterval = TickInterval
@@ -98,13 +101,20 @@ type Syncer struct {
 	collect Collector
 	retry   Retrier
 	now     func() time.Time
+	// interval is how often to collect, read on every tick so a changed
+	// setting applies to the collection already waiting.
+	interval func() time.Duration
 
 	running atomic.Bool
 
-	mu          sync.Mutex
-	settings    Settings
-	known       bool // settings were fetched at least once
+	mu       sync.Mutex
+	settings Settings
+	known    bool // settings were fetched at least once
+	// nextCollect is a set time for the next collection: the first one after
+	// a start, or the rest of an unfinished project scan. Zero means one
+	// interval after lastCollect.
 	nextCollect time.Time
+	lastCollect time.Time
 	lastHash    string
 	lastSent    time.Time
 }
@@ -118,9 +128,22 @@ func NewSyncer(fetch SettingsFetcher, enqueue Enqueuer, collect Collector, retry
 	if retry == nil {
 		retry = func(_ context.Context, fn func() error) error { return fn() }
 	}
-	s := &Syncer{fetch: fetch, enqueue: enqueue, collect: collect, retry: retry, now: time.Now}
+	s := &Syncer{fetch: fetch, enqueue: enqueue, collect: collect, retry: retry, now: time.Now,
+		interval: func() time.Duration { return collectInterval }}
 	s.nextCollect = s.now().Add(randDuration(firstCollectSpread))
 	return s
+}
+
+// SetInterval makes get the collection interval; call it before the first
+// Tick. get may return a different value each time.
+func (s *Syncer) SetInterval(get func() time.Duration) { s.interval = get }
+
+// dueLocked reports whether a collection is due. s.mu is held.
+func (s *Syncer) dueLocked() bool {
+	if !s.nextCollect.IsZero() {
+		return !s.now().Before(s.nextCollect)
+	}
+	return !s.now().Before(s.lastCollect.Add(s.interval() - tickSlack))
 }
 
 // Tick is the scheduler task: poll the settings, then collect and upload if
@@ -130,7 +153,7 @@ func (s *Syncer) Tick(ctx context.Context) error {
 	changed, pollErr := s.pollSettings(ctx)
 	s.mu.Lock()
 	settings, known := s.settings, s.known
-	due := changed || !s.now().Before(s.nextCollect)
+	due := changed || s.dueLocked()
 	s.mu.Unlock()
 	if !known || !settings.Enabled || !due {
 		return pollErr
@@ -200,6 +223,7 @@ func (s *Syncer) run(ctx context.Context, settings Settings, force bool) (Result
 	}
 	defer s.running.Store(false)
 
+	started := s.now()
 	c := s.collect(ctx, settings)
 	complete := c.Complete
 	// Never send an ecosystem the server doesn't accept: it would reject the
@@ -211,7 +235,7 @@ func (s *Syncer) run(ctx context.Context, settings Settings, force bool) (Result
 	res := Result{Enabled: true, Packages: len(pkgs), Complete: complete}
 
 	s.mu.Lock()
-	s.nextCollect = s.now().Add(collectInterval)
+	s.lastCollect, s.nextCollect = started, time.Time{}
 	if c.More {
 		s.nextCollect = s.now().Add(resumeInterval)
 	}

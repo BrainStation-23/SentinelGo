@@ -3,7 +3,14 @@
 package network
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
+
+	psnet "github.com/shirou/gopsutil/v4/net"
 )
 
 const ipRouteOutput = `
@@ -199,5 +206,118 @@ func TestGet_Linux_Integration(t *testing.T) {
 		if a.AdapterType == "" {
 			t.Errorf("adapter[%d] %s: AdapterType is empty", i, a.InterfaceName)
 		}
+	}
+}
+
+const nmcliDevices = `GENERAL.DEVICE:wlan0
+GENERAL.TYPE:wifi
+GENERAL.STATE:100 (connected)
+DHCP4.OPTION[1]:dhcp_lease_time = 86400
+DHCP4.OPTION[2]:ip_address = 192.168.1.42
+
+GENERAL.DEVICE:eth0
+GENERAL.STATE:100 (connected)
+
+GENERAL.DEVICE:docker0
+GENERAL.STATE:100 (connected (externally))
+
+GENERAL.DEVICE:eth1
+GENERAL.STATE:10 (unmanaged)
+`
+
+func TestParseNmcliDHCP(t *testing.T) {
+	want := map[string]bool{"wlan0": true, "eth0": false}
+	if got := parseNmcliDHCP(nmcliDevices); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestDhclientLeaseAddress(t *testing.T) {
+	const leases = `lease {
+  interface "eth0";
+  fixed-address 10.0.0.5;
+}
+lease {
+  interface "eth0";
+  fixed-address 10.0.0.9;
+  option routers 10.0.0.1;
+}
+lease {
+  interface "eth1";
+  fixed-address 10.1.0.7;
+}
+`
+	for iface, want := range map[string]string{"eth0": "10.0.0.9", "eth1": "10.1.0.7", "eth2": ""} {
+		if got := dhclientLeaseAddress(leases, iface); got != want {
+			t.Errorf("%s = %q, want %q", iface, got, want)
+		}
+	}
+}
+
+func TestIPAddrDynamic(t *testing.T) {
+	const out = `2: eth0    inet 192.168.1.42/24 brd 192.168.1.255 scope global dynamic noprefixroute eth0\       valid_lft 86000sec preferred_lft 86000sec
+2: eth0    inet 192.168.1.50/24 scope global secondary eth0\       valid_lft forever preferred_lft forever`
+	if !ipAddrDynamic(out, "192.168.1.42") || ipAddrDynamic(out, "192.168.1.50") || ipAddrDynamic(out, "192.168.1.4") {
+		t.Error("the dynamic flag was read wrong")
+	}
+}
+
+func TestHostNetDHCP(t *testing.T) {
+	orig, origRoot := runCommand, networkHostRoot
+	t.Cleanup(func() { runCommand, networkHostRoot = orig, origRoot })
+	networkHostRoot = t.TempDir()
+	write := func(path, content string) {
+		full := filepath.Join(networkHostRoot, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("/run/systemd/netif/leases/3", "# This is private data.\nADDRESS=10.0.0.3\nNETMASK=255.255.255.0\n")
+	write("/var/lib/dhcp/dhclient.eth4.leases", "lease {\n  interface \"eth4\";\n  fixed-address 10.0.0.4;\n}\n")
+	runCommand = func(name string, args ...string) (string, error) {
+		switch cmd := strings.Join(append([]string{name}, args...), " "); cmd {
+		case "nmcli -t -f GENERAL,DHCP4 device show":
+			return nmcliDevices, nil
+		case "ip -4 -o addr show dev eth2":
+			return "2: eth2    inet 10.0.0.2/24 scope global dynamic eth2", nil
+		}
+		return "", errors.New("command failed")
+	}
+	host := newHostNet()
+	for _, c := range []struct {
+		name  string
+		index int
+		addr  string
+		want  string
+	}{
+		{"wlan0", 1, "192.168.1.42", "true"},
+		{"eth0", 9, "10.9.0.1", "false"},
+		{"eth2", 2, "10.0.0.2", "true"},
+		{"eth3", 3, "10.0.0.3", "true"},
+		{"eth3", 3, "10.0.0.33", "unknown"},
+		{"eth4", 4, "10.0.0.4", "true"},
+		{"eth1", 5, "10.0.0.5", "unknown"},
+	} {
+		got := "unknown"
+		if v := host.dhcp(psnet.InterfaceStat{Name: c.name, Index: c.index}, c.addr); v != nil {
+			got = map[bool]string{true: "true", false: "false"}[*v]
+		}
+		if got != c.want {
+			t.Errorf("%s %s = %s, want %s", c.name, c.addr, got, c.want)
+		}
+	}
+}
+
+func TestBuildAdapter_CommandsFail(t *testing.T) {
+	orig, origRoot := runCommand, networkHostRoot
+	t.Cleanup(func() { runCommand, networkHostRoot = orig, origRoot })
+	networkHostRoot = t.TempDir()
+	runCommand = func(string, ...string) (string, error) { return "", errors.New("command failed") }
+	a := buildAdapter(newHostNet(), psnet.InterfaceStat{Name: "wlan99", Flags: []string{"up"}, Addrs: []psnet.InterfaceAddr{{Addr: "10.0.0.5/24"}}})
+	if a.IPv4Addresses[0].IsDHCP != nil || a.SpeedMbps != 0 || a.WiFi != nil || a.DefaultGateway != "" {
+		t.Errorf("got %+v, want nothing definite", a)
 	}
 }

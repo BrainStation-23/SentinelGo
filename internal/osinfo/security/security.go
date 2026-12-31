@@ -3,6 +3,7 @@ package security
 import (
 	"log"
 	"math"
+	"slices"
 	"strings"
 
 	gnet "github.com/shirou/gopsutil/v4/net"
@@ -12,6 +13,11 @@ import (
 )
 
 const maxListeningPorts = 200
+
+// stateUnknown is reported for anything that couldn't be read. Every field
+// starts there and takes a definite value only from a read that worked, so
+// "Disabled" always means the feature was seen to be off (#714).
+const stateUnknown = "Unknown"
 
 // Collect returns a SecurityInfo populated by platform-specific probes.
 // Individual probe failures are swallowed; fields default to zero/unknown.
@@ -72,6 +78,7 @@ func firewallEnabledReport(profiles []shared.FirewallProfile) *bool {
 type avStatus struct {
 	health            string
 	realTimeProtected bool
+	realTimeUnknown   bool // no product says whether it's protecting
 	updated           bool
 }
 
@@ -89,10 +96,13 @@ func summarizeAntivirus(av shared.AntivirusProtectionInfo) avStatus {
 }
 
 func summarizeAVProducts(products []shared.AntivirusDetails) avStatus {
-	s := avStatus{health: "Healthy", updated: true}
+	s := avStatus{health: "Healthy", updated: true, realTimeUnknown: true}
 	for _, p := range products {
 		if strings.EqualFold(p.RealTimeProtectionState, "Enabled") {
 			s.realTimeProtected = true
+		}
+		if !strings.EqualFold(p.RealTimeProtectionState, stateUnknown) || !strings.EqualFold(p.ServiceStatus, stateUnknown) {
+			s.realTimeUnknown = false
 		}
 		if strings.EqualFold(p.UpdateStatus, "Out of Date") {
 			s.updated = false
@@ -100,6 +110,9 @@ func summarizeAVProducts(products []shared.AntivirusDetails) avStatus {
 		if strings.EqualFold(p.ServiceStatus, "Stopped") || strings.EqualFold(p.RealTimeProtectionState, "Disabled") {
 			s.health = "Unhealthy"
 		}
+	}
+	if s.realTimeUnknown {
+		s.health = stateUnknown
 	}
 	return s
 }
@@ -117,6 +130,9 @@ func summarizeEDR(edr shared.EDRXDRDetectionInfo) (health string, running bool) 
 	health = "None"
 	if len(edr.Agents) > 0 {
 		health = "Healthy"
+		if !slices.ContainsFunc(edr.Agents, func(a shared.EDRXDRAgentDetails) bool { return a.ServiceStatus != stateUnknown }) {
+			health = stateUnknown
+		}
 		for _, agent := range edr.Agents {
 			if agent.Running {
 				running = true
@@ -130,13 +146,17 @@ func summarizeEDR(edr shared.EDRXDRDetectionInfo) (health string, running bool) 
 }
 
 // summarizeHardwareControls rates Secure Boot + TPM as Strong (both enabled),
-// Unsupported (either is unsupported by the hardware), or Weak (otherwise).
+// Unsupported (either is unsupported by the hardware), Weak (either is off),
+// or Unknown (neither is off, but one couldn't be read).
 func summarizeHardwareControls(hw shared.HardwareSecurityInfo) string {
 	switch {
 	case strings.EqualFold(hw.SecureBootStatus, "Enabled") && strings.EqualFold(hw.TPMStatus, "Enabled"):
 		return "Strong"
 	case strings.EqualFold(hw.SecureBootStatus, "Unsupported") || strings.EqualFold(hw.TPMStatus, "Unsupported"):
 		return "Unsupported"
+	case !strings.EqualFold(hw.SecureBootStatus, "Disabled") && !strings.EqualFold(hw.TPMStatus, "Disabled") &&
+		(strings.EqualFold(hw.SecureBootStatus, stateUnknown) || strings.EqualFold(hw.TPMStatus, stateUnknown)):
+		return stateUnknown
 	default:
 		return "Weak"
 	}
@@ -194,28 +214,33 @@ func buildProtectionRecommendations(
 	if !strings.EqualFold(fw.FirewallState, "Enabled") && !strings.EqualFold(fw.FirewallState, "Unknown") {
 		recommendations = append(recommendations, "Enable host firewall protection.")
 	}
-	if len(av.Products) == 0 && av.WindowsDefenderDetails == nil {
-		recommendations = append(recommendations, "Install an Antivirus product to protect the endpoint.")
-	} else {
-		if !avs.realTimeProtected {
-			recommendations = append(recommendations, "Enable Real-Time Protection for Antivirus.")
-		}
-		if !avs.updated && avs.health != "None" {
-			recommendations = append(recommendations, "Update Antivirus signature definitions.")
-		}
-	}
+	recommendations = append(recommendations, antivirusRecommendations(av, avs)...)
 	if len(edr.Agents) == 0 {
 		recommendations = append(recommendations, "Install an EDR/XDR sensor for advanced threat detection.")
-	} else if !edrRunning {
+	} else if !edrRunning && slices.ContainsFunc(edr.Agents, func(a shared.EDRXDRAgentDetails) bool { return a.Stopped }) {
 		recommendations = append(recommendations, "Start the stopped EDR/XDR agent service.")
 	}
-	if !strings.EqualFold(enc.EncryptionStatus, "Encrypted") {
+	if !strings.EqualFold(enc.EncryptionStatus, "Encrypted") && !strings.EqualFold(enc.EncryptionStatus, stateUnknown) {
 		recommendations = append(recommendations, "Configure device encryption (BitLocker/FileVault/LUKS) to protect local data.")
 	}
 	if strings.EqualFold(hw.SecureBootStatus, "Disabled") {
 		recommendations = append(recommendations, "Enable UEFI Secure Boot in system firmware.")
 	}
 
+	return recommendations
+}
+
+func antivirusRecommendations(av shared.AntivirusProtectionInfo, avs avStatus) []string {
+	if len(av.Products) == 0 && av.WindowsDefenderDetails == nil {
+		return []string{"Install an Antivirus product to protect the endpoint."}
+	}
+	var recommendations []string
+	if !avs.realTimeProtected && !avs.realTimeUnknown {
+		recommendations = append(recommendations, "Enable Real-Time Protection for Antivirus.")
+	}
+	if !avs.updated && avs.health != "None" {
+		recommendations = append(recommendations, "Update Antivirus signature definitions.")
+	}
 	return recommendations
 }
 
@@ -306,6 +331,8 @@ func generatePostureSummary(
 	summary.EndpointProtectionStatus = "At Risk"
 	if avs.health == "Healthy" || edrHealth == "Healthy" {
 		summary.EndpointProtectionStatus = "Protected"
+	} else if avs.health == stateUnknown || edrHealth == stateUnknown {
+		summary.EndpointProtectionStatus = stateUnknown
 	}
 
 	return summary
@@ -385,4 +412,15 @@ func uploadedListeningPorts(ports []shared.ListeningPort) []shared.ListeningPort
 	}
 	log.Printf("security: listening ports truncated at %d of %d", maxListeningPorts, len(ports))
 	return ports[:maxListeningPorts]
+}
+
+// unknownDeviceEncryption is the answer when the encryption state couldn't
+// be read.
+func unknownDeviceEncryption() shared.DeviceEncryptionInfo {
+	return shared.DeviceEncryptionInfo{
+		EncryptionProvider:      stateUnknown,
+		EncryptionStatus:        stateUnknown,
+		ProtectionStatus:        stateUnknown,
+		RecoveryKeyBackupStatus: stateUnknown,
+	}
 }

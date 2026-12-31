@@ -328,7 +328,7 @@ func TestSimulateLinuxAndMacOS(t *testing.T) {
 			SSHPasswordAuth:        "Disabled",
 			SudoPrivilege:          "Configured",
 			PatchComplianceStatus:  "Compliant",
-			PendingSecurityPatches: 0,
+			PendingSecurityPatches: shared.Int(0),
 		}
 
 		net := shared.NetworkExposureAccessInfo{

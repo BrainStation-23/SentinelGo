@@ -3,24 +3,11 @@
 package network
 
 import (
+	"errors"
 	"testing"
+
+	psnet "github.com/shirou/gopsutil/v4/net"
 )
-
-const netshInterfaceSpeed = `
-Admin State:                    Enabled
-State:                          Connected
-Interface Type:                 Dedicated
-Interface Name:                 Wi-Fi
-Link Speed:                     1000 Mbps
-`
-
-const netshInterfaceSpeedGbps = `
-Admin State:                    Enabled
-State:                          Connected
-Interface Type:                 Dedicated
-Interface Name:                 Ethernet
-Link Speed:                     1 Gbps
-`
 
 const netshIPConfig = `
 Configuration for interface "Wi-Fi"
@@ -62,26 +49,6 @@ There is 1 interface on the system:
 
     Hosted network status  : Not available
 `
-
-func TestParseSpeedMbps(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		want  int64
-	}{
-		{"mbps value", netshInterfaceSpeed, 1000},
-		{"gbps value", netshInterfaceSpeedGbps, 1000},
-		{"empty output", "", 0},
-		{"no speed line", "Admin State: Enabled\nState: Connected\n", 0},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := parseSpeedMbps(tc.input); got != tc.want {
-				t.Errorf("parseSpeedMbps() = %d, want %d", got, tc.want)
-			}
-		})
-	}
-}
 
 func TestParseDefaultGateway(t *testing.T) {
 	tests := []struct {
@@ -287,44 +254,6 @@ func TestIsIPAddress(t *testing.T) {
 	}
 }
 
-func TestParseDeviceName(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		want  string
-	}{
-		{
-			"wifi adapter",
-			"MediaTek Wi-Fi 6E MT7922 (RZ616) 160MHz PCIe Adapter\r\n",
-			"MediaTek Wi-Fi 6E MT7922 (RZ616) 160MHz PCIe Adapter",
-		},
-		{
-			"ethernet adapter",
-			"Realtek PCIe GbE Family Controller\r\n",
-			"Realtek PCIe GbE Family Controller",
-		},
-		{
-			"empty output",
-			"",
-			"",
-		},
-		{
-			"whitespace only",
-			"  \r\n  ",
-			"",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := parseDeviceName(tc.input); got != tc.want {
-				t.Errorf("parseDeviceName() = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-// isLocallyAdministeredMAC returns true when the MAC's second bit is set,
-// indicating a software-assigned address (Wi-Fi Direct, hosted network, etc.).
 func isLocallyAdministeredMAC(mac string) bool {
 	if len(mac) < 2 {
 		return false
@@ -365,5 +294,32 @@ func TestGet_Windows_Integration(t *testing.T) {
 				t.Errorf("adapter[%d] %q (type=%s): DeviceName is empty", i, a.InterfaceName, a.AdapterType)
 			}
 		}
+	}
+}
+
+func TestBuildAdapter_CommandsFail(t *testing.T) {
+	origPS, orig := runPowerShell, runCommand
+	t.Cleanup(func() { runPowerShell, runCommand = origPS, orig })
+	runPowerShell = func(string) (string, error) { return "", errors.New("command failed") }
+	runCommand = func(string, ...string) (string, error) { return "", errors.New("command failed") }
+
+	iface := psnet.InterfaceStat{Index: 12, Name: "Wi-Fi", Flags: []string{"up"}, Addrs: []psnet.InterfaceAddr{{Addr: "10.0.0.5/24"}}}
+	a := buildAdapter(newHostNet(), iface)
+	if a.IPv4Addresses[0].IsDHCP != nil || a.SpeedMbps != 0 || a.WiFi != nil || a.DeviceName != "" ||
+		a.DefaultGateway != "" || a.DNSServers != nil {
+		t.Errorf("got %+v, want nothing definite", a)
+	}
+
+	runPowerShell = func(string) (string, error) { return windowsAdaptersJSON, nil }
+	a = buildAdapter(newHostNet(), iface)
+	if d := a.IPv4Addresses[0].IsDHCP; a.SpeedMbps != 866 || d == nil || !*d || a.DeviceName == "" {
+		t.Errorf("got %+v, is_dhcp %v; want 866 Mbps, DHCP, a device name", a, d)
+	}
+}
+
+// The query runs on this machine and describes at least one adapter.
+func TestWindowsAdapterQuery_Runs(t *testing.T) {
+	if host := newHostNet(); len(host.adapters) == 0 {
+		t.Fatal("the adapter query returned nothing on this machine")
 	}
 }

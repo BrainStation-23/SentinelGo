@@ -8,6 +8,9 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// runCommand is a variable so tests can make the command fail.
+var runCommand = shared.RunCommand
+
 // hidDeviceType is the generic device-type label used when a peripheral is
 // only identifiable as a HID device (no more specific type is available).
 const hidDeviceType = "HID Device"
@@ -15,7 +18,7 @@ const hidDeviceType = "HID Device"
 func getPeripherals() []shared.PeripheralDevice {
 	var peripherals []shared.PeripheralDevice
 
-	if output, err := shared.RunCommand("system_profiler", "SPUSBDataType", "-json"); err == nil {
+	if output, err := runCommand("system_profiler", "SPUSBDataType", "-json"); err == nil {
 		var result map[string]any
 		if err := json.Unmarshal([]byte(output), &result); err == nil {
 			if usbRaw, ok := result["SPUSBDataType"]; ok {
@@ -26,7 +29,7 @@ func getPeripherals() []shared.PeripheralDevice {
 		}
 	}
 
-	if output, err := shared.RunCommand("system_profiler", "SPBluetoothDataType", "-json"); err == nil {
+	if output, err := runCommand("system_profiler", "SPBluetoothDataType", "-json"); err == nil {
 		var result map[string]any
 		if err := json.Unmarshal([]byte(output), &result); err == nil {
 			if btRaw, ok := result["SPBluetoothDataType"]; ok {
@@ -37,7 +40,7 @@ func getPeripherals() []shared.PeripheralDevice {
 		}
 	}
 
-	if output, err := shared.RunCommand("system_profiler", "SPThunderboltDataType", "-json"); err == nil {
+	if output, err := runCommand("system_profiler", "SPThunderboltDataType", "-json"); err == nil {
 		var result map[string]any
 		if err := json.Unmarshal([]byte(output), &result); err == nil {
 			if tbRaw, ok := result["SPThunderboltDataType"]; ok {
@@ -48,7 +51,7 @@ func getPeripherals() []shared.PeripheralDevice {
 		}
 	}
 
-	if output, err := shared.RunCommand("system_profiler", "SPFireWireDataType", "-json"); err == nil {
+	if output, err := runCommand("system_profiler", "SPFireWireDataType", "-json"); err == nil {
 		var result map[string]any
 		if err := json.Unmarshal([]byte(output), &result); err == nil {
 			if fwRaw, ok := result["SPFireWireDataType"]; ok {
@@ -59,7 +62,7 @@ func getPeripherals() []shared.PeripheralDevice {
 		}
 	}
 
-	if output, err := shared.RunCommand("system_profiler", "SPAudioDataType", "-json"); err == nil {
+	if output, err := runCommand("system_profiler", "SPAudioDataType", "-json"); err == nil {
 		var result map[string]any
 		if err := json.Unmarshal([]byte(output), &result); err == nil {
 			if audioRaw, ok := result["SPAudioDataType"]; ok {
@@ -70,7 +73,7 @@ func getPeripherals() []shared.PeripheralDevice {
 		}
 	}
 
-	if ioregOutput, err := shared.RunCommand("ioreg", "-p", "IODeviceTree", "-r", "-n", "IOHIDSystem"); err == nil {
+	if ioregOutput, err := runCommand("ioreg", "-p", "IODeviceTree", "-r", "-n", "IOHIDSystem"); err == nil {
 		parseHIDDevices(ioregOutput, &peripherals)
 	}
 

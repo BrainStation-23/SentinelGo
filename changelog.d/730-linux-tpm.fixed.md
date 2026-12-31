@@ -1,0 +1,1 @@
+- Linux: a device without a TPM is reported as having none instead of a disabled one, and the TPM version is `Unknown` when it can't be read (#730).

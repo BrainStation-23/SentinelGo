@@ -64,24 +64,26 @@ func (s *ServicesService) SendByRPCIfChanged(ctx context.Context, deviceID strin
 // without representing a meaningful configuration change.
 func hashServiceList(list []models.ServiceInfo) string {
 	type entry struct {
-		Name        string
-		DisplayName string
-		Status      string
-		StartType   string
-		Description string
-		Source      string
-		RunAs       string
+		Name           string
+		DisplayName    string
+		Status         string
+		StartType      string
+		Description    string
+		Source         string
+		RunAs          string
+		ExecutablePath string
 	}
 	entries := make([]entry, len(list))
 	for i, s := range list {
 		entries[i] = entry{
-			Name:        s.Name,
-			DisplayName: s.DisplayName,
-			Status:      s.Status,
-			StartType:   s.StartType,
-			Description: s.Description,
-			Source:      s.Source,
-			RunAs:       s.RunAs,
+			Name:           s.Name,
+			DisplayName:    s.DisplayName,
+			Status:         s.Status,
+			StartType:      s.StartType,
+			Description:    s.Description,
+			Source:         s.Source,
+			RunAs:          s.RunAs,
+			ExecutablePath: s.ExecutablePath,
 		}
 	}
 	data, _ := json.Marshal(entries)

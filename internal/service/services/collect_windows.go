@@ -1,14 +1,11 @@
 package services
 
 import (
-	"context"
 	"encoding/json"
 	"log"
-	"os/exec"
 	"strings"
 	"time"
 
-	"sentinelgo/internal/binpath"
 	"sentinelgo/internal/models"
 )
 
@@ -22,14 +19,10 @@ func (s *ServicesService) platformServices() []models.ServiceInfo {
 
 // getWindowsServices queries Win32_Service via PowerShell CIM.
 func (s *ServicesService) getWindowsServices() ([]models.ServiceInfo, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), collectCmdTimeout)
-	defer cancel()
-
 	query := `Get-CimInstance -ClassName Win32_Service | ` +
-		`Select-Object Name,DisplayName,State,StartMode,Description,ProcessId,StartName | ` +
+		`Select-Object Name,DisplayName,State,StartMode,Description,ProcessId,StartName,PathName | ` +
 		`ConvertTo-Json -Compress`
-	cmd := exec.CommandContext(ctx, binpath.Resolve("powershell"), "-NoProfile", "-Command", query)
-	output, err := cmd.Output()
+	output, err := runCollectCmd("powershell", "-NoProfile", "-Command", query)
 	if err != nil {
 		log.Printf("services: Win32_Service query failed: %v", err)
 		return nil, false
@@ -48,6 +41,7 @@ type windowsServiceRecord struct {
 	Description string  `json:"Description"`
 	ProcessId   float64 `json:"ProcessId"` // JSON numbers decode as float64
 	StartName   string  `json:"StartName"`
+	PathName    string  `json:"PathName"` // command line; null for some drivers
 }
 
 func parseWindowsServiceOutput(output []byte) []models.ServiceInfo {
@@ -69,16 +63,17 @@ func parseWindowsServiceOutput(output []byte) []models.ServiceInfo {
 			continue
 		}
 		svcs = append(svcs, models.ServiceInfo{
-			Name:        r.Name,
-			DisplayName: r.DisplayName,
-			Status:      normalizeWindowsState(r.State),
-			StartType:   normalizeWindowsStartMode(r.StartMode),
-			Description: r.Description,
-			Source:      "windows_services",
-			PID:         int(r.ProcessId),
-			RunAs:       r.StartName,
-			FirstSeenAt: now,
-			UpdatedAt:   now,
+			Name:           r.Name,
+			DisplayName:    r.DisplayName,
+			Status:         normalizeWindowsState(r.State),
+			StartType:      normalizeWindowsStartMode(r.StartMode),
+			Description:    r.Description,
+			Source:         "windows_services",
+			PID:            int(r.ProcessId),
+			RunAs:          r.StartName,
+			ExecutablePath: strings.TrimSpace(r.PathName),
+			FirstSeenAt:    now,
+			UpdatedAt:      now,
 		})
 	}
 	return svcs

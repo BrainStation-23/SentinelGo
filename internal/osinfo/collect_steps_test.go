@@ -19,10 +19,10 @@ func fakeSteps(delay time.Duration) []step {
 	sleep := func() { time.Sleep(delay) }
 	return []step{
 		{"a", func(si *shared.SystemInfo) { sleep(); si.SerialNumber = "SN1" }},
-		{"b", func(si *shared.SystemInfo) { sleep(); si.FQDN = "host.example" }},
+		{"b", func(si *shared.SystemInfo) { sleep(); si.FQDN = shared.String("host.example") }},
 		{"c", func(si *shared.SystemInfo) { sleep(); si.TPMVersion = "2.0" }},
 		{"d", func(si *shared.SystemInfo) { sleep(); si.GPUs = []shared.GPU{{}} }},
-		{"e", func(si *shared.SystemInfo) { sleep(); si.ChassisType = "laptop" }},
+		{"e", func(si *shared.SystemInfo) { sleep(); si.ChassisType = shared.String("laptop") }},
 		{"f", func(si *shared.SystemInfo) { sleep(); si.AssetTag = "tag" }},
 	}
 }
@@ -62,13 +62,13 @@ func TestRunSteps_RunsWorkersAtATime(t *testing.T) {
 // A panicking collector leaves its fields empty; the others still run (#677).
 func TestRunSteps_PanicIsRecovered(t *testing.T) {
 	steps := []step{
-		{"ok-1", func(si *shared.SystemInfo) { si.FQDN = "host.example" }},
+		{"ok-1", func(si *shared.SystemInfo) { si.FQDN = shared.String("host.example") }},
 		{"boom", func(*shared.SystemInfo) { panic("collector bug") }},
 		{"ok-2", func(si *shared.SystemInfo) { si.TPMVersion = "2.0" }},
 	}
 	var si shared.SystemInfo
 	timings := runSteps(&si, steps, 2)
-	if si.FQDN != "host.example" || si.TPMVersion != "2.0" {
+	if si.FQDN == nil || *si.FQDN != "host.example" || si.TPMVersion != "2.0" {
 		t.Fatalf("other collectors must still run: %+v", si)
 	}
 	if !timings[1].Panicked || timings[0].Panicked || timings[2].Panicked {

@@ -1,6 +1,7 @@
 package mdm
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -178,4 +179,17 @@ func deref(s *string) string {
 		return "<nil>"
 	}
 	return *s
+}
+
+// With `profiles` failing, the enrollment is unknown, not "none" (#734).
+func TestCollect_CommandsFail(t *testing.T) {
+	fakeTools(t, "", "")
+	fail := errors.New("not available")
+	runCommand = func(string, ...string) (string, error) { return "", fail }
+	runCommandOutput = func(string, ...string) (string, int, error) { return "", -1, fail }
+	info := collect("mdm.example.com")
+	if info.EnrollmentType != TypeUnknown || info.ADEAssigned != nil || info.BootstrapTokenEscrowed != nil ||
+		info.ProfilePayloadTypes != nil || info.ManagedSettings != nil {
+		t.Errorf("info = %+v, want everything unknown", info)
+	}
 }

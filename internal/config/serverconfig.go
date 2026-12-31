@@ -13,8 +13,15 @@ const (
 	MinServerTaskPollingInterval = 10 * time.Second
 	MinServerLogFlushInterval    = 30 * time.Second
 	MinServerSyncInterval        = 5 * time.Minute
-	MaxServerInterval            = 24 * time.Hour
+	// MinServerPackagesSyncInterval is how often the package-sync task runs
+	// (packages.TickInterval); a shorter interval would have no effect.
+	MinServerPackagesSyncInterval = 15 * time.Minute
+	MaxServerInterval             = 24 * time.Hour
 )
+
+// DefaultPackagesSyncInterval is how often packages are collected when the
+// server sends no packages_sync_interval (#721).
+const DefaultPackagesSyncInterval = 6 * time.Hour
 
 // ServerConfig is the last agent-settings block the server sent in an RPC
 // reply ("config", sentinel-ops#902) and the agent applied. It is kept apart
@@ -27,6 +34,7 @@ type ServerConfig struct {
 	LogFlushInterval     Duration `json:"log_flush_interval,omitempty"`
 	SoftwareSyncInterval Duration `json:"software_sync_interval,omitempty"`
 	ServicesSyncInterval Duration `json:"services_sync_interval,omitempty"`
+	PackagesSyncInterval Duration `json:"packages_sync_interval,omitempty"`
 	Version              int64    `json:"version"`
 }
 
@@ -38,6 +46,7 @@ type serverConfigWire struct {
 	LogFlushInterval     string `json:"log_flush_interval"`
 	SoftwareSyncInterval string `json:"software_sync_interval"`
 	ServicesSyncInterval string `json:"services_sync_interval"`
+	PackagesSyncInterval string `json:"packages_sync_interval"`
 	Version              int64  `json:"version"`
 }
 
@@ -48,6 +57,7 @@ type EffectiveSettings struct {
 	LogFlushInterval     time.Duration
 	SoftwareSyncInterval time.Duration
 	ServicesSyncInterval time.Duration
+	PackagesSyncInterval time.Duration
 }
 
 // ServerConfigChange reports what ApplyServerConfig did.
@@ -108,6 +118,7 @@ func ParseServerConfig(raw []byte) (ServerConfig, []string, error) {
 		{"log_flush_interval", w.LogFlushInterval, MinServerLogFlushInterval, &sc.LogFlushInterval},
 		{"software_sync_interval", w.SoftwareSyncInterval, MinServerSyncInterval, &sc.SoftwareSyncInterval},
 		{"services_sync_interval", w.ServicesSyncInterval, MinServerSyncInterval, &sc.ServicesSyncInterval},
+		{"packages_sync_interval", w.PackagesSyncInterval, MinServerPackagesSyncInterval, &sc.PackagesSyncInterval},
 	} {
 		d, c := parseServerInterval(f.in, f.floor)
 		*f.out = Duration(d)
@@ -135,7 +146,7 @@ func (c *Config) ApplyServerConfig(raw []byte) (ServerConfigChange, error) {
 	c.serverMu.Lock()
 	defer c.serverMu.Unlock()
 
-	if c.ServerConfig != nil && sc.Version <= c.ServerConfig.Version {
+	if c.ServerConfig != nil && sc.Version <= c.ServerConfig.Version && !c.newlyKnownLocked(sc) {
 		return ServerConfigChange{}, nil
 	}
 	before := c.effectiveLocked()
@@ -147,6 +158,14 @@ func (c *Config) ApplyServerConfig(raw []byte) (ServerConfigChange, error) {
 		After:   c.effectiveLocked(),
 		Clamped: clamped,
 	}, nil
+}
+
+// newlyKnownLocked reports whether sc is the block already applied, but by an
+// agent too old to know packages_sync_interval (#721). It is applied again
+// then: the server only raises the version when an admin saves the settings.
+func (c *Config) newlyKnownLocked(sc ServerConfig) bool {
+	return sc.Version == c.ServerConfig.Version &&
+		c.ServerConfig.PackagesSyncInterval == 0 && sc.PackagesSyncInterval != 0
 }
 
 // Effective returns the server-controllable values the agent runs with.
@@ -182,6 +201,7 @@ func (c *Config) effectiveLocked() EffectiveSettings {
 		LogFlushInterval:     c.serverIntervalLocked(func(s *ServerConfig) Duration { return s.LogFlushInterval }, MinServerLogFlushInterval, localOr(c.LogFlushInterval, 5*time.Minute)),
 		SoftwareSyncInterval: c.serverIntervalLocked(func(s *ServerConfig) Duration { return s.SoftwareSyncInterval }, MinServerSyncInterval, localOr(c.UpdateInterval, 5*time.Minute)),
 		ServicesSyncInterval: c.serverIntervalLocked(func(s *ServerConfig) Duration { return s.ServicesSyncInterval }, MinServerSyncInterval, localOr(c.ServicesUpdateInterval, 5*time.Minute)),
+		PackagesSyncInterval: c.serverIntervalLocked(func(s *ServerConfig) Duration { return s.PackagesSyncInterval }, MinServerPackagesSyncInterval, DefaultPackagesSyncInterval),
 	}
 }
 

@@ -1,15 +1,30 @@
 package services
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+)
 
-func TestGetServiceList_ReturnsPlatformServices(t *testing.T) {
-	svc := NewServicesService()
-	// The exact contents are OS-dependent (real service enumeration); we only
-	// assert the dispatcher delegates to platformServices without panicking
-	// and returns a non-nil (possibly empty) slice.
-	list := svc.GetServiceList()
-	if list == nil {
-		t.Error("GetServiceList() = nil, want a non-nil slice (even if empty)")
+// stubCollectCmd replaces the enumeration commands; run gets the command line.
+func stubCollectCmd(t *testing.T, run func(cmdline string) (string, error)) {
+	t.Helper()
+	orig := runCollectCmd
+	runCollectCmd = func(name string, args ...string) ([]byte, error) {
+		out, err := run(strings.Join(append([]string{name}, args...), " "))
+		return []byte(out), err
+	}
+	t.Cleanup(func() { runCollectCmd = orig })
+}
+
+var errCmd = errors.New("exit status 1")
+
+// A failed listing gives no list at all, never an empty or all-stopped one:
+// callers then send nothing and the server keeps the last list (#734).
+func TestGetServiceList_FailingCommand(t *testing.T) {
+	stubCollectCmd(t, func(string) (string, error) { return "", errCmd })
+	if got := NewServicesService().GetServiceList(); got != nil {
+		t.Errorf("GetServiceList() = %v, want nil", got)
 	}
 }
 

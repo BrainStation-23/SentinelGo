@@ -4,20 +4,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// getHardwareModel returns "" when system_profiler can't be read: the
+// hostname isn't a model (#732).
 func getHardwareModel() string {
-	if output, err := shared.RunCommand("system_profiler", "SPHardwareDataType", "-json"); err == nil {
-		if model := parseDarwinHardwareModel(output); model != "" {
-			return model
-		}
+	output, err := runCommand("system_profiler", "SPHardwareDataType", "-json")
+	if err != nil {
+		return ""
 	}
-	hostname, _ := os.Hostname()
-	return hostname
+	return parseDarwinHardwareModel(output)
 }
 
 func getSerialInfo() (serial, source string) {
@@ -46,7 +45,7 @@ var errNoSerial = errors.New("no serial")
 // serialFromSystemProfiler reads the hardware serial number from
 // system_profiler's SPHardwareDataType JSON output.
 func serialFromSystemProfiler() (string, bool) {
-	output, err := shared.RunCommand("system_profiler", "SPHardwareDataType", "-json")
+	output, err := runCommand("system_profiler", "SPHardwareDataType", "-json")
 	if err != nil {
 		return "", false
 	}
@@ -62,25 +61,10 @@ func serialFromSystemProfiler() (string, bool) {
 	return serial, ok
 }
 
-// firstDarwinHardwareItem returns the first entry of system_profiler's
-// SPHardwareDataType array from an already-unmarshaled JSON result.
-func firstDarwinHardwareItem(result map[string]any) (map[string]any, bool) {
-	hardwareRaw, ok := result["SPHardwareDataType"]
-	if !ok {
-		return nil, false
-	}
-	hardwareArr, ok := hardwareRaw.([]any)
-	if !ok || len(hardwareArr) == 0 {
-		return nil, false
-	}
-	hardware, ok := hardwareArr[0].(map[string]any)
-	return hardware, ok
-}
-
 // serialFromIoreg reads IOPlatformSerialNumber from "ioreg -l" output, used
 // as a fallback when system_profiler doesn't report a serial number.
 func serialFromIoreg() (string, bool) {
-	output, err := shared.RunCommand("ioreg", "-l")
+	output, err := runCommand("ioreg", "-l")
 	if err != nil {
 		return "", false
 	}
@@ -92,36 +76,18 @@ func serialFromIoreg() (string, bool) {
 	return "", false
 }
 
-// serialFromIoregLine extracts the IOPlatformSerialNumber value from a single
-// ioreg -l output line, if present.
-func serialFromIoregLine(line string) (string, bool) {
-	if !strings.Contains(line, "IOPlatformSerialNumber") {
-		return "", false
-	}
-	parts := strings.Split(line, `"`)
-	for i, part := range parts {
-		if part == "IOPlatformSerialNumber" && i+2 < len(parts) {
-			return parts[i+2], true
-		}
-	}
-	return "", false
-}
-
-func getBatteryCondition() string {
+func getBatteryCondition() *string {
 	if condition, ok := batteryConditionFromSystemProfiler(); ok {
-		return condition
+		return &condition
 	}
-	if condition, ok := batteryConditionFromPmset(); ok {
-		return condition
-	}
-	return "No Battery"
+	return pmsetBatteryCondition(runCommand("pmset", "-g", "batt"))
 }
 
 // batteryConditionFromSystemProfiler reads battery status via
 // system_profiler's SPPowerDataType, returning ok=false when no battery
 // information is reported.
 func batteryConditionFromSystemProfiler() (string, bool) {
-	output, err := shared.RunCommand("system_profiler", "SPPowerDataType", "-json")
+	output, err := runCommand("system_profiler", "SPPowerDataType", "-json")
 	if err != nil || !strings.Contains(output, "BatteryInformation") {
 		return "", false
 	}
@@ -134,98 +100,20 @@ func batteryConditionFromSystemProfiler() (string, bool) {
 	return "", false
 }
 
-// batteryStatusFromProfilerOutput scans system_profiler output line by line
-// for a BatteryStatus/State of Charge field.
-func batteryStatusFromProfilerOutput(output string) (string, bool) {
-	for _, line := range strings.Split(output, "\n") {
-		if status, ok := batteryStatusFromLine(line); ok {
-			return status, true
-		}
-	}
-	return "", false
-}
+func getFQDN() *string { return fqdnValue(runCommand("hostname", "-f")) }
 
-// batteryStatusFromLine extracts the value of a "BatteryStatus" or
-// "State of Charge" JSON line, if present and non-empty.
-func batteryStatusFromLine(line string) (string, bool) {
-	if !strings.Contains(line, "BatteryStatus") && !strings.Contains(line, "State of Charge") {
-		return "", false
-	}
-	parts := strings.Split(line, ":")
-	if len(parts) < 2 {
-		return "", false
-	}
-	status := strings.Trim(strings.TrimSpace(parts[1]), `",`)
-	return status, status != ""
-}
-
-// batteryConditionFromPmset reads battery percentage via "pmset -g batt",
-// returning ok=false when no battery is reported.
-func batteryConditionFromPmset() (string, bool) {
-	output, err := shared.RunCommand("pmset", "-g", "batt")
-	if err != nil {
-		return "", false
-	}
-	if strings.Contains(output, "Battery Power") {
-		if percent, ok := batteryPercentFromPmsetOutput(output); ok {
-			return percent, true
-		}
-	}
-	if strings.Contains(output, "AC Power") {
-		return "Charging", true
-	}
-	return "", false
-}
-
-// batteryPercentFromPmsetOutput scans pmset output line by line for a
-// percentage field.
-func batteryPercentFromPmsetOutput(output string) (string, bool) {
-	for _, line := range strings.Split(output, "\n") {
-		if percent, ok := batteryPercentFromLine(line); ok {
-			return percent, true
-		}
-	}
-	return "", false
-}
-
-// batteryPercentFromLine extracts "<label> <NN%>" from a pmset battery line.
-func batteryPercentFromLine(line string) (string, bool) {
-	if !strings.Contains(line, "%") {
-		return "", false
-	}
-	fields := strings.Fields(line)
-	for i, field := range fields {
-		if strings.HasSuffix(field, "%") && i > 0 {
-			return fields[i-1] + " " + field, true
-		}
-	}
-	return "", false
-}
-
-func getFQDN() string {
-	if output, err := shared.RunCommand("hostname", "-f"); err == nil {
-		if fqdn := strings.TrimSpace(output); fqdn != "" {
-			return fqdn
-		}
-	}
-	h, _ := os.Hostname()
-	return h
-}
-
-func getChassisType() string {
-	return parseDarwinChassisType(getHardwareModel())
-}
+func getChassisType() *string { return darwinChassisType(getHardwareModel()) }
 
 func getOSInformation() shared.OSInformation {
 	osInfo := osInfoBase()
 	var version, buildVersion string
-	if out, err := shared.RunCommand("sw_vers", "-productVersion"); err == nil {
+	if out, err := runCommand("sw_vers", "-productVersion"); err == nil {
 		version = strings.TrimSpace(out)
 	}
-	if out, err := shared.RunCommand("sw_vers", "-productName"); err == nil {
+	if out, err := runCommand("sw_vers", "-productName"); err == nil {
 		osInfo.OSName = strings.TrimSpace(out)
 	}
-	if out, err := shared.RunCommand("sw_vers", "-buildVersion"); err == nil {
+	if out, err := runCommand("sw_vers", "-buildVersion"); err == nil {
 		buildVersion = strings.TrimSpace(out)
 	}
 
@@ -246,7 +134,7 @@ func getOSInformation() shared.OSInformation {
 func getFirmwareInfo() (firmwareType, vendor, version string) {
 	firmwareType = "UEFI"
 	vendor = "Apple"
-	output, err := shared.RunCommand("system_profiler", "SPHardwareDataType", "-json")
+	output, err := runCommand("system_profiler", "SPHardwareDataType", "-json")
 	if err != nil {
 		return
 	}
@@ -269,7 +157,7 @@ func getFirmwareInfo() (firmwareType, vendor, version string) {
 }
 
 func getTPMVersion() string {
-	output, err := shared.RunCommand("system_profiler", "SPiBridgeDataType", "-json")
+	output, err := runCommand("system_profiler", "SPiBridgeDataType", "-json")
 	if err != nil {
 		return ""
 	}

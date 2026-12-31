@@ -240,14 +240,24 @@ func TestWindowsBackupEnabled(t *testing.T) {
 }
 
 func TestWindowsTimeSync(t *testing.T) {
-	assertJSON(t, windowsTimeSync("NTP", "time.windows.com,0x9 pool.ntp.org,0x1", 3), `{"enabled":true,"source":"time.windows.com"}`)
-	assertJSON(t, windowsTimeSync("NT5DS", "", 2), `{"enabled":true,"source":"domain hierarchy"}`)
-	assertJSON(t, windowsTimeSync("NoSync", "time.windows.com,0x9", 3), `{"enabled":false}`)
-	assertJSON(t, windowsTimeSync("NTP", "x", 4), `{"enabled":false,"source":"x"}`)
-	// Type unreadable: the service start type alone doesn't say it syncs.
-	assertJSON(t, windowsTimeSync("", "", 3), `{}`)
-	assertJSON(t, windowsTimeSync("", "", 4), `{"enabled":false}`)
-	if windowsTimeSync("", "", -1) != nil {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	unread := w32tmStatus{}
+	synced := func(age time.Duration) w32tmStatus { return w32tmStatus{read: true, lastSuccess: now.Add(-age)} }
+
+	// The last successful sync decides, not the configured type (#724).
+	assertJSON(t, windowsTimeSync("NTP", "time.windows.com,0x9 pool.ntp.org,0x1", 3, synced(time.Hour), now),
+		`{"enabled":true,"source":"time.windows.com","last_success_at":"2026-12-31T11:00:00Z"}`)
+	assertJSON(t, windowsTimeSync("NTP", "x", 3, synced(8*24*time.Hour), now),
+		`{"enabled":false,"source":"x","last_success_at":"2026-12-23T12:00:00Z"}`)
+	assertJSON(t, windowsTimeSync("NT5DS", "", 2, w32tmStatus{read: true}, now), `{"enabled":false,"source":"domain hierarchy"}`)
+	assertJSON(t, windowsTimeSync("", "", -1, synced(time.Hour), now), `{"enabled":true,"last_success_at":"2026-12-31T11:00:00Z"}`)
+
+	// w32tm fails: only a configuration that rules synchronisation out counts.
+	assertJSON(t, windowsTimeSync("NTP", "x", 3, unread, now), `{"source":"x"}`)
+	assertJSON(t, windowsTimeSync("NoSync", "time.windows.com,0x9", 3, unread, now), `{"enabled":false}`)
+	assertJSON(t, windowsTimeSync("NTP", "x", 4, unread, now), `{"enabled":false,"source":"x"}`)
+	assertJSON(t, windowsTimeSync("", "", 3, unread, now), `{}`)
+	if windowsTimeSync("", "", -1, unread, now) != nil {
 		t.Error("nothing readable should give nil")
 	}
 }

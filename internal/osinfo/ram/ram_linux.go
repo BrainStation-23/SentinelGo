@@ -8,8 +8,11 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// runCommand is a variable so tests can make the command fail.
+var runCommand = shared.RunCommand
+
 func getRAMs() shared.RAMInfo {
-	output, err := shared.RunCommand("dmidecode", "-t", "memory")
+	output, err := runCommand("dmidecode", "-t", "memory")
 	if err == nil {
 		rams, totalBytes := parseDmidecodeOutput(output)
 		if len(rams) > 0 {
@@ -218,7 +221,7 @@ func lshwClockSpeed(lshwOut string) int {
 
 // enrichFromLshw fills any missing RAM metadata fields using lshw -C memory.
 func enrichFromLshw(ramType, manufacturer string, clockSpeed int) (string, string, int) {
-	lshwOut, err := shared.RunCommand("lshw", "-C", "memory")
+	lshwOut, err := runCommand("lshw", "-C", "memory")
 	if err != nil {
 		return ramType, manufacturer, clockSpeed
 	}

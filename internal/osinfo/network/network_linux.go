@@ -3,8 +3,12 @@ package network
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+
+	psnet "github.com/shirou/gopsutil/v4/net"
 
 	"sentinelgo/internal/osinfo/shared"
 )
@@ -33,8 +37,134 @@ func getAdapterType(name string) string {
 	}
 }
 
-func getSpeedMbps(name string) int64 {
-	data, err := os.ReadFile(fmt.Sprintf("/sys/class/net/%s/speed", name))
+// networkHostRoot is prefixed to the DHCP lease paths; "" in production, a
+// t.TempDir() tree in tests.
+var networkHostRoot = ""
+
+// hostNet holds NetworkManager's view of every device, read once.
+type hostNet struct {
+	nm map[string]bool
+}
+
+func newHostNet() *hostNet {
+	out, err := runCommand("nmcli", "-t", "-f", "GENERAL,DHCP4", "device", "show")
+	if err != nil {
+		return &hostNet{}
+	}
+	return &hostNet{nm: parseNmcliDHCP(out)}
+}
+
+func (h *hostNet) deviceName(psnet.InterfaceStat) string { return "" }
+
+func (h *hostNet) wifi(name string) *shared.WiFiInfo { return getWiFiInfo(name) }
+
+// dhcp reports whether addr came from DHCP: the kernel holds it for a limited
+// time (how DHCP clients install a lease), NetworkManager says, or it is in a
+// systemd-networkd or dhclient lease. nil when none of them answers: a static
+// address outside NetworkManager looks the same as one from an unknown client
+// with an endless lease.
+func (h *hostNet) dhcp(iface psnet.InterfaceStat, addr string) *bool {
+	if out, err := runCommand("ip", "-4", "-o", "addr", "show", "dev", iface.Name); err == nil && ipAddrDynamic(out, addr) {
+		return shared.Bool(true)
+	}
+	if v, ok := h.nm[iface.Name]; ok {
+		return shared.Bool(v)
+	}
+	if linuxLeaseHas(iface, addr) {
+		return shared.Bool(true)
+	}
+	return nil
+}
+
+// linuxLeaseHas looks for addr in the leases of systemd-networkd (one file
+// per interface index) and dhclient.
+func linuxLeaseHas(iface psnet.InterfaceStat, addr string) bool {
+	// #nosec G304 - fixed system directory
+	if data, err := os.ReadFile(networkHostRoot + "/run/systemd/netif/leases/" + strconv.Itoa(iface.Index)); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.TrimSpace(line) == "ADDRESS="+addr {
+				return true
+			}
+		}
+	}
+	for _, pat := range []string{"/var/lib/dhcp/*.lease*", "/var/lib/dhclient/*.lease*"} {
+		files, _ := filepath.Glob(networkHostRoot + pat)
+		for _, f := range files {
+			// #nosec G304 - fixed system directories
+			if data, err := os.ReadFile(f); err == nil && dhclientLeaseAddress(string(data), iface.Name) == addr {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dhclientLeaseAddress returns the address of iface's last lease in a
+// dhclient lease file, which appends each renewal; "" when it has none.
+func dhclientLeaseAddress(content, iface string) string {
+	var ifName, addr, last string
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSuffix(strings.TrimSpace(line), ";")
+		switch {
+		case strings.HasPrefix(line, "lease "):
+			ifName, addr = "", ""
+		case strings.HasPrefix(line, "interface "):
+			ifName = strings.Trim(strings.TrimPrefix(line, "interface "), `"`)
+		case strings.HasPrefix(line, "fixed-address "):
+			addr = strings.TrimSpace(strings.TrimPrefix(line, "fixed-address "))
+		case line == "}":
+			if ifName == iface && addr != "" {
+				last = addr
+			}
+		}
+	}
+	return last
+}
+
+// ipAddrDynamic reports whether `ip -4 -o addr show` lists addr with the
+// "dynamic" flag: it has a limited lifetime.
+func ipAddrDynamic(out, addr string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		for i := range f {
+			if f[i] == "inet" && i+1 < len(f) {
+				if ip, _, _ := strings.Cut(f[i+1], "/"); ip == addr {
+					return slices.Contains(f[i+2:], "dynamic")
+				}
+			}
+		}
+	}
+	return false
+}
+
+// parseNmcliDHCP reads `nmcli -t -f GENERAL,DHCP4 device show`: for each
+// device NetworkManager has connected, whether it holds a DHCP lease. Devices
+// it doesn't manage, or that something else configured ("connected
+// (externally)"), are left out.
+func parseNmcliDHCP(out string) map[string]bool {
+	devices := map[string]bool{}
+	var dev string
+	for _, line := range strings.Split(out, "\n") {
+		key, val, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok {
+			continue
+		}
+		switch {
+		case key == "GENERAL.DEVICE":
+			dev = val
+		case key == "GENERAL.STATE" && dev != "" && val == "100 (connected)":
+			devices[dev] = false
+		case strings.HasPrefix(key, "DHCP4.OPTION"):
+			if _, connected := devices[dev]; connected {
+				devices[dev] = true
+			}
+		}
+	}
+	return devices
+}
+
+func (h *hostNet) speedMbps(iface psnet.InterfaceStat, _ string) int64 {
+	data, err := os.ReadFile(fmt.Sprintf("/sys/class/net/%s/speed", iface.Name))
 	if err != nil {
 		return 0
 	}
@@ -46,7 +176,7 @@ func getSpeedMbps(name string) int64 {
 }
 
 func getDefaultGateway(name string) string {
-	output, err := shared.RunCommand("ip", "route", "show", "dev", name)
+	output, err := runCommand("ip", "route", "show", "dev", name)
 	if err != nil {
 		return ""
 	}
@@ -82,10 +212,6 @@ func parseDNSServersFromResolvConf(content string) []string {
 	return servers
 }
 
-func getDeviceName(_ string) string {
-	return ""
-}
-
 func getAdapterManufacturer(name string) string {
 	if output, err := shared.ReadFileContent(fmt.Sprintf("/sys/class/net/%s/device/vendor", name)); err == nil {
 		vendor := strings.TrimSpace(output)
@@ -97,7 +223,7 @@ func getAdapterManufacturer(name string) string {
 }
 
 func getWiFiInfo(name string) *shared.WiFiInfo {
-	output, err := shared.RunCommand("iw", "dev", name, "link")
+	output, err := runCommand("iw", "dev", name, "link")
 	if err != nil {
 		return nil
 	}

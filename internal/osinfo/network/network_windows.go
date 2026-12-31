@@ -4,8 +4,55 @@ import (
 	"strconv"
 	"strings"
 
+	psnet "github.com/shirou/gopsutil/v4/net"
+
 	"sentinelgo/internal/osinfo/shared"
 )
+
+// windowsAdapterQuery reads every adapter's description and link speed
+// (Get-NetAdapter, with Win32_NetworkAdapter as the fallback) and its DHCP
+// setting (Win32_NetworkAdapterConfiguration), as numbers, so nothing
+// depends on the Windows language. Each source is read on its own: one that
+// fails is left out of the result.
+const windowsAdapterQuery = `$r=[ordered]@{};` +
+	`try { $r.Adapters=@(Get-NetAdapter -ErrorAction Stop | ForEach-Object { [PSCustomObject]@{Index=[int]$_.ifIndex;` +
+	`Description=[string]$_.InterfaceDescription;Receive=[uint64]$_.ReceiveLinkSpeed;Transmit=[uint64]$_.TransmitLinkSpeed} }) } catch {};` +
+	`try { $r.Legacy=@(Get-CimInstance Win32_NetworkAdapter -ErrorAction Stop | ForEach-Object { [PSCustomObject]@{Index=[int]$_.InterfaceIndex;` +
+	`Description=[string]$_.Description;Receive=[uint64]$_.Speed} }) } catch {};` +
+	`try { $r.Configs=@(Get-CimInstance Win32_NetworkAdapterConfiguration -ErrorAction Stop | ForEach-Object { [PSCustomObject]@{` +
+	`Index=[int]$_.InterfaceIndex;DHCP=$_.DHCPEnabled} }) } catch {};` +
+	`ConvertTo-Json -Compress -Depth 4 -InputObject $r`
+
+// runPowerShell runs the adapter query; a variable so tests can make it fail.
+var runPowerShell = shared.RunPowerShell
+
+// hostNet holds the adapter details windowsAdapterQuery reads for every
+// adapter at once, keyed by interface index.
+type hostNet struct {
+	adapters map[int]windowsAdapter
+}
+
+func newHostNet() *hostNet {
+	out, err := runPowerShell(windowsAdapterQuery)
+	if err != nil {
+		return &hostNet{}
+	}
+	return &hostNet{adapters: parseWindowsAdapters(out)}
+}
+
+func (h *hostNet) deviceName(iface psnet.InterfaceStat) string {
+	return h.adapters[iface.Index].description
+}
+
+func (h *hostNet) speedMbps(iface psnet.InterfaceStat, _ string) int64 {
+	return h.adapters[iface.Index].speedMbps
+}
+
+// dhcp returns the adapter's DHCP setting, which on Windows covers all its
+// IPv4 addresses.
+func (h *hostNet) dhcp(iface psnet.InterfaceStat, _ string) *bool {
+	return h.adapters[iface.Index].dhcp
+}
 
 func getFriendlyName(name string) string {
 	// On Windows, gopsutil already returns the user-visible adapter name (e.g. "Wi-Fi", "Ethernet 2").
@@ -32,36 +79,8 @@ func getAdapterType(name string) string {
 	}
 }
 
-func getSpeedMbps(name string) int64 {
-	output, err := shared.RunCommand("netsh", "interface", "show", "interface", "name="+name)
-	if err != nil {
-		return 0
-	}
-	return parseSpeedMbps(output)
-}
-
-func parseSpeedMbps(output string) int64 {
-	for _, line := range strings.Split(output, "\n") {
-		line = strings.TrimSpace(line)
-		kv := splitKV(line)
-		if kv == nil {
-			continue
-		}
-		k := strings.ToLower(kv[0])
-		if strings.Contains(k, "speed") {
-			parts := strings.Fields(kv[1])
-			if len(parts) >= 2 {
-				if mbps, ok := linkSpeedMbps(parts[0], parts[1]); ok {
-					return mbps
-				}
-			}
-		}
-	}
-	return 0
-}
-
 func getDefaultGateway(name string) string {
-	output, err := shared.RunCommand("netsh", "interface", "ip", "show", "config", "name="+name)
+	output, err := runCommand("netsh", "interface", "ip", "show", "config", "name="+name)
 	if err != nil {
 		return ""
 	}
@@ -84,7 +103,7 @@ func parseDefaultGateway(output string) string {
 }
 
 func getDNSServers(name string) []string {
-	output, err := shared.RunCommand("netsh", "interface", "ip", "show", "dns", "name="+name)
+	output, err := runCommand("netsh", "interface", "ip", "show", "dns", "name="+name)
 	if err != nil {
 		return nil
 	}
@@ -109,25 +128,12 @@ func parseDNSServers(output string) []string {
 	return servers
 }
 
-func getDeviceName(name string) string {
-	output, err := shared.RunCommand("powershell", "-NoProfile", "-NonInteractive", "-Command",
-		"(Get-NetAdapter -Name "+shared.PSQuote(name)+" -ErrorAction SilentlyContinue).InterfaceDescription")
-	if err != nil {
-		return ""
-	}
-	return parseDeviceName(output)
-}
-
-func parseDeviceName(output string) string {
-	return strings.TrimSpace(output)
-}
-
 func getAdapterManufacturer(_ string) string {
 	return "Unknown"
 }
 
-func getWiFiInfo(name string) *shared.WiFiInfo {
-	output, err := shared.RunCommand("netsh", "wlan", "show", "interfaces")
+func (h *hostNet) wifi(name string) *shared.WiFiInfo {
+	output, err := runCommand("netsh", "wlan", "show", "interfaces")
 	if err != nil {
 		return nil
 	}

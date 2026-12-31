@@ -1,0 +1,1 @@
+- Windows: the time and type of the last Microsoft Defender scan are reported. They were always `Unknown` (#719).

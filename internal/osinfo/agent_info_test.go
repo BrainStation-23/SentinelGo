@@ -43,15 +43,13 @@ func TestSystemInfoCollection(t *testing.T) {
 		t.Error("OSQueryVersion should not be empty")
 	}
 
-	if sysInfo.BatteryCondition == "" {
-		t.Error("BatteryCondition should not be empty")
-	}
-
 	// Log collected information for verification
 	t.Logf("Hostname: %s", sysInfo.Hostname)
 	t.Logf("Serial Number: %s", sysInfo.SerialNumber)
 	t.Logf("OSQuery Version: %s", sysInfo.OSQueryVersion)
-	t.Logf("Battery Condition: %s", sysInfo.BatteryCondition)
+	if sysInfo.BatteryCondition != nil {
+		t.Logf("Battery Condition: %s", *sysInfo.BatteryCondition)
+	}
 	t.Logf("Local Users: %v", sysInfo.LocalUsers)
 	t.Logf("CPU Model: %s", sysInfo.CPU.ModelName)
 	t.Logf("CPU Cores: %d", sysInfo.CPU.Cores)

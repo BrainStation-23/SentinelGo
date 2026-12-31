@@ -6,6 +6,9 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// runCommand is a variable so tests can make the command fail.
+var runCommand = shared.RunCommand
+
 // parseInputDevices parses the content of /proc/bus/input/devices into keyboard
 // and mouse entries. IsBuiltIn is set to true only when the bus type is not USB
 // (0003) or Bluetooth (0005) — i.e. the device is on an internal bus such as
@@ -63,18 +66,18 @@ func getPeripherals() []shared.PeripheralDevice {
 		peripherals = append(peripherals, parseInputDevices(content)...)
 	}
 
-	if usbOutput, err := shared.RunCommand("lsusb"); err == nil {
+	if usbOutput, err := runCommand("lsusb"); err == nil {
 		peripherals = append(peripherals, parseLsusbOutput(usbOutput)...)
 	}
 
-	if audioOutput, err := shared.RunCommand("aplay", "-l"); err == nil {
+	if audioOutput, err := runCommand("aplay", "-l"); err == nil {
 		peripherals = append(peripherals, parseAplayOutput(audioOutput)...)
 	}
 
 	peripherals = append(peripherals, collectBluetoothDevices()...)
 
 	// PCI audio controllers (built-in sound cards not surfaced by ALSA).
-	if pciOutput, err := shared.RunCommand("lspci"); err == nil {
+	if pciOutput, err := runCommand("lspci"); err == nil {
 		peripherals = append(peripherals, parseLspciAudioOutput(pciOutput)...)
 	}
 
@@ -215,9 +218,9 @@ func classifyAudioDeviceName(name string) string {
 // "Connected" subcommand requires bluez ≥ 5.56; on older systems it falls
 // back to listing all paired devices rather than silently returning nothing.
 func collectBluetoothDevices() []shared.PeripheralDevice {
-	btOutput, err := shared.RunCommand("bluetoothctl", "devices", "Connected")
+	btOutput, err := runCommand("bluetoothctl", "devices", "Connected")
 	if err != nil {
-		btOutput, err = shared.RunCommand("bluetoothctl", "devices")
+		btOutput, err = runCommand("bluetoothctl", "devices")
 	}
 	if err != nil {
 		return nil

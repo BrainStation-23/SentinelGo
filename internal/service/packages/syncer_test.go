@@ -305,3 +305,62 @@ func TestSync_SendsOnlyAcceptedEcosystems(t *testing.T) {
 		})
 	}
 }
+
+// The interval is read on every tick, so a server change applies to the
+// collection already waiting; without one it is 6 hours (#721).
+func TestTick_IntervalFromConfig(t *testing.T) {
+	h := newHarness(true)
+	ctx := context.Background()
+	interval := time.Hour
+	h.s.SetInterval(func() time.Duration { return interval })
+	tickAfter := func(d time.Duration, want int) {
+		t.Helper()
+		h.clock = h.clock.Add(d)
+		if err := h.s.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if h.collects != want {
+			t.Errorf("%v later: %d collects, want %d", d, h.collects, want)
+		}
+	}
+	tickAfter(0, 1)
+	tickAfter(45*time.Minute, 1)
+	tickAfter(15*time.Minute, 2)
+
+	interval = 6 * time.Hour
+	tickAfter(time.Hour, 2)
+	interval = 30 * time.Minute // shortened while waiting: due at once
+	tickAfter(0, 3)
+}
+
+func TestTick_DefaultIntervalIsSixHours(t *testing.T) {
+	h := newHarness(true)
+	ctx := context.Background()
+	_ = h.s.Tick(ctx)
+	h.clock = h.clock.Add(6*time.Hour - TickInterval)
+	_ = h.s.Tick(ctx)
+	if h.collects != 1 {
+		t.Errorf("collected before 6h (%d collects)", h.collects)
+	}
+	h.clock = h.clock.Add(TickInterval)
+	_ = h.s.Tick(ctx)
+	if h.collects != 2 {
+		t.Errorf("%d collects after 6h, want 2", h.collects)
+	}
+}
+
+// An on-demand sync collects and uploads once, and the next collection is one
+// interval later.
+func TestSyncNow_CollectsAndUploadsOnce(t *testing.T) {
+	h := newHarness(true)
+	ctx := context.Background()
+	h.s.SetInterval(func() time.Duration { return time.Hour })
+	if _, err := h.s.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.clock = h.clock.Add(TickInterval)
+	_ = h.s.Tick(ctx)
+	if h.collects != 1 || len(h.enq.uploads) != 1 {
+		t.Errorf("%d collects, %d uploads; want 1 and 1", h.collects, len(h.enq.uploads))
+	}
+}

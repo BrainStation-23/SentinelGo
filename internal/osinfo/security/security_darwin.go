@@ -1,7 +1,6 @@
 package security
 
 import (
-	"encoding/json"
 	"os"
 	"regexp"
 	"strings"
@@ -51,9 +50,7 @@ func collectSecurity() shared.SecurityInfo {
 		secureBoot    string
 		ports         []shared.ListeningPort
 		usb           string
-		xprotect      string
-		mrtInstalled  bool
-		mrtDetails    shared.AntivirusDetails
+		builtin       appleMalwareTools
 		edrXdr        shared.EDRXDRDetectionInfo
 		devEnc        shared.DeviceEncryptionInfo
 		hwSec         shared.HardwareSecurityInfo
@@ -71,12 +68,7 @@ func collectSecurity() shared.SecurityInfo {
 			fwCheck = darwinFirewallCheck(profiles)
 		}},
 		{"antivirus", func() { avProducts = collectAV() }},
-		{"xprotect", func() { xprotect = detectXProtectVersion() }},
-		{"mrt", func() {
-			if mrtInstalled = detectMRTInstalled(); mrtInstalled {
-				mrtDetails = buildMRTDetails()
-			}
-		}},
+		{"xprotect", func() { builtin = collectAppleMalwareTools() }},
 		{"core_isolation", func() { coreIsolation = collectCoreIsolation() }},
 		{"secure_boot", func() { secureBoot = collectSecureBoot() }},
 		{"listening_ports", func() { ports = collectListeningPorts() }},
@@ -86,11 +78,16 @@ func collectSecurity() shared.SecurityInfo {
 
 	fwSec := collectFirewallSecurity(profiles)
 
+	// XProtect is part of macOS, so it's listed as soon as it was found; the
+	// products an administrator installed come first.
 	avProtection := buildAVProtection(avProducts)
-	avProtection.XProtectVersion = xprotect
-	avProtection.MRTInstalled = mrtInstalled
-	if mrtInstalled {
-		avProtection.Products = append(avProtection.Products, mrtDetails)
+	avProtection.Products = append(avProtection.Products, builtin.details...)
+	avProtection.XProtectVersion = builtin.xprotectVersion
+	avProtection.MRTInstalled = builtin.mrtInstalled
+	if builtin.xprotectVersion != "" {
+		avProducts = append(avProducts, shared.AntivirusProduct{
+			Name: xprotectName, Enabled: "unknown", UpToDate: "unknown", Source: "bundle",
+		})
 	}
 
 	kernelHard := shared.KernelHardeningInfo{
@@ -132,14 +129,7 @@ func collectSecurity() shared.SecurityInfo {
 func buildAVProtection(avProducts []shared.AntivirusProduct) shared.AntivirusProtectionInfo {
 	var avProtection shared.AntivirusProtectionInfo
 	for _, av := range avProducts {
-		details := shared.AntivirusDetails{
-			ProductName:             av.Name,
-			Vendor:                  "Unknown",
-			Version:                 "Unknown",
-			RealTimeProtectionState: "Unknown",
-			ServiceStatus:           "Unknown",
-			UpdateStatus:            "Unknown",
-		}
+		details := unknownAVDetails(av.Name)
 		applyAVEnabledState(&details, av.Enabled)
 		avProtection.Products = append(avProtection.Products, details)
 	}
@@ -158,84 +148,100 @@ func applyAVEnabledState(details *shared.AntivirusDetails, enabledStr string) {
 	}
 }
 
-// detectXProtectVersion reads the XProtect bundle version from either of its
-// two known install locations.
-func detectXProtectVersion() string {
-	if out, err := darwinRunCommand("defaults", "read", "/System/Library/CoreServices/XProtect.bundle/Contents/Info", "CFBundleShortVersionString"); err == nil {
-		return strings.TrimSpace(out)
-	}
-	if out, err := darwinRunCommand("defaults", "read", "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info", "CFBundleShortVersionString"); err == nil {
-		return strings.TrimSpace(out)
-	}
-	return ""
+// The malware protection built into macOS.
+const (
+	xprotectName           = "XProtect"
+	xprotectRemediatorName = "XProtect Remediator"
+	mrtName                = "Malware Removal Tool"
+)
+
+// appleMalwareBundles are the tools' bundles and the name their updates have
+// in the install history. macOS 15 and later keep the XProtect rules in use
+// under /var/protected; MRT was replaced by XProtect Remediator in macOS 12.3.
+var appleMalwareBundles = []struct {
+	name    string
+	receipt string
+	paths   []string
+}{
+	{xprotectName, "XProtectPlistConfigData", []string{
+		"/var/protected/xprotect/XProtect.bundle",
+		"/Library/Apple/System/Library/CoreServices/XProtect.bundle",
+		"/System/Library/CoreServices/XProtect.bundle",
+	}},
+	{xprotectRemediatorName, "XProtectPayloads", []string{
+		"/Library/Apple/System/Library/CoreServices/XProtect.app",
+	}},
+	{mrtName, "MRTConfigData", []string{
+		"/Library/Apple/System/Library/CoreServices/MRT.app",
+		"/System/Library/CoreServices/MRT.app",
+	}},
 }
 
-// detectMRTInstalled reports whether Apple's Malware Removal Tool is present
-// at either of its two known install locations.
-func detectMRTInstalled() bool {
-	if _, err := darwinStat("/System/Library/CoreServices/MRT.app"); err == nil {
-		return true
-	}
-	_, err := darwinStat("/Library/Apple/System/Library/CoreServices/MRT.app")
-	return err == nil
+// appleMalwareTools is what the agent reports about the malware protection
+// built into macOS.
+type appleMalwareTools struct {
+	xprotectVersion string
+	mrtInstalled    bool
+	details         []shared.AntivirusDetails
 }
 
-// buildMRTDetails builds the Malware Removal Tool antivirus entry, including
-// scan details parsed from its log.
-func buildMRTDetails() shared.AntivirusDetails {
-	scan := collectMRTScanInfo()
-	return shared.AntivirusDetails{
-		ProductName:             "Malware Removal Tool",
-		Vendor:                  "Apple",
-		Version:                 "Unknown",
-		RealTimeProtectionState: "Enabled",
-		ServiceStatus:           "Running",
-		UpdateStatus:            "Unknown",
-		ScanInfo:                &scan,
-	}
-}
-
-// collectMRTScanInfo reads /var/log/MRT.log and reports the timestamp and
-// outcome of the most recent scan, based on the last non-empty log line.
-func collectMRTScanInfo() shared.SecurityScanInfo {
-	var scan shared.SecurityScanInfo
-	scan.LastScanTime = "Unknown"
-	scan.ScanType = "On-Access"
-	scan.ScanResult = "Clean"
-
-	mlog, err := darwinReadFile("/var/log/MRT.log")
-	if err != nil {
-		return scan
-	}
-	lines := strings.Split(string(mlog), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if line == "" {
+// collectAppleMalwareTools reports XProtect, XProtect Remediator and the
+// Malware Removal Tool by the version of their bundles and the date that
+// version was installed. macOS doesn't say whether they are running or what
+// their last scan found, so those fields stay "Unknown" (#717).
+func collectAppleMalwareTools() appleMalwareTools {
+	var t appleMalwareTools
+	history := parseInstallHistory(readPlist("/Library/Receipts/InstallHistory.plist"))
+	for _, tool := range appleMalwareBundles {
+		version, found := bundleVersion(tool.paths)
+		if !found {
 			continue
 		}
-		parseMRTLogLine(line, &scan)
-		break
+		switch tool.name {
+		case xprotectName:
+			t.xprotectVersion = version
+		case mrtName:
+			t.mrtInstalled = true
+		}
+		d := unknownAVDetails(tool.name)
+		d.Vendor = "Apple"
+		if version != "" {
+			d.Version = version
+			d.LastUpdateTime = history.installedAt(tool.receipt, version)
+		}
+		if tool.name == mrtName {
+			d.ScanInfo = collectMRTScanInfo()
+		}
+		t.details = append(t.details, d)
 	}
-	return scan
+	return t
 }
 
-// parseMRTLogLine extracts the timestamp from an MRT.log line and flags a
-// threat when the line reports a removal.
-func parseMRTLogLine(line string, scan *shared.SecurityScanInfo) {
-	parts := strings.SplitN(line, " ", 3)
-	if len(parts) >= 2 {
-		scan.LastScanTime = parts[0] + " " + parts[1]
+// bundleVersion returns the newest CFBundleShortVersionString among the
+// bundles that exist: XProtect may be at several paths, and macOS uses the
+// newest. version is "" when a bundle is there but can't be read.
+func bundleVersion(paths []string) (version string, found bool) {
+	for _, p := range paths {
+		if _, err := darwinStat(p); err != nil {
+			continue
+		}
+		found = true
+		info, _ := readPlist(p + "/Contents/Info.plist").(map[string]any)
+		if v, _ := info["CFBundleShortVersionString"].(string); newerVersion(v, version) {
+			version = v
+		}
 	}
-	if strings.Contains(strings.ToLower(line), "removing") || strings.Contains(strings.ToLower(line), "removed") {
-		scan.ScanResult = "Threats Detected"
-		scan.RecentThreats = append(scan.RecentThreats, shared.ThreatDetails{
-			ThreatName:    "Malware",
-			Severity:      "High",
-			FilePath:      "Check /var/log/MRT.log",
-			ActionTaken:   "Removed",
-			DetectionTime: scan.LastScanTime,
-		})
+	return version, found
+}
+
+// collectMRTScanInfo reads the last line of /var/log/MRT.log; nil when there
+// is no log, which is normal.
+func collectMRTScanInfo() *shared.SecurityScanInfo {
+	mlog, err := darwinReadFile("/var/log/MRT.log")
+	if err != nil {
+		return nil
 	}
+	return parseMRTLog(string(mlog))
 }
 
 func collectEDRInfo() shared.EDRXDRDetectionInfo {
@@ -256,7 +262,8 @@ func collectEDRInfo() shared.EDRXDRDetectionInfo {
 	}
 
 	runningProcs := make(map[string]bool)
-	if psOut, err := darwinRunCommand("ps", "-axco", "comm"); err == nil {
+	psOut, psErr := darwinRunCommand("ps", "-axco", "comm")
+	if psErr == nil {
 		for _, line := range strings.Split(psOut, "\n") {
 			runningProcs[strings.TrimSpace(line)] = true
 		}
@@ -284,6 +291,8 @@ func collectEDRInfo() shared.EDRXDRDetectionInfo {
 		status := "Stopped"
 		if isRunning {
 			status = "Running"
+		} else if psErr != nil {
+			status = stateUnknown
 		}
 
 		agent := shared.EDRXDRAgentDetails{
@@ -296,12 +305,15 @@ func collectEDRInfo() shared.EDRXDRDetectionInfo {
 			TamperProtectionStatus: "Unknown",
 			Installed:              true,
 			Running:                isRunning,
-			Stopped:                !isRunning,
+			Stopped:                status == "Stopped",
 		}
 
-		if isRunning {
+		switch status {
+		case "Running":
 			agent.Healthy = true
-		} else {
+		case stateUnknown:
+			agent.HealthStatus = stateUnknown
+		default:
 			agent.HealthStatus = "Unhealthy"
 			agent.Unhealthy = true
 			agent.Offline = true
@@ -313,58 +325,42 @@ func collectEDRInfo() shared.EDRXDRDetectionInfo {
 }
 
 func collectDeviceEncryption() shared.DeviceEncryptionInfo {
-	var enc shared.DeviceEncryptionInfo
-	enc.EncryptionProvider = "None"
-	enc.EncryptionStatus = "Unencrypted"
-	enc.ProtectionStatus = "Disabled"
-	enc.RecoveryKeyBackupStatus = "Unknown"
-
 	output, err := darwinRunCommand("fdesetup", "status")
-	if err == nil {
-		lower := strings.ToLower(output)
-		if strings.Contains(lower, "filevault is on") {
-			enc.EncryptionProvider = "FileVault"
-			enc.EncryptionStatus = "Encrypted"
-			enc.ProtectionStatus = "Enabled"
-		}
-
-		keyOut, keyErr := darwinRunCommand("fdesetup", "haspersonalrecoverykey")
-		if keyErr == nil && strings.Contains(strings.ToLower(keyOut), "true") {
-			enc.RecoveryKeyBackupStatus = "Backed Up"
-		}
+	if err != nil {
+		return unknownDeviceEncryption()
+	}
+	enc := parseFileVaultStatus(output)
+	keyOut, keyErr := darwinRunCommand("fdesetup", "haspersonalrecoverykey")
+	if keyErr == nil && strings.Contains(strings.ToLower(keyOut), "true") {
+		enc.RecoveryKeyBackupStatus = "Backed Up"
 	}
 	return enc
 }
 
 func collectHardwareSecurity() shared.HardwareSecurityInfo {
-	var hw shared.HardwareSecurityInfo
-	hw.TPMStatus = "Unsupported"
-	hw.TPMVersion = "None"
-	hw.SecureBootStatus = collectSecureBoot()
-
-	hw.SecureEnclaveStatus = "Unsupported"
-	hw.ActivationLockStatus = "Unknown"
-
+	hw := shared.HardwareSecurityInfo{
+		TPMStatus:        "Unsupported",
+		TPMVersion:       "None",
+		SecureBootStatus: collectSecureBoot(),
+	}
 	hwOut, err := darwinRunCommand("system_profiler", "SPHardwareDataType")
-	if err == nil {
-		lower := strings.ToLower(hwOut)
-		if strings.Contains(lower, "apple silicon") || strings.Contains(lower, "apple m") {
-			hw.SecureEnclaveStatus = "Enabled"
-		}
+	var appleSilicon bool
+	appleSilicon, hw.ActivationLockStatus = parseMacHardware(hwOut)
 
-		for _, line := range strings.Split(hwOut, "\n") {
-			if strings.Contains(line, "Activation Lock Status:") {
-				parts := strings.Split(line, ":")
-				if len(parts) >= 2 {
-					hw.ActivationLockStatus = strings.TrimSpace(parts[1])
-				}
-			}
-		}
+	hw.SecureEnclaveStatus = stateUnknown
+	if appleSilicon {
+		hw.SecureEnclaveStatus = "Enabled"
+		return hw
 	}
 	// Intel Macs with a T2 chip also have a Secure Enclave. SPHardwareDataType
-	// does not name the T2; the iBridge report does.
-	if hw.SecureEnclaveStatus != "Enabled" && hasT2Chip() {
+	// does not name the T2; the iBridge report does. Only a Mac both reports
+	// rule out has none.
+	hasT2, t2Err := hasT2Chip()
+	switch {
+	case hasT2:
 		hw.SecureEnclaveStatus = "Enabled"
+	case err == nil && t2Err == nil:
+		hw.SecureEnclaveStatus = "Unsupported"
 	}
 	return hw
 }
@@ -376,9 +372,9 @@ func collectHardwareSecurity() shared.HardwareSecurityInfo {
 var t2ChipPattern = regexp.MustCompile(`(?i)\bapple\s+t2\b`)
 
 // hasT2Chip reports whether the iBridge report names an Apple T2 chip.
-func hasT2Chip() bool {
+func hasT2Chip() (bool, error) {
 	out, err := darwinRunCommand("system_profiler", "SPiBridgeDataType")
-	return err == nil && t2ChipPattern.MatchString(out)
+	return err == nil && t2ChipPattern.MatchString(out), err
 }
 
 // collectIdentityAccessControl reads the identity settings and the Software
@@ -390,124 +386,43 @@ func collectIdentityAccessControl() shared.IdentityAccessControlInfo {
 	return id
 }
 
-// collectIdentityAccess reads Touch ID, the bootstrap token and the current
-// user's secure token; the patch fields are left to softwareUpdateList.
+// collectIdentityAccess reads Touch ID, the bootstrap token and the secure
+// token; the patch fields are left to softwareUpdateList. The agent runs as
+// root, so the secure token is the console user's (#717); with nobody signed
+// in it's "Unknown".
 func collectIdentityAccess() shared.IdentityAccessControlInfo {
-	var id shared.IdentityAccessControlInfo
-
-	id.TouchIDStatus = "Disabled"
-	if out, err := darwinRunCommand("bioutil", "-read", "-system"); err == nil && touchIDUnlockEnabled(out) {
-		id.TouchIDStatus = "Enabled"
+	id := shared.IdentityAccessControlInfo{
+		TouchIDStatus:        stateUnknown,
+		BootstrapTokenStatus: stateUnknown,
+		SecureTokenStatus:    stateUnknown,
 	}
-
-	id.BootstrapTokenStatus = "Disabled"
-	if out, err := darwinRunCommand("profiles", "status", "-type", "bootstraptoken"); err == nil && bootstrapTokenEscrowed(out) {
-		id.BootstrapTokenStatus = "Enabled"
+	if out, err := darwinRunCommand("bioutil", "-read", "-system"); err == nil {
+		id.TouchIDStatus = parseTouchIDStatus(out)
 	}
-
-	id.SecureTokenStatus = "Unknown"
-	currentUser := os.Getenv("USER")
-	if currentUser == "" {
-		currentUser = os.Getenv("LOGNAME") // fallback when running as a launchd service
+	if out, err := darwinRunCommand("profiles", "status", "-type", "bootstraptoken"); err == nil {
+		id.BootstrapTokenStatus = parseBootstrapToken(out)
 	}
-	if currentUser != "" {
+	if user, _, ok := consoleUser(); ok {
 		// sysadminctl logs its answer to stderr, so read combined output.
-		if out, _, err := darwinRunCommandOutput("sysadminctl", "-secureTokenStatus", currentUser); err == nil {
+		if out, _, err := darwinRunCommandOutput("sysadminctl", "-secureTokenStatus", user); err == nil {
 			id.SecureTokenStatus = parseSecureTokenStatus(out)
 		}
 	}
-
 	return id
 }
 
-// softwareUpdateList is the output of `softwareupdate -l`; ok is false when
-// it failed to run.
-type softwareUpdateList struct {
-	out string
-	ok  bool
-}
-
+// listSoftwareUpdates runs `softwareupdate -l`, which prints "No new software
+// available." to stderr.
 func listSoftwareUpdates() softwareUpdateList {
-	out, err := darwinRunCommand("softwareupdate", "-l")
-	return softwareUpdateList{out: out, ok: err == nil}
-}
-
-// apply sets the patch fields of id from the Software Update list.
-// Only mark Non-Compliant when a security-labelled update is listed.
-// "Recommended" and "restart" appear in ordinary updates and must not
-// trigger a false Non-Compliant result.
-func (l softwareUpdateList) apply(id *shared.IdentityAccessControlInfo) {
-	id.PatchComplianceStatus = "Compliant"
-	id.RapidSecurityResponses = "Up to Date"
-	if !l.ok {
-		return
+	out, code, err := darwinRunCommandOutput("softwareupdate", "-l")
+	if err != nil || code != 0 {
+		return softwareUpdateList{}
 	}
-	lower := strings.ToLower(l.out)
-	if strings.Contains(lower, "security") {
-		id.PatchComplianceStatus = "Non-Compliant"
-		// Only flag RSR as out of date for actual Rapid Security Responses.
-		if strings.Contains(lower, "rapid security") || strings.Contains(lower, "security response") {
-			id.RapidSecurityResponses = "Out of Date"
-		}
-	}
+	return parseSoftwareUpdates(out)
 }
 
-// colonValues yields the trimmed, lower-cased key and value of every
-// "key: value" line in out, splitting at the last colon.
-func colonValues(out string, fn func(key, value string)) {
-	for _, line := range strings.Split(out, "\n") {
-		i := strings.LastIndex(line, ":")
-		if i < 0 {
-			continue
-		}
-		fn(strings.ToLower(strings.TrimSpace(line[:i])), strings.ToLower(strings.TrimSpace(line[i+1:])))
-	}
-}
-
-// touchIDUnlockEnabled parses `bioutil -read -system`, whose lines are
-// numeric flags such as "Touch ID for unlock: 1" (Sequoia and later:
-// "Biometrics for unlock: 1"). Touch ID counts as enabled when unlock is 1
-// and the functionality flag, if present, is not 0.
-func touchIDUnlockEnabled(out string) bool {
-	unlock, functionalityOff := false, false
-	colonValues(out, func(key, value string) {
-		switch {
-		case strings.HasSuffix(key, "for unlock"):
-			unlock = value == "1"
-		case strings.HasSuffix(key, "functionality"):
-			functionalityOff = value == "0"
-		}
-	})
-	return unlock && !functionalityOff
-}
-
-// bootstrapTokenEscrowed parses `profiles status -type bootstraptoken`, e.g.
-// "profiles: Bootstrap Token escrowed to server: YES". Server support alone
-// ("supported on server: YES") does not mean a token was escrowed.
-func bootstrapTokenEscrowed(out string) bool {
-	escrowed := false
-	colonValues(out, func(key, value string) {
-		if strings.Contains(key, "escrowed") && value == "yes" {
-			escrowed = true
-		}
-	})
-	return escrowed
-}
-
-// parseSecureTokenStatus parses `sysadminctl -secureTokenStatus <user>`,
-// e.g. "... sysadminctl[812:10422] Secure token is ENABLED for user alice".
-func parseSecureTokenStatus(out string) string {
-	lower := strings.ToLower(out)
-	switch {
-	case strings.Contains(lower, "is enabled"):
-		return "Enabled"
-	case strings.Contains(lower, "is disabled"):
-		return "Disabled"
-	}
-	return "Unknown"
-}
-
-// collectAV checks for known AV app bundles and reports Gatekeeper status.
+// collectAV checks for known AV app bundles. Gatekeeper isn't one: it only
+// decides which apps may run, and is reported under application control.
 func collectAV() []shared.AntivirusProduct {
 	var products []shared.AntivirusProduct
 	seen := map[string]bool{}
@@ -527,20 +442,6 @@ func collectAV() []shared.AntivirusProduct {
 		}
 	}
 
-	// Gatekeeper: macOS built-in application assessment.
-	gkEnabled := "disabled"
-	if output, err := darwinRunCommand("spctl", "--status"); err == nil {
-		if strings.Contains(strings.ToLower(output), "assessments enabled") {
-			gkEnabled = "enabled"
-		}
-	}
-	products = append(products, shared.AntivirusProduct{
-		Name:     "Gatekeeper",
-		Enabled:  gkEnabled,
-		UpToDate: "unknown",
-		Source:   "gatekeeper",
-	})
-
 	return products
 }
 
@@ -552,8 +453,10 @@ func collectFirewallProfiles() []shared.FirewallProfile {
 	if err != nil {
 		return nil
 	}
-	lower := strings.ToLower(strings.TrimSpace(output))
-	enabled := strings.Contains(lower, "enabled") || strings.Contains(lower, "state = 1") || strings.Contains(lower, "state = 2")
+	enabled, ok := parseSocketFilterState(output)
+	if !ok {
+		return nil
+	}
 	return []shared.FirewallProfile{{Name: "Application Firewall", Enabled: enabled}}
 }
 
@@ -569,36 +472,16 @@ func collectSIP() string {
 	if err != nil {
 		return "unknown"
 	}
-	lower := strings.ToLower(strings.TrimSpace(output))
-	if strings.Contains(lower, "enabled") {
-		return "enabled"
-	}
-	if strings.Contains(lower, "disabled") {
-		return "disabled"
-	}
-	return "unknown"
+	return parseCsrutilStatus(output)
 }
 
 // collectSecureBoot infers Secure Boot state from the iBridge/T2 data type.
-// On T2 and Apple Silicon, Secure Boot is always present; the active security
-// policy ("Full Security", "Reduced Security", "No Security") determines enforcement.
 func collectSecureBoot() string {
 	output, err := darwinRunCommand("system_profiler", "SPiBridgeDataType")
 	if err != nil {
 		return "unknown"
 	}
-	lower := strings.ToLower(output)
-	if strings.Contains(lower, "no security") {
-		return "disabled"
-	}
-	if strings.Contains(lower, "full security") || strings.Contains(lower, "reduced security") {
-		return "enabled"
-	}
-	// T2/Apple Silicon detected but security policy not explicitly stated.
-	if strings.Contains(lower, "bridge os") || strings.Contains(lower, "apple t") {
-		return "enabled"
-	}
-	return "unknown"
+	return parseMacSecureBoot(output)
 }
 
 // collectUSBMassStorage checks whether USB mass storage is permitted on macOS.
@@ -625,23 +508,7 @@ func collectUSBMassStorage() string {
 	return "unknown"
 }
 
-const (
-	autoMasterPath = "/etc/auto_master"
-	// autoMasterUSBMarker is the line the console's usb-storage-disable
-	// script appends to /etc/auto_master; usb-storage-enable removes it.
-	autoMasterUSBMarker = "# SentinelOps: USB mass storage disabled"
-)
-
-// autoMasterBlocksUSB reports whether the auto_master content holds the
-// usb-storage-disable marker on a line of its own.
-func autoMasterBlocksUSB(content string) bool {
-	for _, line := range strings.Split(content, "\n") {
-		if strings.TrimSpace(line) == autoMasterUSBMarker {
-			return true
-		}
-	}
-	return false
-}
+const autoMasterPath = "/etc/auto_master"
 
 // usbStateFromMDM reads the allowUSBRestricted key from the MDM-managed
 // applicationaccess preference plist. Returns "" when the plist is absent,
@@ -655,24 +522,14 @@ func usbStateFromMDM() string {
 	return parseAllowUSBRestrictedJSON(out)
 }
 
-// parseAllowUSBRestrictedJSON extracts the allowUSBRestricted bool from a JSON
-// string produced by plutil. Returns "enabled", "disabled", or "" if the key is
-// absent or the input is not valid JSON.
-func parseAllowUSBRestrictedJSON(jsonStr string) string {
-	var prefs map[string]interface{}
-	if json.Unmarshal([]byte(jsonStr), &prefs) != nil {
-		return ""
+// unknownAVDetails is an antivirus entry with nothing read about it yet.
+func unknownAVDetails(name string) shared.AntivirusDetails {
+	return shared.AntivirusDetails{
+		ProductName:             name,
+		Vendor:                  stateUnknown,
+		Version:                 stateUnknown,
+		RealTimeProtectionState: stateUnknown,
+		ServiceStatus:           stateUnknown,
+		UpdateStatus:            stateUnknown,
 	}
-	v, ok := prefs["allowUSBRestricted"]
-	if !ok {
-		return ""
-	}
-	allowed, ok := v.(bool)
-	if !ok {
-		return ""
-	}
-	if allowed {
-		return "enabled"
-	}
-	return "disabled"
 }

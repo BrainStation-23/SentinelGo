@@ -20,6 +20,7 @@ func (mi *MainIntegration) startPackageSync() {
 	cfg := mi.cfg
 	client := pkgsvc.NewClient(func() pkgsvc.RPC { return supabase.FromConfig(cfg) })
 	s := pkgsvc.NewSyncer(client, client, nil, authRetrier(cfg, mi.authSvc))
+	s.SetInterval(cfg.GetPackagesSyncInterval)
 	err := mi.scheduler.AddTask(&scheduler.Task{
 		Name:     "package-sync",
 		Interval: pkgsvc.TickInterval,

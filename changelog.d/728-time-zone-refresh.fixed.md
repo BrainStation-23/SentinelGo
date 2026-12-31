@@ -1,0 +1,1 @@
+- Linux and macOS: a changed time zone shows in the next inventory upload, without restarting the agent (#728).
