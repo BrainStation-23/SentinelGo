@@ -2,9 +2,9 @@ package software
 
 import "strings"
 
-// Source values a collector can emit. The server (sentinel-ops) validates the
-// source of every uploaded item against its own list, so adding or renaming a
-// value here is a contract change: update allSources and the server together.
+// Source values a collector can emit. The server (sentinel-ops) stores any
+// lower-case snake case value of up to 40 characters, and has a label for the
+// ones it knows. Renaming a value splits an app's history in two.
 const (
 	sourcePrograms        = "programs"
 	sourceMicrosoftStore  = "microsoft_store"
@@ -20,6 +20,12 @@ const (
 	sourceFirefoxExt      = "firefox_extensions"
 	sourceEdgeExt         = "edge_extensions"
 	sourceBraveExt        = "brave_extensions"
+	sourceChromiumExt     = "chromium_extensions"
+	sourceVivaldiExt      = "vivaldi_extensions"
+	sourceArcExt          = "arc_extensions"
+	sourceCometExt        = "comet_extensions"
+	sourceLibreWolfExt    = "librewolf_extensions"
+	sourceWaterfoxExt     = "waterfox_extensions"
 )
 
 // allSources lists every source value above. contract_test.go pins it.
@@ -28,6 +34,7 @@ var allSources = []string{
 	sourceApplications, sourceAppStore, sourceHomebrew, sourceHomebrewCask,
 	sourceDebPackages, sourceRPMPackages, sourceSnapPackages, sourceFlatpakPackages,
 	sourceChromeExt, sourceFirefoxExt, sourceEdgeExt, sourceBraveExt,
+	sourceChromiumExt, sourceVivaldiExt, sourceArcExt, sourceCometExt, sourceLibreWolfExt, sourceWaterfoxExt,
 }
 
 // normalizeArch maps the architecture names used by the different package

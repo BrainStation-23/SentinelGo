@@ -385,5 +385,27 @@ func braveExtDirGlobs(home string) []string {
 
 // firefoxProfileGlobs returns Firefox profile directory glob patterns on Linux.
 func firefoxProfileGlobs(home string) []string {
-	return browserExtDirs(home, ".mozilla/firefox/*")
+	return browserExtDirs(home,
+		".mozilla/firefox/*",
+		".config/mozilla/firefox/*",                       // newer releases on a fresh profile (XDG)
+		"snap/firefox/common/.mozilla/firefox/*",          // Snap: Ubuntu's default
+		".var/app/org.mozilla.firefox/.mozilla/firefox/*") // Flatpak
+}
+
+// otherChromiumBrowsers are the Chromium-based browsers besides Chrome, Edge
+// and Brave, with their user data directories.
+func otherChromiumBrowsers() []browserDirs {
+	return []browserDirs{
+		{sourceChromiumExt, []string{".config/chromium", "snap/chromium/common/chromium", ".var/app/org.chromium.Chromium/config/chromium"}},
+		{sourceVivaldiExt, []string{".config/vivaldi"}},
+	}
+}
+
+// otherFirefoxBrowsers are the Firefox-based browsers besides Firefox, with
+// their profile globs.
+func otherFirefoxBrowsers() []browserDirs {
+	return []browserDirs{
+		{sourceLibreWolfExt, []string{".librewolf/*", ".var/app/io.gitlab.librewolf-community/.librewolf/*"}},
+		{sourceWaterfoxExt, []string{".waterfox/*"}},
+	}
 }

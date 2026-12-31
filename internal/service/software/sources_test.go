@@ -5,30 +5,35 @@ import (
 	"testing"
 )
 
-// TestSourceContract pins every source value a collector can emit. The server
-// (sentinel-ops) rejects items whose source it does not know, so a failure here
-// means the server's accepted list must be updated in step (see sentinel-ops#254).
+// TestSourceContract pins every source value a collector can emit: the server
+// (sentinel-ops) labels them by name, so a new one needs a label there too.
 func TestSourceContract(t *testing.T) {
 	want := []string{
 		"app_store",
 		"applications",
+		"arc_extensions",
 		"brave_extensions",
 		"chrome_extensions",
+		"chromium_extensions",
+		"comet_extensions",
 		"deb_packages",
 		"edge_extensions",
 		"firefox_extensions",
 		"flatpak_packages",
 		"homebrew",
 		"homebrew_cask",
+		"librewolf_extensions",
 		"microsoft_store",
 		"programs",
 		"rpm_packages",
 		"snap_packages",
+		"vivaldi_extensions",
+		"waterfox_extensions",
 	}
 	got := slices.Clone(allSources)
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
-		t.Fatalf("source values changed:\n got  %v\n want %v\nupdate the server's accepted sources together with this list", got, want)
+		t.Fatalf("source values changed:\n got  %v\n want %v\nadd a label for it on the server", got, want)
 	}
 }
 

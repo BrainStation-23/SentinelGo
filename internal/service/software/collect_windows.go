@@ -377,3 +377,23 @@ func braveExtDirGlobs(home string) []string {
 func firefoxProfileGlobs(home string) []string {
 	return browserExtDirs(home, `AppData\Roaming\Mozilla\Firefox\Profiles\*`)
 }
+
+// otherChromiumBrowsers are the Chromium-based browsers besides Chrome, Edge
+// and Brave, with their user data directories.
+func otherChromiumBrowsers() []browserDirs {
+	return []browserDirs{
+		{sourceChromiumExt, []string{`AppData\Local\Chromium\User Data`}},
+		{sourceVivaldiExt, []string{`AppData\Local\Vivaldi\User Data`}},
+		{sourceArcExt, []string{`AppData\Local\Packages\TheBrowserCompany.Arc_*\LocalCache\Local\Arc\User Data`}},
+		{sourceCometExt, []string{`AppData\Local\Perplexity\Comet\User Data`}},
+	}
+}
+
+// otherFirefoxBrowsers are the Firefox-based browsers besides Firefox, with
+// their profile globs.
+func otherFirefoxBrowsers() []browserDirs {
+	return []browserDirs{
+		{sourceLibreWolfExt, []string{`AppData\Roaming\librewolf\Profiles\*`}},
+		{sourceWaterfoxExt, []string{`AppData\Roaming\Waterfox\Profiles\*`}},
+	}
+}
