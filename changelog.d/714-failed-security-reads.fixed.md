@@ -1,1 +1,0 @@
-- Security settings the agent couldn't read are reported as `Unknown` or left out, on Windows, macOS and Linux. Before, a failed read was reported as disabled, unencrypted or not present (#714).

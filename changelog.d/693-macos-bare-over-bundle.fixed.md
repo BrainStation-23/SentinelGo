@@ -1,1 +1,0 @@
-- macOS: installing the read-only package, or running `install.sh`, on a Mac that has the full build's `SentinelGo.app` now runs the binary just installed and removes the bundle. Before, `sentinelgo -install` registered the bundle's full build again (#693).

@@ -1,1 +1,0 @@
-- The hostname is no longer reported as the hardware model when the model can't be read. ARM boards such as the Raspberry Pi now report their model (#732).

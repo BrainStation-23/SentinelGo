@@ -1,1 +1,0 @@
-- The package inventory includes the extensions installed in VS Code, Cursor, Windsurf and VSCodium, once the server accepts them. (#739)

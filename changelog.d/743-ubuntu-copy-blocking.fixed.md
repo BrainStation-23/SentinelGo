@@ -1,1 +1,0 @@
-- Linux: on Ubuntu 26.04, copying a file onto a monitored drive or share with `cp` or `mv` is now refused when a block policy matches it. The agent didn't recognise the two commands under the names Ubuntu now gives them (`gnucp`, `gnumv`), so the copy went through and was judged only after the write (#743).
