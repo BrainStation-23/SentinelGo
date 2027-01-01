@@ -21,6 +21,38 @@ type linuxFirewall struct {
 	// drops: no firewall filters inbound traffic, but some rule drops part of
 	// it, so a service may or may not be reachable.
 	drops bool
+	// rules are the iptables and nftables rules in force, for the verdicts on
+	// the listening ports. nil when they weren't read.
+	rules *linuxRules
+}
+
+// linuxFirewallWithRules is the firewall's state and the rules in force.
+func linuxFirewallWithRules() linuxFirewall {
+	fw := collectLinuxFirewall()
+	ifaces, _ := listInterfaces()
+	fw.rules = readLinuxRules(ruleSource{
+		run: func(name string, args ...string) (string, bool) {
+			out, err := securityRunCommand(name, args...)
+			return out, err == nil
+		},
+		installed:    firewallToolInstalled,
+		legacyTables: legacyIptablesTables,
+	}, newRuleHost(ifaces))
+	return fw
+}
+
+// legacyIptablesTables reports whether the kernel has legacy iptables tables
+// for a family. The file is missing when the module isn't loaded.
+func legacyIptablesTables(family int) bool {
+	name := "ip_tables_names"
+	if family == 6 {
+		name = "ip6_tables_names"
+	}
+	data, err := os.ReadFile(filepath.Join(securityHostRoot, "/proc/net", name)) // #nosec G304 -- fixed procfs files
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	return len(strings.TrimSpace(string(data))) > 0
 }
 
 // collectLinuxFirewall asks ufw, firewalld, iptables and nftables (#715): an
@@ -100,32 +132,40 @@ func firewallToolInstalled(name string) bool {
 }
 
 // linuxFirewallCheck returns the firewall check for the firewall that
-// collectLinuxFirewall found filtering inbound traffic. Rules loaded straight
-// into iptables or nftables aren't evaluated, so they give "unknown"; with no
-// firewall at all every risky service is "disabled".
+// collectLinuxFirewall found filtering inbound traffic, together with the
+// rules in force. Without the rules (fw.rules nil) only ufw, firewalld and
+// "no firewall at all" give a verdict.
 func linuxFirewallCheck(fw linuxFirewall, ports []shared.ListeningPort) firewallCheck {
-	for _, p := range fw.profiles {
-		if !p.Enabled {
-			continue
-		}
+	manager := linuxManagerCheck(fw.profiles, ports)
+	switch {
+	case fw.rules != nil:
+		return byFamily(v4WildcardPorts(ports), fw.rules.check(manager))
+	case manager != nil:
+		return byFamily(v4WildcardPorts(ports), manager)
+	case len(enabledProfiles(fw.profiles)) > 0 || fw.unknown || fw.drops:
+		return unknownCheck(reasonUnreadable)
+	}
+	return constantCheck(firewallDisabled)
+}
+
+// linuxManagerCheck is the answer of the firewall manager that is on, ufw or
+// firewalld; nil when neither is, or it can't be asked.
+func linuxManagerCheck(profiles []shared.FirewallProfile, ports []shared.ListeningPort) familyCheck {
+	for _, p := range enabledProfiles(profiles) {
 		switch p.Name {
 		case "ufw":
 			if out, err := securityRunCommand("ufw", "status", "verbose"); err == nil {
 				if st := parseUFWStatus(out); st.active {
-					return st.check(parseUFWAppProfiles(readUFWAppProfiles()), newUFWHost(ports, arrivalInterfaces()))
+					return st.familyCheck(parseUFWAppProfiles(readUFWAppProfiles()), newUFWHost(ports, arrivalInterfaces()))
 				}
 			}
 		case "firewalld":
 			if out, err := securityRunCommand("firewall-cmd", "--list-all-zones"); err == nil {
-				return firewalldCheck(parseFirewalldZones(out), firewalldServicePorts, systemInterfaceName, arrivalInterfaces())
+				return firewalldFamilyCheck(parseFirewalldZones(out), firewalldServicePorts, systemInterfaceName, arrivalInterfaces())
 			}
 		}
-		return constantCheck(firewallUnknown)
 	}
-	if fw.unknown || fw.drops {
-		return constantCheck(firewallUnknown)
-	}
-	return constantCheck(firewallDisabled)
+	return nil
 }
 
 // report returns the firewall state and FirewallEnabled value. A host with no

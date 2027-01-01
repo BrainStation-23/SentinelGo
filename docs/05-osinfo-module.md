@@ -92,6 +92,26 @@ by `osquery` / `system_profiler` / `wmic` invocations. It is run on
 the `agent_info_update_interval` (default 5m), not on every
 heartbeat, to keep the per-tick overhead bounded.
 
+### Firewall verdicts of listening ports
+
+Each listening port that isn't on loopback gets a verdict per address family
+(`exposure`): `allowed`, `blocked`, `disabled` (no firewall) or `unknown` with
+a `reason`. The rule throughout is never to report `blocked` for a port that
+accepts a connection: anything that can't be evaluated is `unknown`.
+
+- **Linux:** ufw's or firewalld's answer, checked against the iptables,
+  ip6tables and nftables rules in force (`fwrules*.go`,
+  `firewall_linuxrules.go`), including the forwarding rules that ports
+  published by Docker go through.
+- **Windows:** the enabled inbound rules, per network profile
+  (`firewall_winparse.go`).
+- **macOS:** the Application Firewall's answer for the listening app and the
+  `pf` rules (`firewall_macparse.go`).
+
+Only IPv4 filtering decides `firewall_enabled` on Linux, so a host that filters
+IPv6 alone is still reported as having no firewall; the verdicts show the
+difference.
+
 ## Where the result goes
 
 `osinfo.Collect()` does **not** upload anything. The result is

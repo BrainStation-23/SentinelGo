@@ -1,0 +1,1 @@
+- macOS: firewall verdicts now follow the Application Firewall's entry for the listening app, its automatic allows for signed software, and the `pf` packet filter rules, instead of always being `unknown` while the firewall is on (#752).
