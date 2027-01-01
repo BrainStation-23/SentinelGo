@@ -1,2 +1,0 @@
-- Inventory: the domain name, battery condition and chassis type are sent as empty when the device no longer has one, so the console can clear them. A value that couldn't be read is left out and the console keeps the last one (#722).
-- Inventory: a device in no domain no longer reports its host name as its FQDN, a Mac without a battery no longer reports "Charging", and a MacBook running on battery no longer reports "No Battery" (#722).

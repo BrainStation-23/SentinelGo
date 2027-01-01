@@ -13,6 +13,57 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 ## [Unreleased]
 
+## [v6.0.3] - 2027-01-01
+
+### Added
+
+- macOS: when the release has the Endpoint Security provisioning profile, the full build's package installs the agent as `/opt/sentinelgo/SentinelGo.app` and removes the old `/opt/sentinelgo/sentinelgo`. Each release also publishes `sentinelgo-darwin-amd64-app` and `sentinelgo-darwin-arm64-app`, which Macs running from the bundle update to. The read-only build, and releases without the profile, keep the bare binary (#693).
+- macOS: with the agent running from `SentinelGo.app`, an Endpoint Security client can hold copies onto removable drives and network shares until they are judged by their source, and refuse those a block policy matches, like the Linux hook. For now it runs only where the local switch file `dlp-endpoint-security` asks for it: `observe` (the default) blocks nothing and reports how many copies it would have blocked and how long answers took, `enforce` blocks. `files.blocking` reports its state, with a new `channels` field on every OS (#694).
+- Packages: the console can set how often the package inventory is collected (`packages_sync_interval`, 15 minutes to 24 hours). Without the setting it stays at 6 hours (#721).
+- Inventory: after the server rejects an upload, the next one reports when that happened and the error code (`last_rejected_upload`), so the console can show that data is missing (#723).
+- Browser extensions from Chromium, Vivaldi, Arc, Comet, LibreWolf and Waterfox are reported, on the systems each one runs on. (#737)
+- The package inventory includes packages run with `npx` and `uvx`, which is how most MCP servers are started. They are marked as downloaded rather than installed. (#738)
+- The package inventory includes the extensions installed in VS Code, Cursor, Windsurf and VSCodium, once the server accepts them. (#739)
+- The agent can report the MCP servers set up in Claude Desktop, Claude Code, Cursor, Windsurf, VS Code, Copilot, Cline, Gemini CLI and Codex: the name, how it is started, the package and version, and the host of a remote one. Tokens, environment values, headers and arguments are never read into the report. Off until an administrator turns it on. (#740)
+- The agent can report the skills installed for AI coding tools and where they came from, never what is in them. Off until an administrator turns it on. (#741)
+
+### Changed
+
+- YARA: the scan engine is go-yara 0.14.0. Rules can now count other rules by name, such as `2 of (rule_a, rule_b)`. Counting rules by a wildcard (`1 of (name_*)`) isn't supported, and such a rule is skipped (#707).
+- **Compliance results may change.** A check the agent couldn't carry out is now reported as `Unknown` instead of a pass or a fail. This affects OS updates (patch compliance, missing and pending patch counts, Rapid Security Responses), disk encryption, TPM, Secure Enclave, Touch ID, Bootstrap Token, Secure Token, User Account Control and antivirus protection. `Unknown` means the state couldn't be checked, not that the device failed. A device whose update check fails no longer shows as compliant with 0 missing updates (#713, #714, #717).
+
+### Fixed
+
+- macOS: installing the read-only package, or running `install.sh`, on a Mac that has the full build's `SentinelGo.app` now runs the binary just installed and removes the bundle. Before, `sentinelgo -install` registered the bundle's full build again (#693).
+- A firewall state the agent can't read is now reported as unknown instead of off: `firewall_state` is `Unknown` and `firewall_enabled` is left out. On Windows, the agent falls back to a second source when `netsh` fails. A Linux host with no firewall still reports off (#711).
+- A failed operating system update check is reported as `Unknown`, and the missing and pending patch counts are left out. Before, it was reported as compliant with 0 missing updates (#713).
+- Security settings the agent couldn't read are reported as `Unknown` or left out, on Windows, macOS and Linux. Before, a failed read was reported as disabled, unencrypted or not present (#714).
+- Linux: the firewall is reported as on when iptables or nftables rules filter incoming traffic, also when `ufw` is installed but inactive (#715).
+- Free disk space is now right on disks with several volumes and on Linux. Windows adds up every volume with a drive letter instead of reporting only the first. Linux adds up every mounted file system on the disk and no longer counts the space reserved for root as used (#716).
+- macOS: XProtect, XProtect Remediator and the Malware Removal Tool are reported with their version and the date it was installed. They are no longer reported as running or as having found nothing, because macOS doesn't say. Gatekeeper is no longer listed as an antivirus; it stays under application control (#717).
+- macOS: the Secure Token status is that of the user signed in at the screen instead of root's, and `Unknown` at the login window (#717).
+- macOS: the network adapter speed and the Wi-Fi details (signal, band and, where macOS shows it, the network name) are reported again. The tools they were read from no longer provide them (#717).
+- Linux: an installed antivirus or EDR service that is stopped is reported as stopped instead of missing from the report (#718).
+- Windows: the time and type of the last Microsoft Defender scan are reported. They were always `Unknown` (#719).
+- Inventory: a device where nothing changed no longer uploads on every cycle. Free disk space is compared in steps of 1 GB (or 1% of the disk), and short-lived ports, Wi-Fi signal and link rate, CPU clock speed, clock offset and similar moving values no longer count as a change. Uploads still carry the exact values, and an unchanged inventory is still sent every hour (#720).
+- Services on Linux: the list is compared in a fixed order, so an unchanged list is no longer uploaded again (#720).
+- Inventory: the domain name, battery condition and chassis type are sent as empty when the device no longer has one, so the console can clear them. A value that couldn't be read is left out and the console keeps the last one (#722).
+- Inventory: a device in no domain no longer reports its host name as its FQDN, a Mac without a battery no longer reports "Charging", and a MacBook running on battery no longer reports "No Battery" (#722).
+- Windows: time synchronization is reported as on only when the clock was synchronized in the last 7 days, and the time of the last synchronization is reported. Before, the configured type was enough (#724).
+- Linux: USB storage blocked with the `usb-storage` spelling or with `install usb-storage /bin/true` is reported as disabled (#725).
+- Windows: Microsoft Defender for Endpoint is listed only on a device that is onboarded to it. The onboarding state is reported in `mde_onboarding_state` (#726).
+- Windows: battery details no longer disappear when Windows denies one battery query. Only the details from that query are left out (#727).
+- Linux and macOS: a changed time zone shows in the next inventory upload, without restarting the agent (#728).
+- Encryption: a BitLocker volume that is still encrypting, or a Linux device with only some volumes encrypted, is reported as `Partially Encrypted`. The recovery key is reported as backed up only when the agent knows it is; a key that exists on the device is `Unknown`. Linux also lists which devices are encrypted (#729).
+- Linux: a device without a TPM is reported as having none instead of a disabled one, and the TPM version is `Unknown` when it can't be read (#730).
+- Windows: network adapter speed is reported instead of 0, the graphics built into AMD processors is reported as integrated, and with several monitors each one has its own (recommended) resolution (#731).
+- Whether an IPv4 address came from DHCP is now read on every platform, and left out when the agent can't tell. It was always reported as not from DHCP (#731).
+- The hostname is no longer reported as the hardware model when the model can't be read. ARM boards such as the Raspberry Pi now report their model (#732).
+- Services: the executable is reported on Windows, macOS and Linux, and on Linux also the process ID and the account the service runs as (#733).
+- Services on Linux: when `systemctl` can't list the running services, nothing is sent, instead of a list showing every service as stopped (#734).
+- **Firefox add-ons are reported.** The agent only looked for unpacked add-ons, while Firefox normally keeps them as packed files, so most were missed. It now reads each profile's add-on list, and also finds Firefox installed from Snap or Flatpak on Linux. (#737)
+- Linux: on Ubuntu 26.04, copying a file onto a monitored drive or share with `cp` or `mv` is now refused when a block policy matches it. The agent didn't recognise the two commands under the names Ubuntu now gives them (`gnucp`, `gnumv`), so the copy went through and was judged only after the write (#743).
+
 ## [v6.0.2] - 2026-12-24
 
 ### Added
@@ -918,7 +969,8 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 - First release recorded in this repository: the cross-platform agent that reports system metrics to Supabase as a heartbeat and runs as a Windows Service, systemd unit or launchd daemon.
 
-[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.2...HEAD
+[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.3...HEAD
+[v6.0.3]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.2...v6.0.3
 [v6.0.2]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.1...v6.0.2
 [v6.0.1]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.0...v6.0.1
 [v6.0.0]: https://github.com/BrainStation-23/SentinelGo/compare/v5.1.2...v6.0.0

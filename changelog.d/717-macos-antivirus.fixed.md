@@ -1,2 +1,0 @@
-- macOS: XProtect, XProtect Remediator and the Malware Removal Tool are reported with their version and the date it was installed. They are no longer reported as running or as having found nothing, because macOS doesn't say. Gatekeeper is no longer listed as an antivirus; it stays under application control (#717).
-- macOS: the Secure Token status is that of the user signed in at the screen instead of root's, and `Unknown` at the login window (#717).

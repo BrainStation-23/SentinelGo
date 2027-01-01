@@ -1,1 +1,0 @@
-- Windows: time synchronization is reported as on only when the clock was synchronized in the last 7 days, and the time of the last synchronization is reported. Before, the configured type was enough (#724).

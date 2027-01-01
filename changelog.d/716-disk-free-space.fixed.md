@@ -1,1 +1,0 @@
-- Free disk space is now right on disks with several volumes and on Linux. Windows adds up every volume with a drive letter instead of reporting only the first. Linux adds up every mounted file system on the disk and no longer counts the space reserved for root as used (#716).

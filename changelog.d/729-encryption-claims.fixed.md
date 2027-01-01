@@ -1,1 +1,0 @@
-- Encryption: a BitLocker volume that is still encrypting, or a Linux device with only some volumes encrypted, is reported as `Partially Encrypted`. The recovery key is reported as backed up only when the agent knows it is; a key that exists on the device is `Unknown`. Linux also lists which devices are encrypted (#729).

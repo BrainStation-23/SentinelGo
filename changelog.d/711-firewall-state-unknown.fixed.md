@@ -1,1 +1,0 @@
-- A firewall state the agent can't read is now reported as unknown instead of off: `firewall_state` is `Unknown` and `firewall_enabled` is left out. On Windows, the agent falls back to a second source when `netsh` fails. A Linux host with no firewall still reports off (#711).

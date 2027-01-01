@@ -1,2 +1,0 @@
-- Inventory: a device where nothing changed no longer uploads on every cycle. Free disk space is compared in steps of 1 GB (or 1% of the disk), and short-lived ports, Wi-Fi signal and link rate, CPU clock speed, clock offset and similar moving values no longer count as a change. Uploads still carry the exact values, and an unchanged inventory is still sent every hour (#720).
-- Services on Linux: the list is compared in a fixed order, so an unchanged list is no longer uploaded again (#720).
