@@ -183,6 +183,9 @@ type pfState struct {
 	// another one.
 	redirects bool
 	host      *ruleHost
+	// skipped are the interfaces pf ignores.
+	skipped     []string
+	skipUnknown bool
 }
 
 // pfRule is a filter rule, or an anchor with the rules under it.
@@ -218,7 +221,20 @@ func readPF(run pfReader, host *ruleHost) pfState {
 	l := pfLoader{run: run}
 	st.rules, st.known = l.load("")
 	st.redirects = l.redirects
+	ifaces, ok := run("-v", "-s", "Interfaces")
+	st.skipUnknown = !ok
+	for _, line := range strings.Split(ifaces, "\n") {
+		if name, flags, _ := strings.Cut(strings.TrimSpace(line), " "); strings.Contains(flags, "(skip)") {
+			st.skipped = append(st.skipped, name)
+		}
+	}
 	return st
+}
+
+// skips reports whether pf ignores an interface ("set skip on"), given by
+// name or by kind, such as "en".
+func (st pfState) skips(iface string) bool {
+	return slices.Contains(st.skipped, iface) || slices.Contains(st.skipped, strings.TrimRight(iface, "0123456789"))
 }
 
 type pfLoader struct {
@@ -263,8 +279,9 @@ func (l *pfLoader) load(anchor string) ([]pfRule, bool) {
 	return rules, true
 }
 
-// unreadablePF stands for rules that couldn't be read.
-var unreadablePF = []pfRule{{evalRule: evalRule{verdict: ruleUnsure}}}
+// unreadablePF stands for rules that couldn't be read. Some may be quick, so
+// no later rule can settle it.
+var unreadablePF = []pfRule{{evalRule: evalRule{verdict: ruleUnsure}, quick: true}}
 
 // anchorRules reads the anchor a rule refers to: a name below the current
 // one, or "name/*" for every anchor below name.
@@ -600,6 +617,17 @@ type pfFlow struct {
 	conn        *fwConn
 	open        addrSet // not decided by a quick rule yet
 	pass, maybe addrSet
+
+	// What a quick rule decided for only some connections of a source, or
+	// perhaps decided. The others go on, so the source stays open, but no
+	// later rule can take this back.
+	keptPass  addrSet // some get in
+	keptMaybe addrSet // some may get in
+	doubt     addrSet // some may be stopped
+
+	// The sources some rule of the current anchor matched, and those one may
+	// have matched: an anchor's "quick" only counts for these.
+	matched, maybeMatched addrSet
 }
 
 func (f *pfFlow) run(rules []pfRule) {
@@ -621,10 +649,44 @@ func (f *pfFlow) run(rules []pfRule) {
 			continue
 		}
 		f.apply(r.verdict, m, hit)
-		if r.quick && m == matchAll {
+		if m == matchAll {
+			f.matched = f.matched.union(hit)
+		} else {
+			f.maybeMatched = f.maybeMatched.union(hit)
+		}
+		switch {
+		case r.quick && m == matchAll:
 			f.open = f.open.minus(hit)
+		case r.quick:
+			f.keep(r.verdict, m, hit)
 		}
 	}
+}
+
+// keep notes what a quick rule did that applies to only some connections, or
+// perhaps to none.
+func (f *pfFlow) keep(verdict string, m matchResult, hit addrSet) {
+	switch {
+	case verdict == ruleUnsure:
+		f.keptMaybe = f.keptMaybe.union(hit)
+		f.doubt = f.doubt.union(hit)
+	case verdict == ruleAccept && m == matchSome:
+		// An earlier rule may have stopped them.
+		f.keptPass = f.keptPass.union(hit.minus(f.doubt))
+		f.keptMaybe = f.keptMaybe.union(hit.intersect(f.doubt))
+	case verdict == ruleAccept:
+		f.keptMaybe = f.keptMaybe.union(hit)
+	case m == matchUnsure:
+		f.doubt = f.doubt.union(hit)
+	}
+}
+
+// result joins what the last matching rules decided with what quick rules
+// did before them.
+func (f *pfFlow) result() flow {
+	pass := f.pass.minus(f.doubt).union(f.keptPass)
+	in := f.pass.union(f.maybe).union(f.keptPass).union(f.keptMaybe)
+	return flow{in: in, maybe: in.minus(pass)}
 }
 
 func (f *pfFlow) apply(verdict string, m matchResult, hit addrSet) {
@@ -642,20 +704,34 @@ func (f *pfFlow) apply(verdict string, m matchResult, hit addrSet) {
 }
 
 // enter runs an anchor's rules on the connections that match the anchor.
+// Leaving a quick anchor ends the evaluation for the connections that some
+// rule in it matched; the others go on.
 func (f *pfFlow) enter(r *pfRule, m matchResult, hit addrSet) {
+	if len(r.anchor) == 0 {
+		return
+	}
 	if m != matchAll {
-		if len(r.anchor) > 0 {
-			f.apply(ruleUnsure, m, hit)
+		f.apply(ruleUnsure, m, hit)
+		f.maybeMatched = f.maybeMatched.union(hit)
+		if r.quick || hasPFQuick(r.anchor) {
+			f.keep(ruleUnsure, m, hit)
 		}
 		return
 	}
-	rest := f.open.minus(hit)
-	f.open = hit
+	rest, matched, maybeMatched := f.open.minus(hit), f.matched, f.maybeMatched
+	f.open, f.matched, f.maybeMatched = hit, nil, nil
 	f.run(r.anchor)
 	if r.quick {
-		f.open = nil
+		f.open = f.open.minus(f.matched)
+		f.keep(ruleUnsure, matchUnsure, f.open.intersect(f.maybeMatched))
 	}
 	f.open = f.open.union(rest)
+	f.matched, f.maybeMatched = f.matched.union(matched), f.maybeMatched.union(maybeMatched)
+}
+
+// hasPFQuick reports whether any rule ends the evaluation early.
+func hasPFQuick(rules []pfRule) bool {
+	return slices.ContainsFunc(rules, func(r pfRule) bool { return r.quick || hasPFQuick(r.anchor) })
 }
 
 // check is pf's answer for a port, disabled when it stops nothing.
@@ -679,12 +755,16 @@ func (st pfState) check(p shared.ListeningPort, family int) firewallResult {
 		if a.sources != nil {
 			in = in.intersect(a.sources)
 		}
+		if st.skips(a.iface) {
+			out = out.join(flow{in: in})
+			continue
+		}
 		f := pfFlow{conn: &c, open: in, pass: in}
 		f.run(st.rules)
-		out = out.join(flow{in: f.pass.union(f.maybe), maybe: f.maybe})
+		out = out.join(f.result())
 	}
 	r := out.result(family)
-	if r.verdict == firewallBlocked && st.redirects {
+	if r.verdict == firewallBlocked && (st.redirects || st.skipUnknown) {
 		return unknownResult(reasonUnsupportedRule)
 	}
 	return r

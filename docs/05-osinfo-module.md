@@ -102,7 +102,9 @@ accepts a connection: anything that can't be evaluated is `unknown`.
 - **Linux:** ufw's or firewalld's answer, checked against the iptables,
   ip6tables and nftables rules in force (`fwrules*.go`,
   `firewall_linuxrules.go`), including the forwarding rules that ports
-  published by Docker go through.
+  published by Docker go through. Without the `nft` command, nftables rules
+  can't be seen: ufw's or firewalld's answer then counts, and with neither on,
+  a host that uses nftables gets `unknown` instead of `disabled`.
 - **Windows:** the enabled inbound rules, per network profile
   (`firewall_winparse.go`).
 - **macOS:** the Application Firewall's answer for the listening app and the
