@@ -1,1 +1,0 @@
-- Linux: a port that Docker publishes past the host firewall is no longer reported `blocked`. Its verdict follows the forwarding rules, `DOCKER-USER` included, it is listed even when no process listens on it, and it is marked `published_by: docker` (#749).
