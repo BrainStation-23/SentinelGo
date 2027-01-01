@@ -131,6 +131,11 @@ func TestMacFirewall_Real(t *testing.T) {
 		fw.alf.enabled, len(fw.alf.apps), fw.alf.allowBuiltIn, fw.alf.allowDownloaded, fw.pf.known, fw.otherFilter)
 	if os.Geteuid() == 0 {
 		t.Logf("pf: on %v, %d rules, redirects %v", fw.pf.enabled, len(fw.pf.rules), fw.pf.redirects)
+		out, err := darwinRunCommand("pfctl", "-v", "-s", "Interfaces")
+		t.Logf("pf interfaces: %q, %v", out, err)
+		if err != nil {
+			t.Error("pf's interfaces couldn't be read as root")
+		}
 		if !fw.pf.known {
 			t.Error("pf couldn't be read as root")
 		}

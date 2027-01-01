@@ -208,6 +208,7 @@ func netnsRules(t *testing.T) *linuxRules {
 			return out, err == nil
 		},
 		installed: func(name string) bool { _, err := exec.LookPath(name); return err == nil },
+		nftLoaded: nftModuleLoaded,
 		legacyTables: func(f int) bool {
 			file := map[int]string{4: "ip_tables_names", 6: "ip6_tables_names"}[f]
 			out, _ := command(t, "", "ip", "netns", "exec", nsServer, "cat", "/proc/net/"+file)

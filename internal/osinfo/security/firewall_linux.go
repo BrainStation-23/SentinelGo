@@ -37,6 +37,7 @@ func linuxFirewallWithRules() linuxFirewall {
 		},
 		installed:    firewallToolInstalled,
 		legacyTables: legacyIptablesTables,
+		nftLoaded:    nftModuleLoaded,
 	}, newRuleHost(ifaces))
 	return fw
 }
@@ -53,6 +54,12 @@ func legacyIptablesTables(family int) bool {
 		return !os.IsNotExist(err)
 	}
 	return len(strings.TrimSpace(string(data))) > 0
+}
+
+// nftModuleLoaded reports whether the kernel has the nftables module loaded.
+func nftModuleLoaded() bool {
+	data, err := os.ReadFile(filepath.Join(securityHostRoot, "/proc/modules")) // #nosec G304 -- fixed procfs file
+	return err == nil && strings.Contains("\n"+string(data), "\nnf_tables ")
 }
 
 // collectLinuxFirewall asks ufw, firewalld, iptables and nftables (#715): an

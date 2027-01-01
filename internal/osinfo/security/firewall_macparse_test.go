@@ -89,6 +89,9 @@ func fakePF(rules map[string]string) pfReader {
 		if all == "-s info" {
 			return "Status: Enabled for 0 days 00:00:09           Debug: Urgent\n", true
 		}
+		if all == "-v -s Interfaces" {
+			return rules["skip"], rules["skip"] != "FAIL"
+		}
 		anchor := ""
 		if len(args) > 1 && args[0] == "-a" {
 			anchor, args = args[1], args[2:]
@@ -130,6 +133,27 @@ func TestPFVerdicts(t *testing.T) {
 		{"connection limit", map[string]string{"": "block drop in all\npass in proto tcp all flags S/SA keep state (source-track rule, max-src-conn 5)\n"}, unsupported, unsupported},
 		{"by user", map[string]string{"": "block drop in all\npass in proto tcp all user = 501 flags S/SA keep state\n"}, unsupported, unsupported},
 		{"redirected ports", map[string]string{"": "block drop in all\n", "nat ": "rdr pass on en0 inet proto tcp from any to any port = 80 -> 127.0.0.1 port 8080\n"}, unsupported, unsupported},
+		// What a quick rule decided for some connections, or may have decided,
+		// stands whatever comes after it.
+		{"quick pass from a table, then block", map[string]string{"": "pass in quick proto tcp from <trusted> to any port = 22 flags S/SA keep state\nblock drop in all\n"}, unsupported, unsupported},
+		{"quick pass from a source port, then block", map[string]string{"": "pass in quick proto tcp from any port = 5000 to any port = 22 flags S/SA keep state\nblock drop in all\n"}, allowedAny, allowedAny},
+		{"quick block from a table, then pass", map[string]string{"": "block drop in quick proto tcp from <bad> to any port = 22\npass in all flags S/SA keep state\n"}, unsupported, unsupported},
+		{"quick block from a table, then block", map[string]string{"": "block drop in quick proto tcp from <bad> to any port = 22\nblock drop in all\n"}, blocked, blocked},
+		{"quick block, then quick pass from a source port", map[string]string{"": "block drop in quick from <bad> to any\npass in quick proto tcp from any port = 5000 to any port = 22 flags S/SA\nblock drop in all\n"}, unsupported, unsupported},
+		{"quick pass from a table on another port", map[string]string{"": "pass in quick proto tcp from <trusted> to any port = 23 flags S/SA\nblock drop in all\n"}, blocked, blocked},
+		{"quick pass from a table for one source", map[string]string{"": "pass in quick inet proto tcp from 10.0.0.0/8 to <servers> port = 22 flags S/SA\nblock drop in all\n"}, unsupported, blocked},
+		{"quick rule in an anchor", map[string]string{"": "anchor \"mdm\" all\nblock drop in all\n", "mdm": "pass in quick from <trusted> to any flags S/SA\n"}, unsupported, unsupported},
+		{"quick rule in an anchor for a table", map[string]string{"": "anchor \"mdm\" from <trusted> to any\nblock drop in all\n", "mdm": "pass in quick all flags S/SA\n"}, unsupported, unsupported},
+		{"no quick rule in an anchor for a table", map[string]string{"": "anchor \"mdm\" from <trusted> to any\nblock drop in all\n", "mdm": "pass in all flags S/SA\n"}, blocked, blocked},
+		{"quick anchor for a table", map[string]string{"": "anchor \"mdm\" quick from <trusted> to any\nblock drop in all\n", "mdm": "pass in all flags S/SA\n"}, unsupported, unsupported},
+		{"quick anchor", map[string]string{"": "anchor \"mdm\" quick all\nblock drop in all\n", "mdm": "pass in proto tcp from any to any port = 22 flags S/SA\n"}, allowedAny, allowedAny},
+		{"quick anchor where nothing matches", map[string]string{"": "block drop in all\nanchor \"mdm\" quick all\npass in proto tcp from any to any port = 22 flags S/SA\n", "mdm": "pass in proto tcp from any to any port = 80 flags S/SA\n"}, allowedAny, allowedAny},
+		{"quick anchor with a rule from a table", map[string]string{"": "anchor \"mdm\" quick all\nblock drop in all\n", "mdm": "pass in from <trusted> to any flags S/SA\n"}, unsupported, unsupported},
+		{"quick anchor, match in a nested one", map[string]string{"": "anchor \"mdm\" quick all\nblock drop in all\n", "mdm": "anchor \"deep\" all\n", "mdm/deep": "pass in all flags S/SA\n"}, allowedAny, allowedAny},
+		{"unreadable anchor, then block", map[string]string{"": "anchor \"mdm\" all\nblock drop in all\n"}, unsupported, unsupported},
+		{"skipped interface", map[string]string{"": "block drop in all\n", "skip": "eth\neth0 (skip)\nlo0 (skip)\n"}, allowedAny, allowedAny},
+		{"only loopback skipped", map[string]string{"": "block drop in all\n", "skip": "eth0\nlo0 (skip)\n"}, blocked, blocked},
+		{"skipped interfaces unreadable", map[string]string{"": "block drop in all\n", "skip": "FAIL"}, unsupported, unsupported},
 		{"rules unreadable", map[string]string{}, "unknown rules_unreadable", "unknown rules_unreadable"},
 	}
 	for _, c := range cases {
