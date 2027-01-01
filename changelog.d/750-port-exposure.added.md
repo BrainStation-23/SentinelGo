@@ -1,0 +1,1 @@
+- Inventory: every listening port that isn't on loopback now carries its firewall verdict for IPv4 and for IPv6 (`exposure` in `listening_ports`), with the reason when it's unknown. `risky_services` uses the family that exposes the service more. Network ports are listed before loopback ones, so the 200-port limit drops loopback ports first (#750).

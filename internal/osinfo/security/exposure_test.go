@@ -1,10 +1,12 @@
 package security
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -319,7 +321,11 @@ func TestOnPublicAddress(t *testing.T) {
 	}
 	for _, tt := range tests {
 		stubHostAddrs(t, tt.host...)
-		if got := onPublicAddress(tt.addr, tt.via, tt.v6Only); got != tt.want {
+		got := onPublicAddress(tt.addr, tt.via, 6)
+		if !tt.v6Only {
+			got = got || onPublicAddress(tt.addr, tt.via, 4)
+		}
+		if got != tt.want {
 			t.Errorf("onPublicAddress(%q, %+v, v6Only %v) with host %v = %v, want %v", tt.addr, tt.via, tt.v6Only, tt.host, got, tt.want)
 		}
 	}
@@ -515,5 +521,126 @@ func TestComputePostureScore_CriticalExposureCostsPoint(t *testing.T) {
 	var id shared.IdentityAccessControlInfo
 	if got := computePostureScore(fw, enc, id, postureRatings{exposure: "Critical"}); got != 0 {
 		t.Errorf("score = %d, want 0", got)
+	}
+}
+
+// listening_ports carries each port's verdict per address family (#750).
+func TestWithExposure(t *testing.T) {
+	stubHostAddrs(t, "eth0 8.8.4.4", "eth0 fd00::7")
+	check := byFamily(nil, func(p shared.ListeningPort, family int) firewallResult {
+		switch {
+		case p.Port == 9:
+			return unknownResult(reasonUnsupportedRule)
+		case family == 6:
+			return firewallResult{verdict: firewallBlocked}
+		}
+		r := firewallResult{verdict: firewallAllowed}
+		r.scope.widen(remoteSpecific, "10.0.0.0/8")
+		return r
+	})
+	ports := []shared.ListeningPort{
+		{Protocol: "tcp", Port: 22, Address: "::", ProcessName: "sshd", ProcessID: 7, ProcessPath: "/usr/sbin/sshd"},
+		{Protocol: "tcp", Port: 80, Address: "0.0.0.0", PublishedBy: "docker"},
+		{Protocol: "udp", Port: 9, Address: "fd00::7"},
+		{Protocol: "tcp", Port: 631, Address: "127.0.0.1"},
+	}
+	got, err := json.Marshal(withExposure(ports, check))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"protocol":"tcp","port":22,"address":"::","process_name":"sshd","process_id":7,"exposure":{` +
+		`"ipv4":{"firewall":"allowed","remote_scope":"specific","remote_addresses":["10.0.0.0/8"],"public":true},"ipv6":{"firewall":"blocked","public":false}}},` +
+		`{"protocol":"tcp","port":80,"address":"0.0.0.0","process_name":"","process_id":0,"exposure":{` +
+		`"ipv4":{"firewall":"allowed","remote_scope":"specific","remote_addresses":["10.0.0.0/8"],"public":true}},"published_by":"docker"},` +
+		`{"protocol":"udp","port":9,"address":"fd00::7","process_name":"","process_id":0,"exposure":{"ipv6":{"firewall":"unknown","public":false,"reason":"unsupported_rule"}}},` +
+		`{"protocol":"tcp","port":631,"address":"127.0.0.1","process_name":"","process_id":0}]`
+	if string(got) != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if ports[0].Exposure != nil {
+		t.Error("the caller's list was changed")
+	}
+}
+
+// One family being open to any address and the other having a public address
+// don't add up to a service open to the internet, and the worse family is the
+// one in risky_services (#750).
+func TestFindRiskyServices_WorstFamily(t *testing.T) {
+	stubHostAddrs(t, "eth0 10.0.0.5", "eth0 2606:4700::7")
+	result := func(verdict, kind string) firewallResult {
+		r := firewallResult{verdict: verdict}
+		if kind != "" {
+			r.scope.widen(kind, "192.0.2.1")
+		}
+		return r
+	}
+	cases := []struct {
+		name     string
+		v4, v6   firewallResult
+		verdict  string
+		onPublic bool
+	}{
+		{"open on private IPv4, limited on public IPv6", result(firewallAllowed, remoteAny), result(firewallAllowed, remoteSpecific), firewallAllowed, false},
+		{"blocked on IPv4, open on IPv6", result(firewallBlocked, ""), result(firewallAllowed, remoteAny), firewallAllowed, true},
+		{"open on both", result(firewallAllowed, remoteAny), result(firewallAllowed, remoteAny), firewallAllowed, true},
+		{"blocked on both", result(firewallBlocked, ""), result(firewallBlocked, ""), firewallBlocked, true},
+	}
+	for _, c := range cases {
+		check := byFamily(nil, func(_ shared.ListeningPort, family int) firewallResult {
+			if family == 4 {
+				return c.v4
+			}
+			return c.v6
+		})
+		got := findRiskyServices([]shared.ListeningPort{{Protocol: "tcp", Port: 445, Address: "::"}}, check)
+		if len(got) != 1 || got[0].Firewall != c.verdict || got[0].OnPublicAddress != c.onPublic {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+	}
+}
+
+// The cap drops loopback ports first, and the order doesn't depend on how the
+// system lists them.
+func TestUploadedListeningPorts_Order(t *testing.T) {
+	var ports []shared.ListeningPort
+	for i := range 250 {
+		ports = append(ports, shared.ListeningPort{Protocol: "tcp", Port: uint16(1000 + i), Address: "127.0.0.1"}) // #nosec G115 -- small
+	}
+	ports = append(ports, shared.ListeningPort{Protocol: "tcp", Port: 9000, Address: "0.0.0.0"}, shared.ListeningPort{Protocol: "tcp", Port: 22, Address: "::"})
+	first := uploadedListeningPorts(ports)
+	if len(first) != maxListeningPorts || first[0].Port != 22 || first[1].Port != 9000 || first[2].Port != 1000 {
+		t.Fatalf("starts with %+v", first[:3])
+	}
+	slices.Reverse(ports)
+	if second := uploadedListeningPorts(ports); !reflect.DeepEqual(first, second) {
+		t.Error("another order of the same ports is uploaded differently")
+	}
+}
+
+// TestListeningPortsPayloadSize logs what docs/10-data-transmission.md says
+// about a full list, and keeps it from growing unnoticed.
+func TestListeningPortsPayloadSize(t *testing.T) {
+	stubHostAddrs(t, "eth0 10.0.0.5")
+	check := byFamily(nil, func(shared.ListeningPort, int) firewallResult {
+		r := firewallResult{verdict: firewallAllowed}
+		r.scope.widen(remoteSpecific, "10.0.0.0/8", "192.168.0.0/16")
+		return r
+	})
+	var ports []shared.ListeningPort
+	for i := range maxListeningPorts {
+		ports = append(ports, shared.ListeningPort{Protocol: "tcp", Port: uint16(20000 + i), Address: "::", ProcessName: "java", ProcessID: 12345}) // #nosec G115 -- small
+	}
+	size := func(p []shared.ListeningPort) int {
+		b, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(b)
+	}
+	before, after := size(ports), size(withExposure(ports, check))
+	blockedSize := size(withExposure(ports, byFamily(nil, func(shared.ListeningPort, int) firewallResult { return firewallResult{verdict: firewallBlocked} })))
+	t.Logf("%d ports: %d bytes without verdicts, %d all blocked, %d allowed from two subnets", len(ports), before, blockedSize, after)
+	if after > 80_000 {
+		t.Errorf("a full list is %d bytes", after)
 	}
 }

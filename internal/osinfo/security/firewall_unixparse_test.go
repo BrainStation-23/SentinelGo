@@ -508,21 +508,21 @@ func TestUFW_UnresolvedAllowScope(t *testing.T) {
 		}
 	}
 
-	// IPv4 allows from a subnet; IPv6 has only an unresolved rule. The
-	// dual-stack socket's scope is unknown.
+	// IPv4 allows from a subnet; IPv6 has only an unresolved rule. Each
+	// family has its own verdict, and the socket gets the worse one (#750).
 	st := parseUFWStatus("Status: active\nDefault: deny (incoming)\n\nTo  Action  From\n--  ------  ----\n" +
 		"22/tcp  ALLOW IN  10.0.0.0/8\nMissing (v6)  ALLOW IN  Anywhere (v6)\n")
 	r := st.check(nil, ufwHost{})(shared.ListeningPort{Protocol: "tcp", Port: 22, Address: "::"})
-	if scope, _ := reportedScope(r); r.verdict != firewallAllowed || scope != remoteUnknown {
-		t.Errorf("dual-stack, one family unknown: %q, %q; want allowed, unknown", r.verdict, scope)
+	if r.verdict != firewallUnknown || r.v4.verdict != firewallAllowed || r.v6.verdict != firewallUnknown {
+		t.Errorf("dual-stack, one family unknown: %q, IPv4 %q, IPv6 %q", r.verdict, r.v4.verdict, r.v6.verdict)
 	}
 
-	// The unknown family's unresolved allow is from a subnet: still specific.
+	// Allowed from a subnet on both: the addresses of both are listed.
 	st = parseUFWStatus("Status: active\nDefault: deny (incoming)\n\nTo  Action  From\n--  ------  ----\n" +
-		"22/tcp  ALLOW IN  10.0.0.0/8\nMissing (v6)  ALLOW IN  fd00::/8 (v6)\n")
+		"22/tcp  ALLOW IN  10.0.0.0/8\n22/tcp (v6)  ALLOW IN  fd00::/8 (v6)\n")
 	r = st.check(nil, ufwHost{})(shared.ListeningPort{Protocol: "tcp", Port: 22, Address: "::"})
 	if scope, addrs := reportedScope(r); r.verdict != firewallAllowed || scope != remoteSpecific || !slices.Equal(addrs, []string{"10.0.0.0/8", "fd00::/8"}) {
-		t.Errorf("dual-stack, unknown family from a subnet: %q, %q, %q; want allowed, specific, [10.0.0.0/8 fd00::/8]", r.verdict, scope, addrs)
+		t.Errorf("dual-stack, a subnet on each: %q, %q, %q; want allowed, specific, [10.0.0.0/8 fd00::/8]", r.verdict, scope, addrs)
 	}
 }
 

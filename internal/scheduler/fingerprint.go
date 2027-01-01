@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"runtime"
 	"slices"
 	"time"
@@ -213,12 +214,12 @@ func stablePorts(ports []shared.ListeningPort, ephemeral uint16) []shared.Listen
 		if p.Port >= ephemeral {
 			continue
 		}
-		p.ProcessID = 0
+		p.ProcessID, p.ProcessPath = 0, ""
 		out = append(out, p)
 	}
 	slices.SortFunc(out, func(a, b shared.ListeningPort) int {
 		return cmp.Or(cmp.Compare(a.Port, b.Port), cmp.Compare(a.Protocol, b.Protocol),
 			cmp.Compare(a.Address, b.Address), cmp.Compare(a.ProcessName, b.ProcessName))
 	})
-	return slices.Compact(out)
+	return slices.CompactFunc(out, func(a, b shared.ListeningPort) bool { return reflect.DeepEqual(a, b) })
 }

@@ -44,7 +44,7 @@ var knownAVApps = []struct {
 func collectSecurity() shared.SecurityInfo {
 	var (
 		profiles      []shared.FirewallProfile
-		fwCheck       firewallCheck
+		macFw         macFirewall
 		avProducts    []shared.AntivirusProduct
 		coreIsolation shared.CoreIsolationInfo
 		secureBoot    string
@@ -65,7 +65,7 @@ func collectSecurity() shared.SecurityInfo {
 		{"identity_access", func() { idAccess = collectIdentityAccess() }},
 		{"firewall", func() {
 			profiles = collectFirewallProfiles()
-			fwCheck = darwinFirewallCheck(profiles)
+			macFw = readMacFirewall(profiles)
 		}},
 		{"antivirus", func() { avProducts = collectAV() }},
 		{"xprotect", func() { builtin = collectAppleMalwareTools() }},
@@ -97,6 +97,7 @@ func collectSecurity() shared.SecurityInfo {
 		USBMassStorageEnabled:  usb,
 	}
 	swUpdates.apply(&idAccess)
+	fwCheck := darwinFirewallCheck(macFw, ports)
 	netExposure := analyzeNetworkExposure(ports, fwCheck)
 
 	posture := generatePostureSummary(fwSec, avProtection, edrXdr, devEnc, hwSec, idAccess, netExposure)
@@ -107,7 +108,7 @@ func collectSecurity() shared.SecurityInfo {
 		FirewallProfiles:      profiles,
 		CoreIsolation:         coreIsolation,
 		SecureBootEnabled:     secureBoot,
-		ListeningPorts:        uploadedListeningPorts(ports),
+		ListeningPorts:        uploadedListeningPorts(withExposure(ports, fwCheck)),
 		USBMassStorageEnabled: usb,
 
 		FirewallSecurity:      fwSec,

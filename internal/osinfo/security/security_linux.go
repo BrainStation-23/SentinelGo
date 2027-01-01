@@ -76,7 +76,7 @@ func collectSecurity() shared.SecurityInfo {
 		{"device_encryption", func() { devEnc = collectDeviceEncryption() }},
 		{"hardware_security", func() { hwSec = collectHardwareSecurity() }},
 		{"ssh_config", func() { ssh = collectSSHConfig() }},
-		{"firewall_profiles", func() { firewall = collectLinuxFirewall() }},
+		{"firewall_profiles", func() { firewall = linuxFirewallWithRules() }},
 		{"antivirus", func() {
 			avProducts = collectAV()
 			avProtection = buildAVProtection(avProducts)
@@ -99,7 +99,9 @@ func collectSecurity() shared.SecurityInfo {
 		USBMassStorageEnabled:  usb,
 	}
 	idAccess := identityAccessControl(ssh, pendingPatches)
-	netExposure := collectNetworkExposure(ports, ssh, linuxFirewallCheck(firewall, ports))
+	ports = firewall.rules.withPublished(ports)
+	fwCheck := linuxFirewallCheck(firewall, ports)
+	netExposure := collectNetworkExposure(ports, ssh, fwCheck)
 
 	posture := generatePostureSummary(fwSec, avProtection, edrXdr, devEnc, hwSec, idAccess, netExposure)
 
@@ -109,7 +111,7 @@ func collectSecurity() shared.SecurityInfo {
 		FirewallProfiles:      firewall.profiles,
 		CoreIsolation:         coreIsolation,
 		SecureBootEnabled:     secureBoot,
-		ListeningPorts:        uploadedListeningPorts(ports),
+		ListeningPorts:        uploadedListeningPorts(withExposure(ports, fwCheck)),
 		USBMassStorageEnabled: usb,
 
 		FirewallSecurity:      fwSec,

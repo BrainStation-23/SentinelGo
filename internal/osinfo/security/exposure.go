@@ -185,15 +185,90 @@ type firewallResult struct {
 	profiles []string    // Windows: the active profiles that let connections in
 	scope    remoteScope // whom the allow rules let in, when allowed
 	via      ifaceSet    // Windows: the networks' interfaces they let them in on
+	reason   string      // why the verdict is unknown
+
+	// v4 and v6 are the results per address family the socket accepts; this
+	// one is then the worse of the two.
+	v4, v6 *firewallResult
+}
+
+// familyCheck is a firewallCheck for one address family (4 or 6).
+type familyCheck func(p shared.ListeningPort, family int) firewallResult
+
+// byFamily asks check about each address family a socket accepts. v6Only
+// reports whether a socket on "::" accepts IPv6 only; nil means it doesn't.
+func byFamily(v6Only func(p shared.ListeningPort) bool, check familyCheck) firewallCheck {
+	return func(p shared.ListeningPort) firewallResult {
+		families, _ := listenerFamilies(p.Address, p.V6Only || (v6Only != nil && v6Only(p)))
+		var out firewallResult
+		var v4, v6 *firewallResult
+		for i, f := range families {
+			r := check(p, f)
+			if f == 4 {
+				v4 = &r
+			} else {
+				v6 = &r
+			}
+			if i == 0 {
+				out = r
+			} else {
+				out = worseResult(out, r)
+			}
+		}
+		out.v4, out.v6 = v4, v6
+		return out
+	}
+}
+
+// worseResult returns the result that exposes the socket more. Two that do
+// so equally are joined, so the addresses of both are listed.
+func worseResult(a, b firewallResult) firewallResult {
+	ta, tb := a.tier(false), b.tier(false)
+	if tb < ta || (ta == tb && b.verdict == firewallDisabled) {
+		a, b, ta, tb = b, a, tb, ta
+	}
+	if ta != tb || a.verdict != b.verdict {
+		return a
+	}
+	a.scope.addrs = slices.Clone(a.scope.addrs)
+	a.scope.merge(b.scope)
+	a.profiles = slices.Clone(a.profiles)
+	for _, p := range b.profiles {
+		a.profiles = appendUnique(a.profiles, p)
+	}
+	return a
+}
+
+// tier rates the result like a risky service with it.
+func (r firewallResult) tier(public bool) int {
+	scope, _ := reportedScope(r)
+	return exposureTier(shared.RiskyService{Firewall: r.verdict, RemoteScope: scope, OnPublicAddress: public})
+}
+
+// family returns the result for one address family, nil when the socket
+// doesn't accept it. A check that doesn't tell them apart holds for both.
+func (r firewallResult) family(f int) *firewallResult {
+	switch {
+	case r.v4 == nil && r.v6 == nil:
+		return &r
+	case f == 4:
+		return r.v4
+	}
+	return r.v6
 }
 
 // firewallCheck returns whether the host firewall lets inbound connections
 // reach p, from where, and on Windows through which active profiles.
 type firewallCheck func(p shared.ListeningPort) firewallResult
 
-// constantCheck gives every risky service the same verdict.
+// constantCheck gives every socket the same verdict.
 func constantCheck(verdict string) firewallCheck {
 	return func(shared.ListeningPort) firewallResult { return firewallResult{verdict: verdict} }
+}
+
+// unknownCheck can't tell for any socket, for the given reason.
+func unknownCheck(reason string) firewallCheck {
+	return func(shared.ListeningPort) firewallResult { return unknownResult(reason) }
 }
 
 // reportedScope returns the RemoteScope and RemoteAddresses sent for a
@@ -260,12 +335,14 @@ type hostAddr struct {
 var hostAddrs = systemInterfaceAddrs
 
 // onPublicAddress reports whether a socket bound to addr can be reached on a
-// public address through the interfaces via lets connections in on: it's
-// bound to a public address, or it's a wildcard socket and one of those
-// interfaces has one of a family it accepts (IPv4 for 0.0.0.0, IPv6 for a
-// "::" socket that is v6Only, either otherwise).
-func onPublicAddress(addr string, via ifaceSet, v6Only bool) bool {
-	families, bound := listenerFamilies(addr, v6Only)
+// public address of one family through the interfaces via lets connections in
+// on: it's bound to a public address, or it's a wildcard socket and one of
+// those interfaces has one.
+func onPublicAddress(addr string, via ifaceSet, family int) bool {
+	families, bound := listenerFamilies(addr, false)
+	if !slices.Contains(families, family) {
+		return false
+	}
 	switch bindScope(addr) {
 	case scopeLoopback:
 		return false
@@ -280,17 +357,10 @@ func onPublicAddress(addr string, via ifaceSet, v6Only bool) bool {
 		}
 		return true
 	}
-	for _, h := range hostAddrs() {
+	return slices.ContainsFunc(hostAddrs(), func(h hostAddr) bool {
 		a := h.addr.Unmap()
-		family := 6
-		if a.Is4() {
-			family = 4
-		}
-		if slices.Contains(families, family) && isPublicAddr(a) && via.includes(h.iface) {
-			return true
-		}
-	}
-	return false
+		return addrFamily(a) == family && isPublicAddr(a) && via.includes(h.iface)
+	})
 }
 
 // v4WildcardPorts returns whether a socket's port and protocol also have an
@@ -370,7 +440,8 @@ func analyzeNetworkExposure(ports []shared.ListeningPort, check firewallCheck) s
 
 // findRiskyServices returns the risky services listening on a non-loopback
 // address, one per socket, with their firewall verdicts, sorted by port,
-// protocol and address.
+// protocol and address. A socket that accepts IPv4 and IPv6 gets the verdict
+// of the family that exposes it more.
 func findRiskyServices(ports []shared.ListeningPort, check firewallCheck) []shared.RiskyService {
 	if check == nil {
 		check = constantCheck(firewallUnknown)
@@ -379,33 +450,101 @@ func findRiskyServices(ports []shared.ListeningPort, check firewallCheck) []shar
 	risky := []shared.RiskyService{}
 	seen := make(map[string]bool)
 	for _, p := range ports {
-		scope := bindScope(p.Address)
 		name, ok := riskyServiceName(p)
 		key := fmt.Sprintf("%s/%d/%s", strings.ToLower(p.Protocol), p.Port, p.Address)
-		if scope == scopeLoopback || !ok || seen[key] {
+		if bindScope(p.Address) == scopeLoopback || !ok || seen[key] {
 			continue
 		}
 		seen[key] = true
-		res := check(p)
-		remote, addrs := reportedScope(res)
-		risky = append(risky, shared.RiskyService{
-			Name:              name,
-			Port:              p.Port,
-			Protocol:          strings.ToLower(p.Protocol),
-			Address:           p.Address,
-			Scope:             scope,
-			ProcessName:       p.ProcessName,
-			Firewall:          res.verdict,
-			ReachableProfiles: res.profiles,
-			RemoteScope:       remote,
-			RemoteAddresses:   addrs,
-			OnPublicAddress:   onPublicAddress(p.Address, res.via, v6Only(p)),
-		})
+		s := riskyVerdict(p, check(p), v6Only(p))
+		s.Name = name
+		risky = append(risky, s)
 	}
 	slices.SortFunc(risky, func(a, b shared.RiskyService) int {
 		return cmp.Or(cmp.Compare(a.Port, b.Port), cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Address, b.Address))
 	})
 	return risky
+}
+
+// riskyVerdict is the entry of a risky service with the firewall result of
+// the family that exposes it more. Each family is rated on its own, so that
+// "any address" on IPv4 and a public IPv6 address don't add up to a service
+// that is open to the internet.
+func riskyVerdict(p shared.ListeningPort, res firewallResult, v6Only bool) shared.RiskyService {
+	families, _ := listenerFamilies(p.Address, v6Only || p.V6Only)
+	var worst firewallResult
+	public := false
+	for i, f := range families {
+		r := res.family(f)
+		if r == nil {
+			continue
+		}
+		onPublic := onPublicAddress(p.Address, r.via, f)
+		t, best := r.tier(onPublic), worst.tier(public)
+		switch {
+		case worst.verdict == "" || t < best:
+			worst, public = *r, onPublic
+		case t == best && i > 0:
+			worst, public = worseResult(worst, *r), public || onPublic
+		}
+	}
+	remote, addrs := reportedScope(worst)
+	return shared.RiskyService{
+		Port:              p.Port,
+		Protocol:          strings.ToLower(p.Protocol),
+		Address:           p.Address,
+		Scope:             bindScope(p.Address),
+		ProcessName:       p.ProcessName,
+		Firewall:          worst.verdict,
+		ReachableProfiles: worst.profiles,
+		RemoteScope:       remote,
+		RemoteAddresses:   addrs,
+		OnPublicAddress:   public,
+	}
+}
+
+// withExposure sets the firewall verdict per address family on every socket
+// that isn't on loopback (#750).
+func withExposure(ports []shared.ListeningPort, check firewallCheck) []shared.ListeningPort {
+	if check == nil {
+		return ports
+	}
+	v6Only := v4WildcardPorts(ports)
+	out := slices.Clone(ports)
+	for i := range out {
+		p := &out[i]
+		if bindScope(p.Address) == scopeLoopback {
+			continue
+		}
+		res := check(*p)
+		families, _ := listenerFamilies(p.Address, p.V6Only || v6Only(*p))
+		var e shared.PortExposure
+		for _, f := range families {
+			r := res.family(f)
+			switch {
+			case r == nil:
+			case f == 4:
+				e.IPv4 = familyExposure(*p, *r, f)
+			default:
+				e.IPv6 = familyExposure(*p, *r, f)
+			}
+		}
+		p.Exposure = &e
+	}
+	return out
+}
+
+func familyExposure(p shared.ListeningPort, r firewallResult, family int) *shared.FamilyExposure {
+	remote, addrs := reportedScope(r)
+	letIn := r.verdict == firewallAllowed || r.verdict == firewallDisabled
+	return &shared.FamilyExposure{
+		Firewall:          r.verdict,
+		ReachableProfiles: r.profiles,
+		RemoteScope:       remote,
+		RemoteAddresses:   addrs,
+		Public:            letIn && onPublicAddress(p.Address, r.via, family),
+		Reason:            r.reason,
+	}
 }
 
 func sortedKeys(m map[string]bool) []string {

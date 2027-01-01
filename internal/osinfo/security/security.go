@@ -1,8 +1,10 @@
 package security
 
 import (
+	"cmp"
 	"log"
 	"math"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -338,25 +340,31 @@ func generatePostureSummary(
 	return summary
 }
 
-// processNameForPID best-effort resolves pid's executable name via gopsutil.
-// Returns "" if the process can't be inspected (e.g. it exited, or the
-// lookup requires privileges this process doesn't have).
-func processNameForPID(pid int32) string {
+// processInfo is a listening process as shown in the payload, and its
+// executable's path where the firewall check needs it.
+type processInfo struct{ name, path string }
+
+// lookupProcess best-effort resolves pid's executable name via gopsutil, and
+// on Windows and macOS its path, which their firewalls go by. Both are "" if
+// the process can't be inspected (e.g. it exited, or the lookup requires
+// privileges this process doesn't have).
+func lookupProcess(pid int32) (info processInfo) {
 	p, err := process.NewProcess(pid)
 	if err != nil {
-		return ""
+		return info
 	}
-	name, err := p.Name()
-	if err != nil {
-		return ""
+	info.name, _ = p.Name()
+	if runtime.GOOS != "linux" {
+		info.path, _ = p.Exe()
 	}
-	return name
+	return info
 }
 
 // classifyListeningPort converts a gopsutil connection into a ListeningPort,
 // with ok=false for connections that are neither a TCP listener nor a bound
-// UDP socket (SOCK_DGRAM=2), or whose port doesn't fit in a uint16.
-func classifyListeningPort(conn gnet.ConnectionStat) (lp shared.ListeningPort, ok bool) {
+// UDP socket (SOCK_DGRAM=2), or whose port doesn't fit in a uint16. process
+// resolves a PID.
+func classifyListeningPort(conn gnet.ConnectionStat, process func(pid int32) processInfo) (lp shared.ListeningPort, ok bool) {
 	isTCPListen := conn.Status == "LISTEN"
 	isUDPBound := conn.Type == 2 && conn.Laddr.Port > 0
 	if !isTCPListen && !isUDPBound {
@@ -378,7 +386,8 @@ func classifyListeningPort(conn gnet.ConnectionStat) (lp shared.ListeningPort, o
 		ProcessID: conn.Pid,
 	}
 	if conn.Pid > 0 {
-		lp.ProcessName = processNameForPID(conn.Pid)
+		info := process(conn.Pid)
+		lp.ProcessName, lp.ProcessPath = info.name, info.path
 	}
 	return lp, true
 }
@@ -395,23 +404,45 @@ func collectListeningPorts() []shared.ListeningPort {
 		return nil
 	}
 
+	// Many sockets share a process.
+	known := map[int32]processInfo{}
+	lookup := func(pid int32) processInfo {
+		info, ok := known[pid]
+		if !ok {
+			info = lookupProcess(pid)
+			known[pid] = info
+		}
+		return info
+	}
 	var ports []shared.ListeningPort
 	for _, conn := range conns {
-		if lp, ok := classifyListeningPort(conn); ok {
+		if lp, ok := classifyListeningPort(conn, lookup); ok {
 			ports = append(ports, lp)
 		}
 	}
 	return ports
 }
 
-// uploadedListeningPorts caps the listening_ports payload at
-// maxListeningPorts entries.
+// uploadedListeningPorts is the listening_ports payload: in a fixed order,
+// the ports other hosts may reach before the loopback ones, and capped at
+// maxListeningPorts entries, so the cap drops loopback ports first.
 func uploadedListeningPorts(ports []shared.ListeningPort) []shared.ListeningPort {
-	if len(ports) <= maxListeningPorts {
-		return ports
+	out := slices.Clone(ports)
+	loopback := func(p shared.ListeningPort) int {
+		if bindScope(p.Address) == scopeLoopback {
+			return 1
+		}
+		return 0
 	}
-	log.Printf("security: listening ports truncated at %d of %d", maxListeningPorts, len(ports))
-	return ports[:maxListeningPorts]
+	slices.SortStableFunc(out, func(a, b shared.ListeningPort) int {
+		return cmp.Or(cmp.Compare(loopback(a), loopback(b)), cmp.Compare(a.Port, b.Port), cmp.Compare(a.Protocol, b.Protocol),
+			cmp.Compare(a.Address, b.Address), cmp.Compare(a.ProcessName, b.ProcessName), cmp.Compare(a.ProcessID, b.ProcessID))
+	})
+	if len(out) > maxListeningPorts {
+		log.Printf("security: listening ports truncated at %d of %d", maxListeningPorts, len(out))
+		out = out[:maxListeningPorts]
+	}
+	return out
 }
 
 // unknownDeviceEncryption is the answer when the encryption state couldn't

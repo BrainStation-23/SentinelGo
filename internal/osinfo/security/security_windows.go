@@ -60,9 +60,9 @@ func collectSecurity() shared.SecurityInfo {
 
 	profiles = resolveWindowsFirewallProfiles(profiles, fw, fwOK)
 	fwSec := collectFirewallSecurity(profiles)
-	fwCheck := constantCheck(firewallUnknown)
+	fwCheck := unknownCheck(reasonUnreadable)
 	if fwOK {
-		fwCheck = fw.checker(systemInterfaceIndex)
+		fwCheck = fw.withRPC(fw.rpcPorts, ports).checker(systemInterfaceIndex)
 		fwSec.NetworkProfiles = fw.networkProfiles()
 	}
 
@@ -108,7 +108,7 @@ func collectSecurity() shared.SecurityInfo {
 		FirewallProfiles:      profiles,
 		CoreIsolation:         coreIsolation,
 		SecureBootEnabled:     secureBoot,
-		ListeningPorts:        uploadedListeningPorts(ports),
+		ListeningPorts:        uploadedListeningPorts(withExposure(ports, fwCheck)),
 		USBMassStorageEnabled: usb,
 
 		FirewallSecurity:      fwSec,

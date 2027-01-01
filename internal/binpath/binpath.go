@@ -56,6 +56,7 @@ var knownPaths = absoluteOnly(func() map[string][]string {
 		"dscl":            {"/usr/bin/dscl"},
 		"dseditgroup":     {"/usr/sbin/dseditgroup"},
 		"ioreg":           {"/usr/sbin/ioreg"},
+		"pfctl":           {"/sbin/pfctl"},
 		"plutil":          {"/usr/bin/plutil"},
 		"pmset":           {"/usr/bin/pmset"},
 		"pwpolicy":        {"/usr/bin/pwpolicy"},
@@ -97,6 +98,14 @@ var knownPaths = absoluteOnly(func() map[string][]string {
 		"firewall-cmd": {"/usr/bin/firewall-cmd", "/bin/firewall-cmd"},
 		"iptables":     {"/usr/sbin/iptables", "/sbin/iptables"},
 		"nft":          {"/usr/sbin/nft", "/sbin/nft"},
+		// The plain names are the host's default backend; the others read
+		// the other one's rules (#748).
+		"iptables-save":         {"/usr/sbin/iptables-save", "/sbin/iptables-save"},
+		"ip6tables-save":        {"/usr/sbin/ip6tables-save", "/sbin/ip6tables-save"},
+		"iptables-legacy-save":  {"/usr/sbin/iptables-legacy-save", "/sbin/iptables-legacy-save"},
+		"ip6tables-legacy-save": {"/usr/sbin/ip6tables-legacy-save", "/sbin/ip6tables-legacy-save"},
+		"iptables-nft-save":     {"/usr/sbin/iptables-nft-save", "/sbin/iptables-nft-save"},
+		"ip6tables-nft-save":    {"/usr/sbin/ip6tables-nft-save", "/sbin/ip6tables-nft-save"},
 
 		// Linux desktop proxy setting (DLP upload redirect, #426)
 		"kreadconfig5":  {"/usr/bin/kreadconfig5", "/bin/kreadconfig5"},
