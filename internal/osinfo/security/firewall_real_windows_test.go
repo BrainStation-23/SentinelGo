@@ -35,6 +35,17 @@ func TestWindowsFirewallProbe_Real(t *testing.T) {
 	if _, complete := fw.index(nil); !complete {
 		t.Error("the probe left out a filter of some rule")
 	}
+	for _, p := range fw.Profiles {
+		t.Logf("profile %+v", p)
+	}
+	t.Logf("networks %+v", fw.Networks)
+	// Rules that let any program in on any port explain an all-"allowed" host.
+	ix, _ := fw.index(nil)
+	for _, r := range fw.Rules {
+		if strings.EqualFold(r.Action, "Allow") && winAddrIsAny(ix.ports[r.ID].LocalPort) && winAddrIsAny(ix.apps[r.ID].Program) {
+			t.Logf("broad allow: %+v, %+v, %+v, %+v, service %s", r, ix.ports[r.ID], ix.apps[r.ID], ix.addrs[r.ID], ix.services[r.ID])
+		}
+	}
 	ports := collectListeningPorts()
 	check := fw.withRPC(rpc, ports).checker(systemInterfaceIndex)
 	withPath, verdicts := 0, map[string]int{}

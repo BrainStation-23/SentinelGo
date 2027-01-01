@@ -285,7 +285,11 @@ func (l *pfLoader) anchorRules(parent, name string) []pfRule {
 		}
 		return unreadablePF
 	}
-	base = strings.TrimSuffix(base, "/")
+	return l.childRules(strings.TrimSuffix(base, "/"))
+}
+
+// childRules reads every anchor below base, "" for the top.
+func (l *pfLoader) childRules(base string) []pfRule {
 	args := []string{"-sA"}
 	if base != "" {
 		args = []string{"-a", base, "-sA"}

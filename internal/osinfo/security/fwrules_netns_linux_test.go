@@ -293,6 +293,13 @@ func TestRuleVerdictsAgainstKernel(t *testing.T) {
 		{"redirected port", []load{{"nft", "table ip n { chain p { type nat hook prerouting priority -100;\ntcp dport 80 redirect to :8080\n}\n}\n" +
 			"table inet f { chain in { type filter hook input priority 0; policy drop;\n" + nftND + "ct status dnat accept\n}\n}\n"}},
 			map[string]string{"8080/4": allowedAny, "80/4": allowedAny, "22/4": blocked, "8080/6": blocked}, []string{"8080 10.90.0.2", "8080 10.90.0.3"}},
+		// Prerouting chains after the NAT one see the new port.
+		{"nft prerouting filter after NAT", []load{{"nft", "table inet n { chain p { type nat hook prerouting priority -100;\ntcp dport 80 redirect to :8080\ntcp dport 3306 redirect to :22\n}\n}\n" +
+			"table inet f { chain p { type filter hook prerouting priority 10; policy accept;\ntcp dport { 22, 80 } drop\n}\n}\n"}},
+			map[string]string{"80/4": allowedAny, "80/6": allowedAny, "3306/4": blocked, "3306/6": blocked, "22/4": blocked, "6379/4": allowedAny}, nil},
+		{"published, dropped in prerouting after NAT", []load{{"iptables-restore", docker4("")}, {"ip6tables-restore", filter("DROP", nd)},
+			{"nft", "table ip f { chain p { type filter hook prerouting priority 10; policy accept;\nip daddr 172.17.0.2 ip saddr != 10.90.0.3 ct state new drop\n}\n}\n"}},
+			map[string]string{"5432/4": "allowed specific 10.90.0.3", "22/4": blocked}, nil},
 		{"published, past a default deny", []load{{"iptables-restore", docker4("")}, {"ip6tables-restore", filter("DROP", nd)}},
 			map[string]string{"5432/4": allowedAny, "5432/6": blocked, "22/4": blocked}, nil},
 		{"published, limited in DOCKER-USER", []load{{"iptables-restore", docker4("-A DOCKER-USER -i eth0 ! -s 10.90.0.3/32 -j DROP\n")}, {"ip6tables-restore", filter("DROP", nd)}},

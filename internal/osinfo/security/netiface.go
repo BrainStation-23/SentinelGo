@@ -110,3 +110,14 @@ func ifacePrefix(a net.Addr) (netip.Prefix, bool) {
 	p := netip.PrefixFrom(ip, ones)
 	return p, p.IsValid()
 }
+
+// prefixes lists the interface's addresses with their subnets.
+func (i netInterface) prefixes() []netip.Prefix {
+	var out []netip.Prefix
+	for _, a := range i.addrs {
+		if p, ok := ifacePrefix(a); ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}

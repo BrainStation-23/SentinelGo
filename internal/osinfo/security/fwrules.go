@@ -306,25 +306,31 @@ func condDstType(types []string) fwCond {
 	return func(c *fwConn) matchResult {
 		out := matchNone
 		for _, t := range types {
-			switch strings.ToLower(t) {
-			case "local":
-				if !c.dnat || c.toSelf() {
-					return matchAll
-				}
-			case "unicast":
-				if c.dnat && !c.toSelf() {
-					return matchAll
-				}
-			case "broadcast", "multicast", "anycast":
-				if c.proto == "udp" && !c.dnat {
-					out = max(out, matchSome)
-				}
-			default:
-				out = matchUnsure
+			m := c.dstIs(strings.ToLower(t))
+			if m == matchAll {
+				return matchAll
 			}
+			out = max(out, m)
 		}
 		return out
 	}
+}
+
+// dstIs matches one kind of destination address.
+func (c *fwConn) dstIs(kind string) matchResult {
+	self := !c.dnat || c.toSelf()
+	switch kind {
+	case "local":
+		return matchIf(self)
+	case "unicast":
+		return matchIf(!self)
+	case "broadcast", "multicast", "anycast":
+		if c.proto == "udp" && !c.dnat {
+			return matchSome
+		}
+		return matchNone
+	}
+	return matchUnsure
 }
 
 // toSelf reports whether the connection's known destination is this host.
@@ -392,6 +398,7 @@ type flow struct{ in, maybe addrSet }
 type natHit struct {
 	flow
 	target natTarget
+	prio   int // of the chain that did it
 }
 
 // walker runs connections through one base chain.
@@ -413,6 +420,22 @@ func (w *walker) accept(hit addrSet, m matchResult) {
 	w.maybe = w.maybe.union(hit.intersect(w.taint))
 }
 
+// hits returns the sources in in whose connections a rule applies to, none
+// for a rule that decides nothing.
+func (r *evalRule) hits(c *fwConn, in addrSet) (matchResult, addrSet) {
+	if r.verdict == ruleOther {
+		return matchNone, nil
+	}
+	m := r.matches(c)
+	if m == matchNone {
+		return m, nil
+	}
+	if r.hasSrc {
+		return m, in.intersect(r.src)
+	}
+	return m, in
+}
+
 // walk runs the connections from in through a chain and returns those that
 // leave it undecided, at its end or by a return.
 func (w *walker) walk(chain string, in addrSet, depth int) addrSet {
@@ -432,17 +455,7 @@ func (w *walker) walk(chain string, in addrSet, depth int) addrSet {
 			break
 		}
 		r := &rules[i]
-		if r.verdict == ruleOther {
-			continue
-		}
-		m := r.matches(w.conn)
-		if m == matchNone {
-			continue
-		}
-		hit := in
-		if r.hasSrc {
-			hit = in.intersect(r.src)
-		}
+		m, hit := r.hits(w.conn, in)
 		if hit.empty() {
 			continue
 		}
@@ -475,7 +488,7 @@ func (w *walker) apply(r *evalRule, m matchResult, hit addrSet, depth int) (stay
 		if r.nat.unsure {
 			w.taint = w.taint.union(hit)
 		}
-		w.nats = append(w.nats, natHit{flow{hit, hit.intersect(w.taint)}, r.nat})
+		w.nats = append(w.nats, natHit{flow: flow{hit, hit.intersect(w.taint)}, target: r.nat})
 	case ruleUnsure:
 		w.taint = w.taint.union(hit)
 		w.accept(hit, matchUnsure)
@@ -488,22 +501,42 @@ func (w *walker) apply(r *evalRule, m matchResult, hit addrSet, depth int) (stay
 func (rs *ruleset) pass(hook string, c *fwConn, f flow, steps *int) (flow, []natHit) {
 	var nats []natHit
 	for i := range rs.bases {
-		b := &rs.bases[i]
-		if f.in.empty() {
-			break
+		if b := &rs.bases[i]; b.hook == hook {
+			var hits []natHit
+			f, hits = b.pass(c, f, steps)
+			nats = append(nats, hits...)
 		}
-		if b.hook != hook || !b.covers(c.family) || (b.dev != "" && b.dev != c.iif) {
-			continue
-		}
-		w := walker{conn: c, table: b.table, steps: steps, taint: f.maybe}
-		rest := w.walk(b.chain, f.in, 0)
-		if !b.drops {
-			w.accept(rest, matchAll)
-		}
-		nats = append(nats, w.nats...)
-		f = flow{in: w.sure.union(w.maybe), maybe: w.maybe.minus(w.sure)}
 	}
 	return f, nats
+}
+
+// afterNAT runs the connections a NAT rule rewrote through the prerouting
+// chains that come after it. A later NAT chain leaves them as they are. The
+// order of chains with the same priority isn't known, so those don't count.
+func (rs *ruleset) afterNAT(c *fwConn, n natHit, steps *int) flow {
+	f := n.flow
+	for i := range rs.bases {
+		if b := &rs.bases[i]; b.hook == hookPrerouting && !b.nat && b.prio > n.prio {
+			f, _ = b.pass(c, f, steps)
+		}
+	}
+	return f
+}
+
+// pass runs a flow through one base chain.
+func (b *baseChain) pass(c *fwConn, f flow, steps *int) (flow, []natHit) {
+	if f.in.empty() || !b.covers(c.family) || (b.dev != "" && b.dev != c.iif) {
+		return f, nil
+	}
+	w := walker{conn: c, table: b.table, steps: steps, taint: f.maybe}
+	rest := w.walk(b.chain, f.in, 0)
+	if !b.drops {
+		w.accept(rest, matchAll)
+	}
+	for i := range w.nats {
+		w.nats[i].prio = b.prio
+	}
+	return flow{in: w.sure.union(w.maybe), maybe: w.maybe.minus(w.sure)}, w.nats
 }
 
 // reach is who can reach a port: on this host, and wherever NAT rules send
@@ -536,32 +569,7 @@ func (rs *ruleset) reachFrom(c fwConn, a ruleArrival, only uint16) reach {
 	f, more := rs.pass(hookPrerouting, &c, f, &steps)
 	var out reach
 	for _, n := range append(nats, more...) {
-		to := c
-		to.dnat = true
-		if n.target.port != 0 {
-			to.port = n.target.port
-		}
-		for _, addr := range n.target.targets() {
-			if !addr.IsValid() || c.host.isSelf(addr) {
-				if addr.IsValid() {
-					to.dst = addr
-				}
-				if only == 0 || to.port == only {
-					got, _ := rs.pass(hookInput, &to, n.flow, &steps)
-					out.local = out.local.join(got)
-				}
-				continue
-			}
-			out.redirected = true
-			next := to
-			next.dst, next.oif = addr, c.host.routeOut(addr)
-			got, _ := rs.pass(hookForward, &next, n.flow, &steps)
-			out.forwarded = out.forwarded.join(got)
-		}
-		if n.target.anywhere {
-			out.redirected = true
-			out.forwarded = out.forwarded.join(flow{in: n.in, maybe: n.in})
-		}
+		rs.follow(&out, c, n, only, &steps)
 	}
 	if only == 0 && !f.in.empty() {
 		out.direct = true
@@ -569,6 +577,36 @@ func (rs *ruleset) reachFrom(c fwConn, a ruleArrival, only uint16) reach {
 		out.local = out.local.join(got)
 	}
 	return out
+}
+
+// follow adds where a NAT rule sends connections to c's port.
+func (rs *ruleset) follow(out *reach, c fwConn, n natHit, only uint16, steps *int) {
+	c.dnat = true
+	if n.target.port != 0 {
+		c.port = n.target.port
+	}
+	for _, addr := range n.target.targets() {
+		to := c
+		if addr.IsValid() {
+			to.dst = addr
+		}
+		f := rs.afterNAT(&to, n, steps)
+		if c.host.isSelf(addr) {
+			if only == 0 || to.port == only {
+				got, _ := rs.pass(hookInput, &to, f, steps)
+				out.local = out.local.join(got)
+			}
+			continue
+		}
+		out.redirected = true
+		to.oif = c.host.routeOut(addr)
+		got, _ := rs.pass(hookForward, &to, f, steps)
+		out.forwarded = out.forwarded.join(got)
+	}
+	if n.target.anywhere {
+		out.redirected = true
+		out.forwarded = out.forwarded.join(flow{in: n.in, maybe: n.in})
+	}
 }
 
 // reachPort works out who can connect to a port, over every interface.
@@ -635,12 +673,7 @@ func (rs *ruleset) mayRedirectTo(c fwConn) bool {
 // itself, plus one they don't mention.
 func (rs *ruleset) distinctArrivals(arrivals []ruleArrival) []ruleArrival {
 	if len(arrivals) == 0 {
-		for _, p := range rs.ifaces {
-			if name := strings.TrimRight(p, "+*"); name != "" && name != "lo" {
-				arrivals = append(arrivals, ruleArrival{iface: name})
-			}
-		}
-		return append(arrivals, ruleArrival{iface: "(other)"})
+		return rs.namedArrivals()
 	}
 	var out []ruleArrival
 	seen := map[string]bool{}
@@ -649,20 +682,36 @@ func (rs *ruleset) distinctArrivals(arrivals []ruleArrival) []ruleArrival {
 			out = append(out, a)
 			continue
 		}
-		var key strings.Builder
-		for _, p := range rs.ifaces {
-			if ifaceMatches(p, a.iface) {
-				key.WriteByte('1')
-			} else {
-				key.WriteByte('0')
-			}
-		}
-		if !seen[key.String()] {
-			seen[key.String()] = true
+		key := rs.ifaceKey(a.iface)
+		if !seen[key] {
+			seen[key] = true
 			out = append(out, a)
 		}
 	}
 	return out
+}
+
+// namedArrivals stands in for interfaces that aren't known.
+func (rs *ruleset) namedArrivals() []ruleArrival {
+	var out []ruleArrival
+	for _, p := range rs.ifaces {
+		if name := strings.TrimRight(p, "+*"); name != "" && name != "lo" {
+			out = append(out, ruleArrival{iface: name})
+		}
+	}
+	return append(out, ruleArrival{iface: "(other)"})
+}
+
+// ifaceKey says which of the rules' interface patterns a name matches.
+func (rs *ruleset) ifaceKey(name string) string {
+	key := make([]byte, len(rs.ifaces))
+	for i, p := range rs.ifaces {
+		key[i] = '0'
+		if ifaceMatches(p, name) {
+			key[i] = '1'
+		}
+	}
+	return string(key)
 }
 
 // eachNAT calls fn for the NAT rules connections to the host can meet, with
@@ -769,16 +818,25 @@ func (rs *ruleset) publishedPorts(host *ruleHost) []publishedPort {
 			if r.proto == "" || addrFamily(r.nat.addr) != family || !r.nat.addr.IsValid() || host.isSelf(r.nat.addr) {
 				return
 			}
-			for _, s := range r.ports {
-				for n := 0; n < maxPublishedRange && int(s.lo)+n <= int(s.hi); n++ {
-					p := publishedPort{proto: r.proto, port: s.lo + uint16(n), addr: publishedOn(r.dst, family), docker: docker} // #nosec G115 -- n is below maxPublishedRange
-					if !seen[p] {
-						seen[p] = true
-						out = append(out, p)
-					}
+			for _, port := range spanPorts(r.ports) {
+				p := publishedPort{proto: r.proto, port: port, addr: publishedOn(r.dst, family), docker: docker}
+				if !seen[p] {
+					seen[p] = true
+					out = append(out, p)
 				}
 			}
 		})
+	}
+	return out
+}
+
+// spanPorts lists the ports in spans, at most maxPublishedRange of each.
+func spanPorts(spans []portSpan) []uint16 {
+	var out []uint16
+	for _, s := range spans {
+		for n := 0; n < maxPublishedRange && int(s.lo)+n <= int(s.hi); n++ {
+			out = append(out, s.lo+uint16(n)) // #nosec G115 -- n is below maxPublishedRange
+		}
 	}
 	return out
 }

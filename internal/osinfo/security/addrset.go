@@ -18,16 +18,16 @@ type addrSet []addrRange
 
 var (
 	allIPv4 = addrSet{prefixRange(netip.MustParsePrefix("0.0.0.0/0"))} // NOSONAR every IPv4 address
-	allIPv6 = addrSet{prefixRange(netip.MustParsePrefix("::/0"))}
+	allIPv6 = addrSet{prefixRange(netip.MustParsePrefix("::/0"))}      // NOSONAR every IPv6 address
 
 	loopbackAddrs = newAddrSet(
 		prefixRange(netip.MustParsePrefix("127.0.0.0/8")), // NOSONAR loopback
-		prefixRange(netip.MustParsePrefix("::1/128")),
+		prefixRange(netip.MustParsePrefix("::1/128")),     // NOSONAR loopback
 	)
 	multicastAddrs = newAddrSet(
 		prefixRange(netip.MustParsePrefix("224.0.0.0/4")),        // NOSONAR multicast
 		prefixRange(netip.MustParsePrefix("255.255.255.255/32")), // NOSONAR broadcast
-		prefixRange(netip.MustParsePrefix("ff00::/8")),
+		prefixRange(netip.MustParsePrefix("ff00::/8")),           // NOSONAR multicast
 	)
 )
 
@@ -140,22 +140,27 @@ func (s addrSet) minus(o addrSet) addrSet {
 		for j < len(o) && o[j].hi.Compare(r.lo) < 0 {
 			j++
 		}
-		rest := true
-		for k := j; k < len(o) && o[k].lo.Compare(r.hi) <= 0; k++ {
-			if o[k].lo.Compare(r.lo) > 0 {
-				out = append(out, addrRange{r.lo, o[k].lo.Prev()})
-			}
-			if o[k].hi.Compare(r.hi) >= 0 {
-				rest = false
-				break
-			}
-			r.lo = o[k].hi.Next()
-		}
-		if rest {
-			out = append(out, r)
-		}
+		out = append(out, r.without(o[j:])...)
 	}
 	return out
+}
+
+// without returns what is left of r outside the ranges of o.
+func (r addrRange) without(o addrSet) addrSet {
+	var out addrSet
+	for _, cut := range o {
+		if cut.lo.Compare(r.hi) > 0 {
+			break
+		}
+		if cut.lo.Compare(r.lo) > 0 {
+			out = append(out, addrRange{r.lo, cut.lo.Prev()})
+		}
+		if cut.hi.Compare(r.hi) >= 0 {
+			return out
+		}
+		r.lo = cut.hi.Next()
+	}
+	return append(out, r)
 }
 
 // share is the part of a family's address space the set covers, 0 to 1.

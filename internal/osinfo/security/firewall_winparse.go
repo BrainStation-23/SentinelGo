@@ -445,6 +445,25 @@ type winLetIn struct {
 	maybe bool
 }
 
+// add counts an allow rule that matched.
+func (l *winLetIn) add(m winRuleMatch) {
+	if m.unsure {
+		l.maybe = true
+		return
+	}
+	l.scope.merge(m.scope)
+}
+
+// winProfileBit is a profile's flag in a rule's profile mask.
+func winProfileBit(name string) int {
+	for _, p := range winProfiles {
+		if p.name == name {
+			return p.bit
+		}
+	}
+	return 0
+}
+
 // allows works out whom a profile lets in to p over one address family,
 // arriving on network (nil when unknown). A block rule wins over any allow
 // rule, except one that overrides block rules, but only when it covers every
@@ -454,12 +473,7 @@ type winLetIn struct {
 // profile's default inbound action decides; allow rules don't count when the
 // profile blocks all incoming connections.
 func (ix winFwIndex) allows(prof winFwProfile, network *winFwNetwork, p shared.ListeningPort, family int) winLetIn {
-	bit := 0
-	for _, wp := range winProfiles {
-		if wp.name == prof.Name {
-			bit = wp.bit
-		}
-	}
+	bit := winProfileBit(prof.Name)
 	var out, override winLetIn
 	blocked := false
 	if strings.EqualFold(prof.DefaultInbound, "Allow") {
@@ -481,11 +495,7 @@ func (ix winFwIndex) allows(prof winFwProfile, network *winFwNetwork, p shared.L
 			if ix.security[r.ID].Override {
 				to = &override
 			}
-			if m.unsure {
-				to.maybe = true
-			} else {
-				to.scope.merge(m.scope)
-			}
+			to.add(m)
 		}
 	}
 	if blocked {

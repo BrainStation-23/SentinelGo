@@ -545,8 +545,20 @@ func firewalldCheck(zones []firewalldZone, serviceSpecs func(name string) ([]por
 
 func firewalldFamilyCheck(zones []firewalldZone, serviceSpecs func(name string) ([]portSpec, bool), ifaceName interfaceNameFunc, arrival []string) familyCheck {
 	set := newFirewalldZoneSet(zones, arrival)
+	lookup := cachedServiceSpecs(serviceSpecs)
+	return func(p shared.ListeningPort, family int) firewallResult {
+		zones, ok := set.forSocket(p.Address, ifaceName)
+		if !ok || len(zones) == 0 {
+			return unknownResult(reasonUnsupportedRule)
+		}
+		return firewalldZonesLet(zones, lookup, p, family)
+	}
+}
+
+// cachedServiceSpecs remembers the ports of each firewalld service.
+func cachedServiceSpecs(serviceSpecs func(name string) ([]portSpec, bool)) func(name string) ([]portSpec, bool) {
 	services := map[string]firewalldService{}
-	lookup := func(name string) ([]portSpec, bool) {
+	return func(name string) ([]portSpec, bool) {
 		if s, ok := services[name]; ok {
 			return s.specs, s.ok
 		}
@@ -557,37 +569,36 @@ func firewalldFamilyCheck(zones []firewalldZone, serviceSpecs func(name string) 
 		services[name] = s
 		return s.specs, s.ok
 	}
-	return func(p shared.ListeningPort, family int) firewallResult {
-		zones, ok := set.forSocket(p.Address, ifaceName)
-		if !ok || len(zones) == 0 {
-			return unknownResult(reasonUnsupportedRule)
+}
+
+// firewalldZonesLet joins what the zones that govern a socket do with
+// connections to it over one address family.
+func firewalldZonesLet(zones []firewalldZone, lookup func(name string) ([]portSpec, bool), p shared.ListeningPort, family int) firewallResult {
+	uncertain, allowed := false, false
+	var scope remoteScope
+	for _, z := range zones {
+		z, applies := z.forFamily(family)
+		if !applies {
+			continue
 		}
-		uncertain, allowed := false, false
-		var scope remoteScope
-		for _, z := range zones {
-			z, applies := z.forFamily(family)
-			if !applies {
-				continue
-			}
-			verdict, s := z.lets(p, lookup)
-			switch verdict {
-			case firewallAllowed:
-				allowed = true
-			case firewallUnknown:
-				uncertain = true
-			}
-			// An unknown zone's scope is whom its unresolved services may
-			// let in; it counts when another zone allows the port.
-			scope.merge(s)
+		verdict, s := z.lets(p, lookup)
+		switch verdict {
+		case firewallAllowed:
+			allowed = true
+		case firewallUnknown:
+			uncertain = true
 		}
-		switch {
-		case allowed:
-			return firewallResult{verdict: firewallAllowed, scope: scope}
-		case uncertain:
-			return unknownResult(reasonUnreadable)
-		}
-		return firewallResult{verdict: firewallBlocked}
+		// An unknown zone's scope is whom its unresolved services may
+		// let in; it counts when another zone allows the port.
+		scope.merge(s)
 	}
+	switch {
+	case allowed:
+		return firewallResult{verdict: firewallAllowed, scope: scope}
+	case uncertain:
+		return unknownResult(reasonUnreadable)
+	}
+	return firewallResult{verdict: firewallBlocked}
 }
 
 // forFamily returns the zone with only the sources and rich rules that can

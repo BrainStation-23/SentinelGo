@@ -256,26 +256,24 @@ func socketCovers(p shared.ListeningPort, addr netip.Addr, v6Only bool) bool {
 // and virtual machines: only they are behind it.
 var containerBridge = regexp.MustCompile(`^(docker\d+|docker_gwbridge|br-[0-9a-f]{12}|podman\d+|cni\d+|cni-podman\d+|virbr\d+|lxcbr\d+|lxdbr\d+|incusbr\d+)$`)
 
+// hostRoute is a subnet an interface is on.
+type hostRoute struct {
+	prefix netip.Prefix
+	iface  string
+}
+
 // newRuleHost describes the host to the evaluator.
 func newRuleHost(ifaces []netInterface) *ruleHost {
 	h := &ruleHost{}
-	type route struct {
-		prefix netip.Prefix
-		iface  string
-	}
-	var routes []route
+	var routes []hostRoute
 	for _, iface := range ifaces {
 		if !iface.up || iface.loopback {
 			continue
 		}
 		var nets addrSet
-		for _, a := range iface.addrs {
-			p, ok := ifacePrefix(a)
-			if !ok {
-				continue
-			}
+		for _, p := range iface.prefixes() {
 			h.locals = append(h.locals, p.Addr())
-			routes = append(routes, route{p.Masked(), iface.name})
+			routes = append(routes, hostRoute{p.Masked(), iface.name})
 			nets = nets.union(newAddrSet(prefixRange(p)))
 		}
 		a := ruleArrival{iface: iface.name}
@@ -286,14 +284,18 @@ func newRuleHost(ifaces []netInterface) *ruleHost {
 		}
 		h.arrivals = append(h.arrivals, a)
 	}
-	h.routeOut = func(to netip.Addr) string {
-		best := route{}
-		for _, r := range routes {
-			if r.prefix.Contains(to) && (best.iface == "" || r.prefix.Bits() > best.prefix.Bits()) {
-				best = r
-			}
-		}
-		return best.iface
-	}
+	h.routeOut = func(to netip.Addr) string { return longestRoute(routes, to) }
 	return h
+}
+
+// longestRoute names the interface on the smallest subnet that has to, "" if
+// none does.
+func longestRoute(routes []hostRoute, to netip.Addr) string {
+	best := hostRoute{}
+	for _, r := range routes {
+		if r.prefix.Contains(to) && (best.iface == "" || r.prefix.Bits() > best.prefix.Bits()) {
+			best = r
+		}
+	}
+	return best.iface
 }
