@@ -35,7 +35,8 @@ func idleDevice() *shared.SystemInfo {
 			FirewallEnabled: shared.Bool(true),
 			TimeSync:        &shared.TimeSyncInfo{Enabled: shared.Bool(true), Source: "pool", OffsetMS: shared.Int64(3)},
 			ListeningPorts: []shared.ListeningPort{
-				{Protocol: "tcp", Port: 22, Address: "0.0.0.0", ProcessName: "sshd", ProcessID: 100},
+				{Protocol: "tcp", Port: 22, Address: "0.0.0.0", ProcessName: "sshd", ProcessID: 100,
+					Exposure: &shared.PortExposure{IPv4: &shared.FamilyExposure{Firewall: "blocked"}}},
 				{Protocol: "tcp", Port: 445, Address: "0.0.0.0", ProcessName: "smbd", ProcessID: 101},
 				{Protocol: "udp", Port: 61000, Address: "0.0.0.0", ProcessName: "browser", ProcessID: 102},
 			},
@@ -60,6 +61,15 @@ func TestSysInfoFingerprint_IdleDeviceIsStable(t *testing.T) {
 		"battery charge":  func(s *shared.SystemInfo) { s.BatteryCondition = shared.String("Discharging (79%)") },
 		"battery gauge":   func(s *shared.SystemInfo) { s.Batteries[0].FullChargeCapacityMAh = 4110 },
 		"process restart": func(s *shared.SystemInfo) { s.SecurityInfo.ListeningPorts[0].ProcessID = 999 },
+		"second worker": func(s *shared.SystemInfo) {
+			p := s.SecurityInfo.ListeningPorts[0]
+			p.ProcessID, p.ProcessPath = 103, "/usr/sbin/sshd"
+			p.Exposure = &shared.PortExposure{IPv4: &shared.FamilyExposure{Firewall: "blocked"}}
+			s.SecurityInfo.ListeningPorts = append(s.SecurityInfo.ListeningPorts, p)
+		},
+		"verdict of an ephemeral port": func(s *shared.SystemInfo) {
+			s.SecurityInfo.ListeningPorts[2].Exposure = &shared.PortExposure{IPv4: &shared.FamilyExposure{Firewall: "allowed"}}
+		},
 		"port order": func(s *shared.SystemInfo) {
 			p := s.SecurityInfo.ListeningPorts
 			p[0], p[1] = p[1], p[0]
@@ -83,17 +93,22 @@ func TestSysInfoFingerprint_IdleDeviceIsStable(t *testing.T) {
 func TestSysInfoFingerprint_RealChangesCount(t *testing.T) {
 	base := sysInfoFingerprint(idleDevice())
 	for name, change := range map[string]func(*shared.SystemInfo){
-		"hostname":       func(s *shared.SystemInfo) { s.Hostname = "pc-2" },
-		"domain left":    func(s *shared.SystemInfo) { s.FQDN = shared.String("") },
-		"new disk":       func(s *shared.SystemInfo) { s.Disks = append(s.Disks, shared.DiskDevice{SerialNumber: "D2"}) },
-		"disk filling":   func(s *shared.SystemInfo) { s.Disks[0].FreeCapacity -= 20 * gib },
-		"firewall off":   func(s *shared.SystemInfo) { s.SecurityInfo.FirewallEnabled = shared.Bool(false) },
-		"user added":     func(s *shared.SystemInfo) { s.LocalUsers = append(s.LocalUsers, shared.UserWithGroup{Username: "bob"}) },
-		"reboot":         func(s *shared.SystemInfo) { s.OSInformation.OSLastBootTime.DateTime = "2026-12-31T07:30:00Z" },
-		"time sync off":  func(s *shared.SystemInfo) { s.SecurityInfo.TimeSync.Enabled = shared.Bool(false) },
-		"other network":  func(s *shared.SystemInfo) { s.NetworkAdapters[0].WiFi.SSID = "home" },
-		"worn battery":   func(s *shared.SystemInfo) { s.Batteries[0].FullChargeCapacityMAh = 3700 },
-		"service opened": func(s *shared.SystemInfo) { s.SecurityInfo.ListeningPorts[1].Port = 3389 },
+		"hostname":        func(s *shared.SystemInfo) { s.Hostname = "pc-2" },
+		"domain left":     func(s *shared.SystemInfo) { s.FQDN = shared.String("") },
+		"new disk":        func(s *shared.SystemInfo) { s.Disks = append(s.Disks, shared.DiskDevice{SerialNumber: "D2"}) },
+		"disk filling":    func(s *shared.SystemInfo) { s.Disks[0].FreeCapacity -= 20 * gib },
+		"firewall off":    func(s *shared.SystemInfo) { s.SecurityInfo.FirewallEnabled = shared.Bool(false) },
+		"user added":      func(s *shared.SystemInfo) { s.LocalUsers = append(s.LocalUsers, shared.UserWithGroup{Username: "bob"}) },
+		"reboot":          func(s *shared.SystemInfo) { s.OSInformation.OSLastBootTime.DateTime = "2026-12-31T07:30:00Z" },
+		"time sync off":   func(s *shared.SystemInfo) { s.SecurityInfo.TimeSync.Enabled = shared.Bool(false) },
+		"other network":   func(s *shared.SystemInfo) { s.NetworkAdapters[0].WiFi.SSID = "home" },
+		"worn battery":    func(s *shared.SystemInfo) { s.Batteries[0].FullChargeCapacityMAh = 3700 },
+		"service opened":  func(s *shared.SystemInfo) { s.SecurityInfo.ListeningPorts[1].Port = 3389 },
+		"verdict changed": func(s *shared.SystemInfo) { s.SecurityInfo.ListeningPorts[0].Exposure.IPv4.Firewall = "allowed" },
+		"IPv6 verdict added": func(s *shared.SystemInfo) {
+			s.SecurityInfo.ListeningPorts[0].Exposure.IPv6 = &shared.FamilyExposure{Firewall: "blocked"}
+		},
+		"published by Docker": func(s *shared.SystemInfo) { s.SecurityInfo.ListeningPorts[1].PublishedBy = "docker" },
 		"risky service": func(s *shared.SystemInfo) {
 			s.SecurityInfo.NetworkExposureAccess.RiskyServices = []shared.RiskyService{{Name: "RDP", Port: 3389}}
 		},

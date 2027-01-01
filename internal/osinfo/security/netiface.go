@@ -45,9 +45,11 @@ func systemInterfaceName(addr netip.Addr) (string, bool) {
 
 // netInterface is what systemInterfaceAddrs needs of a net.Interface.
 type netInterface struct {
-	name  string
-	up    bool
-	addrs []net.Addr
+	name     string
+	index    int
+	up       bool
+	loopback bool
+	addrs    []net.Addr
 }
 
 // listInterfaces lists the host's interfaces; swapped in tests.
@@ -62,7 +64,7 @@ var listInterfaces = func() ([]netInterface, error) {
 		if err != nil {
 			continue
 		}
-		out = append(out, netInterface{name: iface.Name, up: iface.Flags&net.FlagUp != 0, addrs: addrs})
+		out = append(out, netInterface{name: iface.Name, index: iface.Index, up: iface.Flags&net.FlagUp != 0, loopback: iface.Flags&net.FlagLoopback != 0, addrs: addrs})
 	}
 	return out, nil
 }
@@ -88,4 +90,23 @@ func systemInterfaceAddrs() []hostAddr {
 		}
 	}
 	return out
+}
+
+// ifacePrefix is an interface's address with its subnet.
+func ifacePrefix(a net.Addr) (netip.Prefix, bool) {
+	ipnet, ok := a.(*net.IPNet)
+	if !ok {
+		return netip.Prefix{}, false
+	}
+	ip, ok := netip.AddrFromSlice(ipnet.IP)
+	if !ok {
+		return netip.Prefix{}, false
+	}
+	ones, bits := ipnet.Mask.Size()
+	ip = ip.Unmap()
+	if bits == 128 && ip.Is4() {
+		ones -= 96
+	}
+	p := netip.PrefixFrom(ip, ones)
+	return p, p.IsValid()
 }

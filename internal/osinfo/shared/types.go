@@ -828,6 +828,39 @@ type ListeningPort struct {
 	Address     string `json:"address"`      // bound address, e.g. "0.0.0.0" or "127.0.0.1"
 	ProcessName string `json:"process_name"` // best-effort; empty if lookup fails
 	ProcessID   int32  `json:"process_id"`
+	// Exposure is what the host firewall does with connections to the port.
+	// nil for a loopback socket (#750).
+	Exposure *PortExposure `json:"exposure,omitempty"`
+	// PublishedBy is "docker" for a container's port that Docker publishes.
+	// It may have no listening process (#749).
+	PublishedBy string `json:"published_by,omitempty"`
+
+	// V6Only marks an entry on "::" known to take no IPv4 connections, and
+	// ProcessPath is the executable. Used to work out Exposure; not sent.
+	V6Only      bool   `json:"-"`
+	ProcessPath string `json:"-"`
+}
+
+// PortExposure is the host firewall's verdict on a port for each address
+// family its socket accepts; nil for one it doesn't.
+type PortExposure struct {
+	IPv4 *FamilyExposure `json:"ipv4,omitempty"`
+	IPv6 *FamilyExposure `json:"ipv6,omitempty"`
+}
+
+// FamilyExposure is a port's verdict for one address family. The fields mean
+// what they mean in RiskyService.
+type FamilyExposure struct {
+	Firewall          string   `json:"firewall"`
+	ReachableProfiles []string `json:"reachable_profiles,omitempty"`
+	RemoteScope       string   `json:"remote_scope,omitempty"`
+	RemoteAddresses   []string `json:"remote_addresses,omitempty"`
+	// Public: the firewall lets connections in, and the socket is on a
+	// public address of this family.
+	Public bool `json:"public"`
+	// Reason is why Firewall is "unknown": "unsupported_rule",
+	// "rules_unreadable", "per_app_firewall" or "third_party_firewall".
+	Reason string `json:"reason,omitempty"`
 }
 
 // MDMInfo is a device's MDM enrollment state (contract v1 "mdm" block,

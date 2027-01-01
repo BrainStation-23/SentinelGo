@@ -962,3 +962,39 @@ func TestCollectSecurity_EverythingFails(t *testing.T) {
 		t.Errorf("AV = %+v, EDR = %+v; want none", info.AntivirusProducts, info.EDRXDRDetection.Agents)
 	}
 }
+
+// A Docker host with a default deny, through the collector: the published
+// port is open and listed, the host's own ports are blocked, and the on/off
+// state is what it was before the rules were evaluated (#749, #750).
+func TestCollectSecurity_DockerPublishedPort(t *testing.T) {
+	stubLinuxSecurityRoot(t)
+	old := listInterfaces
+	t.Cleanup(func() { listInterfaces = old })
+	listInterfaces = func() ([]netInterface, error) {
+		return []netInterface{testIface("eth0", "172.17.0.2/16"), testIface("docker0", "172.18.0.1/16")}, nil
+	}
+	stubLinuxSecurityCommands(t, map[string]linuxCmdResult{
+		"iptables -S":    cmdOK("-P INPUT DROP\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\n"),
+		"iptables-save":  cmdOK(savedFile(t, "docker-v4.save")),
+		"ip6tables-save": cmdOK(savedFile(t, "docker-v6.save")),
+	})
+	stubMissingTools("nft", "ufw", "firewall-cmd")
+
+	info := collectSecurity()
+
+	if fwOn(info.FirewallEnabled) != "true" {
+		t.Errorf("firewall = %v", fwOn(info.FirewallEnabled))
+	}
+	i := slices.IndexFunc(info.ListeningPorts, func(p shared.ListeningPort) bool { return p.PublishedBy == "docker" && p.Port == 8080 })
+	if i < 0 {
+		t.Fatalf("the published port isn't listed: %+v", info.ListeningPorts)
+	}
+	if e := info.ListeningPorts[i].Exposure; e == nil || e.IPv4 == nil || e.IPv4.Firewall != firewallAllowed || e.IPv4.RemoteScope != remoteAny {
+		t.Errorf("published port: %+v", e)
+	}
+	fw := linuxFirewallWithRules()
+	r := linuxFirewallCheck(fw, nil)(shared.ListeningPort{Protocol: "tcp", Port: 22, Address: "0.0.0.0"})
+	if r.verdict != firewallBlocked {
+		t.Errorf("the host's own port: %s", verdictText(&r))
+	}
+}

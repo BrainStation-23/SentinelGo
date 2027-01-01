@@ -68,7 +68,7 @@ this payload. Rough composition:
 
 | Component | Best case | Worst case |
 |---|---|---|
-| Security & compliance (`security_info`: AV, firewall, encryption, EDR/XDR, listening ports) | ~2.0 KB | ~11.5 KB |
+| Security & compliance (`security_info`: AV, firewall, encryption, EDR/XDR, listening ports) | ~2.0 KB | ~11.5 KB, plus up to ~69 KB for a full port list (below) |
 | Hardware & network inventory (adapters, disks, GPUs, displays, peripherals, printers, audio) | ~1.2 KB | ~5.75 KB |
 | System identity & OS info (hostname, CPU, RAM, `os_information`) | ~1.4 KB | ~1.75 KB |
 | Users & accounts (`local_users`, `local_admin_members`, `signed_in_users`, `last_signed_in_user`, `identity_join`) | ~0.4 KB | ~2.5 KB |
@@ -76,7 +76,17 @@ this payload. Rough composition:
 
 `security_info` is the single biggest lever on size: a host with several
 antivirus/EDR products installed and many listening ports can push this
-component alone past 10 KB. Sources: `agent.go:25-50`,
+component alone past 10 KB. Each port that isn't on loopback carries its
+firewall verdict for IPv4 and IPv6 (`exposure`). Measured by
+`TestListeningPortsPayloadSize` for a full list of 200 dual-stack ports:
+
+| 200 listening ports | Size |
+|---|---|
+| Without verdicts (all on loopback) | 17.6 KB |
+| All blocked | 38.2 KB |
+| All allowed from two subnets, on both families | 69.0 KB |
+
+Sources: `agent.go:25-50`,
 `internal/osinfo/shared/types.go:234-457`.
 
 ## The 24-hour trace

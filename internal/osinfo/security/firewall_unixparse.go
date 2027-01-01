@@ -252,32 +252,26 @@ func newUFWHost(ports []shared.ListeningPort, arrival []string) ufwHost {
 }
 
 // check evaluates the rules separately for each address family the socket
-// accepts, since ufw lists IPv4 and IPv6 rules separately; the socket is
-// reachable when either family lets connections in. When one family allows
-// and another is unknown, the unknown one's unresolved allow rules may let
-// their sources in too.
+// accepts, since ufw lists IPv4 and IPv6 rules separately.
 //
-// The result names no interfaces: Linux accepts a packet for any local
+// The results name no interfaces: Linux accepts a packet for any local
 // address on any interface, so an allow limited to one interface still lets
 // in traffic for the host's public addresses.
 func (st ufwStatus) check(apps map[string][]portSpec, host ufwHost) firewallCheck {
-	return func(p shared.ListeningPort) firewallResult {
-		families, bound := listenerFamilies(p.Address, host.v6Only != nil && host.v6Only(p))
-		verdicts := make([]string, 0, len(families))
-		var scope remoteScope
-		for _, f := range families {
-			verdict, s := st.checkFamily(apps, p, f, bound, host.arrival)
-			verdicts = append(verdicts, verdict)
-			scope.merge(s)
+	return byFamily(host.v6Only, st.familyCheck(apps, host))
+}
+
+func (st ufwStatus) familyCheck(apps map[string][]portSpec, host ufwHost) familyCheck {
+	return func(p shared.ListeningPort, family int) firewallResult {
+		_, bound := listenerFamilies(p.Address, false)
+		verdict, scope := st.checkFamily(apps, p, family, bound, host.arrival)
+		switch verdict {
+		case firewallAllowed:
+			return firewallResult{verdict: verdict, scope: scope}
+		case firewallUnknown:
+			return unknownResult(reasonUnsupportedRule)
 		}
-		switch {
-		case slices.Contains(verdicts, firewallAllowed):
-			return firewallResult{verdict: firewallAllowed, scope: scope}
-		case slices.Contains(verdicts, firewallUnknown):
-			return firewallResult{verdict: firewallUnknown}
-		default:
-			return firewallResult{verdict: firewallBlocked}
-		}
+		return firewallResult{verdict: verdict}
 	}
 }
 
@@ -399,11 +393,13 @@ type firewalldZone struct {
 type richPortRule struct {
 	spec   portSpec
 	source string
+	family int // 4 or 6 when the rule is for one address family, else 0
 }
 
 type richServiceRule struct {
 	name   string
 	source string
+	family int
 }
 
 var (
@@ -478,14 +474,21 @@ func (z *firewalldZone) addRichRule(rule string) {
 	if m := richSource.FindStringSubmatch(rule); m != nil && !strings.Contains(rule, "source NOT ") {
 		source = m[1]
 	}
+	family := 0
+	switch {
+	case strings.Contains(rule, `family="ipv4"`):
+		family = 4
+	case strings.Contains(rule, `family="ipv6"`):
+		family = 6
+	}
 	switch {
 	case richPort.MatchString(rule):
 		m := richPort.FindStringSubmatch(rule)
 		if lo, hi, ok := parsePortRange(m[1], "-"); ok {
-			z.richOpen = append(z.richOpen, richPortRule{spec: portSpec{protocol: m[2], from: lo, to: hi}, source: source})
+			z.richOpen = append(z.richOpen, richPortRule{spec: portSpec{protocol: m[2], from: lo, to: hi}, source: source, family: family})
 		}
 	case richService.MatchString(rule):
-		z.richSvcs = append(z.richSvcs, richServiceRule{name: richService.FindStringSubmatch(rule)[1], source: source})
+		z.richSvcs = append(z.richSvcs, richServiceRule{name: richService.FindStringSubmatch(rule)[1], source: source, family: family})
 	case !strings.Contains(rule, " port ") && !strings.Contains(rule, " protocol ") && !strings.Contains(rule, "icmp"):
 		z.sourceAll = append(z.sourceAll, source)
 	}
@@ -537,6 +540,10 @@ type interfaceNameFunc func(addr netip.Addr) (name string, ok bool)
 // name; ok is false when its definition can't be read, which makes an
 // otherwise blocked verdict unknown. Lookups are cached per check.
 func firewalldCheck(zones []firewalldZone, serviceSpecs func(name string) ([]portSpec, bool), ifaceName interfaceNameFunc, arrival []string) firewallCheck {
+	return byFamily(nil, firewalldFamilyCheck(zones, serviceSpecs, ifaceName, arrival))
+}
+
+func firewalldFamilyCheck(zones []firewalldZone, serviceSpecs func(name string) ([]portSpec, bool), ifaceName interfaceNameFunc, arrival []string) familyCheck {
 	set := newFirewalldZoneSet(zones, arrival)
 	services := map[string]firewalldService{}
 	lookup := func(name string) ([]portSpec, bool) {
@@ -550,14 +557,18 @@ func firewalldCheck(zones []firewalldZone, serviceSpecs func(name string) ([]por
 		services[name] = s
 		return s.specs, s.ok
 	}
-	return func(p shared.ListeningPort) firewallResult {
+	return func(p shared.ListeningPort, family int) firewallResult {
 		zones, ok := set.forSocket(p.Address, ifaceName)
 		if !ok || len(zones) == 0 {
-			return firewallResult{verdict: firewallUnknown}
+			return unknownResult(reasonUnsupportedRule)
 		}
 		uncertain, allowed := false, false
 		var scope remoteScope
 		for _, z := range zones {
+			z, applies := z.forFamily(family)
+			if !applies {
+				continue
+			}
 			verdict, s := z.lets(p, lookup)
 			switch verdict {
 			case firewallAllowed:
@@ -573,10 +584,27 @@ func firewalldCheck(zones []firewalldZone, serviceSpecs func(name string) ([]por
 		case allowed:
 			return firewallResult{verdict: firewallAllowed, scope: scope}
 		case uncertain:
-			return firewallResult{verdict: firewallUnknown}
+			return unknownResult(reasonUnreadable)
 		}
 		return firewallResult{verdict: firewallBlocked}
 	}
+}
+
+// forFamily returns the zone with only the sources and rich rules that can
+// apply to an address family. applies is false for a zone that takes traffic
+// only from addresses of the other one. An ipset's family isn't known, so it
+// counts for both.
+func (z firewalldZone) forFamily(family int) (zone firewalldZone, applies bool) {
+	other := func(source string) bool {
+		p, ok := parseAddressOrPrefix(source)
+		return ok && prefixFamily(p) != family
+	}
+	had := len(z.sources) > 0
+	z.sources = slices.DeleteFunc(slices.Clone(z.sources), other)
+	z.sourceAll = slices.DeleteFunc(slices.Clone(z.sourceAll), other)
+	z.richOpen = slices.DeleteFunc(slices.Clone(z.richOpen), func(r richPortRule) bool { return other(r.source) || (r.family != 0 && r.family != family) })
+	z.richSvcs = slices.DeleteFunc(slices.Clone(z.richSvcs), func(r richServiceRule) bool { return other(r.source) || (r.family != 0 && r.family != family) })
+	return z, !had || len(z.sources) > 0 || len(z.interfaces) > 0 || z.isDefault
 }
 
 type firewalldService struct {
