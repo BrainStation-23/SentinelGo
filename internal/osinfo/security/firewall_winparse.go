@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,6 +52,9 @@ type winFwRule struct {
 	// Dynamic: the remote addresses come from a dynamic keyword, such as a
 	// domain name, which the address filter doesn't show.
 	Dynamic bool `json:"dynamic"`
+	// Package is the family name of the app package the rule is for, or
+	// empty. Windows before this property has it in the rule's name only.
+	Package string `json:"package"`
 }
 
 // winFwSecurityFilter is who a rule is limited to.
@@ -464,6 +468,13 @@ func winProfileBit(name string) int {
 	return 0
 }
 
+// inProfile reports whether a rule applies in a profile; a rule that names
+// none of them applies in all.
+func (r winFwRule) inProfile(bit int) bool {
+	mask := r.Profile & 7
+	return mask == 0 || mask&bit != 0
+}
+
 // allows works out whom a profile lets in to p over one address family,
 // arriving on network (nil when unknown). A block rule wins over any allow
 // rule, except one that overrides block rules, but only when it covers every
@@ -480,7 +491,7 @@ func (ix winFwIndex) allows(prof winFwProfile, network *winFwNetwork, p shared.L
 		out.scope.widen(remoteAny)
 	}
 	for _, r := range ix.rules {
-		if mask := r.Profile & 7; mask != 0 && mask&bit == 0 {
+		if !r.inProfile(bit) {
 			continue
 		}
 		m, ok := ix.match(r, network, p, family)
@@ -525,7 +536,7 @@ func (ix winFwIndex) match(r winFwRule, network *winFwNetwork, p shared.Listenin
 	forService, serviceCertain := ix.ruleForService(ix.services[r.ID], p)
 	app, sec, addr := ix.apps[r.ID], ix.security[r.ID], ix.addrs[r.ID]
 	program := winMatchProgram(app.Program, p)
-	pkg := winMatchPackage(app.Package, p)
+	pkg := winMatchPackage(app.Package, r.packageFamily(), p)
 	if port == winNo || !onIface || !forService || program == winNo || pkg == winNo {
 		return m, false
 	}
@@ -946,16 +957,37 @@ func winCleanPath(path string) string {
 	return path
 }
 
-// winMatchPackage applies a rule's app container filter. Which container a
-// process runs in isn't collected, but Store apps are installed in folders
-// of their own.
-func winMatchPackage(pkg string, p shared.ListeningPort) winMatch {
-	if winAddrIsAny(pkg) {
+// winAppRuleName is the name Windows gives the rules it adds for an app
+// package's network capabilities: the package family name comes first. They
+// show no other limit, so without this they look like rules for any program.
+var winAppRuleName = regexp.MustCompile(`^([A-Za-z0-9.-]+_[a-z0-9]{13})-(?:In|Out)-Allow-[A-Za-z]+Capability$`)
+
+// packageFamily is the app package a rule is for, "" for none.
+func (r winFwRule) packageFamily() string {
+	if m := winAppRuleName.FindStringSubmatch(r.ID); m != nil && r.Package == "" {
+		return m[1]
+	}
+	return r.Package
+}
+
+// winProcessPackage returns the family name of a process's app package, ""
+// for a program without one. Set on Windows, swapped in tests.
+var winProcessPackage = func(int32) (family string, ok bool) { return "", false }
+
+// winMatchPackage applies a rule's app container (a SID) and app package (a
+// family name). A process of the package is only a maybe: its rules can also
+// depend on the user and on the app's capabilities.
+func winMatchPackage(container, family string, p shared.ListeningPort) winMatch {
+	if winAddrIsAny(container) && family == "" {
 		return winYes
 	}
 	if strings.EqualFold(p.ProcessName, "System") {
 		return winNo
 	}
+	if own, ok := winProcessPackage(p.ProcessID); ok {
+		return winMaybeIf(own != "" && (family == "" || strings.EqualFold(own, family)))
+	}
+	// Store apps are installed in folders of their own.
 	path := winCleanPath(p.ProcessPath)
 	return winMaybeIf(path == "" || strings.Contains(path, `\windowsapps\`) || strings.Contains(path, `\systemapps\`) ||
 		strings.Contains(path, `\immersivecontrolpanel\`))

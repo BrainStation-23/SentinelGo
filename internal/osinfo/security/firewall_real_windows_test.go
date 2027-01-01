@@ -1,9 +1,12 @@
 package security
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 // TestWindowsFirewallProbe_Real runs the real probe and the RPC endpoint
@@ -39,12 +42,26 @@ func TestWindowsFirewallProbe_Real(t *testing.T) {
 		t.Logf("profile %+v", p)
 	}
 	t.Logf("networks %+v", fw.Networks)
-	// Rules that let any program in on any port explain an all-"allowed" host.
+	// The registry has the rules in full: a rule for an app package must be
+	// known as one, or it looks like a rule for every program.
+	packaged := registryPackageRules(t)
 	ix, _ := fw.index(nil)
+	found := 0
 	for _, r := range fw.Rules {
-		if strings.EqualFold(r.Action, "Allow") && winAddrIsAny(ix.ports[r.ID].LocalPort) && winAddrIsAny(ix.apps[r.ID].Program) {
+		family := r.packageFamily()
+		if want := packaged[r.ID]; want != "" {
+			found++
+			if !strings.EqualFold(family, want) {
+				t.Errorf("rule %s is for package %s, got %q (property %q)", r.ID, want, family, r.Package)
+			}
+		}
+		if family == "" && strings.EqualFold(r.Action, "Allow") && winAddrIsAny(ix.ports[r.ID].LocalPort) && winAddrIsAny(ix.apps[r.ID].Program) {
 			t.Logf("broad allow: %+v, %+v, %+v, %+v, service %s", r, ix.ports[r.ID], ix.apps[r.ID], ix.addrs[r.ID], ix.services[r.ID])
 		}
+	}
+	t.Logf("%d of %d rules for app packages in the registry matched", found, len(packaged))
+	if family, ok := processPackage(int32(os.Getpid())); !ok || family != "" { // #nosec G115 -- a process id
+		t.Errorf("this test's own package: %q, %v", family, ok)
 	}
 	ports := collectListeningPorts()
 	check := fw.withRPC(rpc, ports).checker(systemInterfaceIndex)
@@ -54,10 +71,41 @@ func TestWindowsFirewallProbe_Real(t *testing.T) {
 			withPath++
 		}
 		r := check(p)
+		t.Logf("%s %s:%d %s: %s", p.Protocol, p.Address, p.Port, p.ProcessName, verdictText(&r))
 		verdicts[strings.TrimSpace(r.verdict+" "+r.reason)]++
 	}
 	t.Logf("%d sockets, %d with a program path, verdicts %v", len(ports), withPath, verdicts)
 	if withPath == 0 {
 		t.Error("no listener has a program path")
 	}
+}
+
+// registryPackageRules maps the local firewall rules made for an app package
+// to its family name.
+func registryPackageRules(t *testing.T) map[string]string {
+	t.Helper()
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules`, registry.QUERY_VALUE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = k.Close() }()
+	names, err := k.ReadValueNames(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, name := range names {
+		rule, _, err := k.GetStringValue(name)
+		if err != nil {
+			continue
+		}
+		_, rest, isPackage := strings.Cut(rule, "|PFN=")
+		if family, _, _ := strings.Cut(rest, "|"); isPackage {
+			if len(out) == 0 {
+				t.Logf("a package rule in the registry: %s = %s", name, rule)
+			}
+			out[name] = family
+		}
+	}
+	return out
 }

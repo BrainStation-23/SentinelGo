@@ -3,6 +3,9 @@ package security
 import (
 	"log"
 	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // winFirewallScript reads the inbound firewall policy in force from the
@@ -18,7 +21,7 @@ import (
 var winFirewallScript = strings.Join([]string{
 	`$ErrorActionPreference = 'Stop'`,
 	`$ids = @{}`,
-	`$rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Enabled True | ForEach-Object { $ids[$_.InstanceID] = $true; @{ id = $_.InstanceID; action = [string]$_.Action; profile = [int]$_.Profile; dynamic = [bool]$_.RemoteDynamicKeywordAddresses } })`,
+	`$rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Enabled True | ForEach-Object { $ids[$_.InstanceID] = $true; @{ id = $_.InstanceID; action = [string]$_.Action; profile = [int]$_.Profile; dynamic = [bool]$_.RemoteDynamicKeywordAddresses; package = [string]$_.PackageFamilyName } })`,
 	`$ports = @(Get-NetFirewallPortFilter -PolicyStore ActiveStore -All | Where-Object { $ids.ContainsKey($_.InstanceID) } | ForEach-Object { @{ id = $_.InstanceID; protocol = [string]$_.Protocol; local_port = (@($_.LocalPort) -join ',') } })`,
 	`$apps = @(Get-NetFirewallApplicationFilter -PolicyStore ActiveStore -All | Where-Object { $ids.ContainsKey($_.InstanceID) } | ForEach-Object { @{ id = $_.InstanceID; program = [string]$_.Program; package = [string]$_.Package } })`,
 	`$addrs = @(Get-NetFirewallAddressFilter -PolicyStore ActiveStore -All | Where-Object { $ids.ContainsKey($_.InstanceID) } | ForEach-Object { @{ id = $_.InstanceID; local_address = (@($_.LocalAddress) -join ','); remote_address = (@($_.RemoteAddress) -join ',') } })`,
@@ -54,3 +57,34 @@ func collectWindowsFirewall() (winFirewall, bool) {
 	fw.rpcPorts = registeredRPCPorts()
 	return fw, ok
 }
+
+var procGetPackageFamilyName = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetPackageFamilyName")
+
+func init() { winProcessPackage = processPackage }
+
+// processPackage returns the family name of the app package a process runs
+// as, "" for a program without one. ok is false when Windows doesn't say.
+func processPackage(pid int32) (family string, ok bool) {
+	if pid <= 0 || procGetPackageFamilyName.Find() != nil {
+		return "", false
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var buf [256]uint16 // a family name has at most 64 characters
+	size := uint32(len(buf))
+	r, _, _ := procGetPackageFamilyName.Call(uintptr(h), uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&buf[0]))) // #nosec G103 -- buffers of the sizes passed
+	switch windows.Errno(r) {
+	case windows.ERROR_SUCCESS:
+		return windows.UTF16ToString(buf[:]), true
+	case appmodelErrorNoPackage:
+		return "", true
+	}
+	return "", false
+}
+
+// appmodelErrorNoPackage is APPMODEL_ERROR_NO_PACKAGE: the process has no
+// package.
+const appmodelErrorNoPackage = windows.Errno(15700)

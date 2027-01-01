@@ -723,3 +723,43 @@ func TestRPCTCPPort(t *testing.T) {
 		t.Errorf("RPC processes = %v", fw.rpcPIDs)
 	}
 }
+
+// The rules Windows adds for app packages let any program in on any port,
+// but for the package. They're on every Windows device.
+func TestWinFirewall_AppPackageRules(t *testing.T) {
+	stubWinEnv(t)
+	old := winProcessPackage
+	t.Cleanup(func() { winProcessPackage = old })
+	winProcessPackage = func(pid int32) (string, bool) {
+		family, ok := map[int32]string{1: "", 2: "Microsoft.Win32WebViewHost_cw5n1h2txyewy", 3: "Other.App_8wekyb3d8bbwe"}[pid]
+		return family, ok
+	}
+	const program = `C:\Apps\server.exe`
+	cases := []struct {
+		name, rule, pkg string
+		pid             int32
+		path, want      string
+	}{
+		{"program without a package", "Microsoft.Win32WebViewHost_cw5n1h2txyewy-In-Allow-ServerCapability", "", 1, program, blocked},
+		{"the package itself", "Microsoft.Win32WebViewHost_cw5n1h2txyewy-In-Allow-ServerCapability", "", 2, program, unsupported},
+		{"another package", "Microsoft.Win32WebViewHost_cw5n1h2txyewy-In-Allow-ServerCapability", "", 3, program, blocked},
+		{"package property", "{A1}", "Microsoft.Win32WebViewHost_cw5n1h2txyewy", 1, program, blocked},
+		{"package not readable, desktop program", "{A1}", "Microsoft.Win32WebViewHost_cw5n1h2txyewy", 9, program, blocked},
+		{"package not readable, Store app", "{A1}", "Microsoft.Win32WebViewHost_cw5n1h2txyewy", 9, `C:\Program Files\WindowsApps\X_1\x.exe`, unsupported},
+		{"package and path not readable", "{A1}", "Microsoft.Win32WebViewHost_cw5n1h2txyewy", 9, "", unsupported},
+		{"a rule someone named alike", "My_server-In-Allow-All", "", 1, program, allowedAny},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			fw := winPolicy(winRule{})
+			fw.Rules[0].Package = tt.pkg
+			for _, id := range []*string{&fw.Rules[0].ID, &fw.Ports[0].ID, &fw.Apps[0].ID, &fw.Addrs[0].ID, &fw.Services[0].ID, &fw.Ifaces[0].ID, &fw.IfaceTypes[0].ID, &fw.Security[0].ID} {
+				*id = tt.rule
+			}
+			r := fw.checker(nil)(shared.ListeningPort{Protocol: "TCP", Port: 8000, Address: "0.0.0.0", ProcessID: tt.pid, ProcessName: "x.exe", ProcessPath: tt.path})
+			if got := verdictText(&r); got != tt.want {
+				t.Errorf("%q, want %q", got, tt.want)
+			}
+		})
+	}
+}
