@@ -1,1 +1,0 @@
-- Linux: the firewall is reported as on when iptables or nftables rules filter incoming traffic, also when `ufw` is installed but inactive (#715).

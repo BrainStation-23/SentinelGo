@@ -1,1 +1,0 @@
-- A failed operating system update check is reported as `Unknown`, and the missing and pending patch counts are left out. Before, it was reported as compliant with 0 missing updates (#713).

@@ -1,2 +1,0 @@
-- Services: the executable is reported on Windows, macOS and Linux, and on Linux also the process ID and the account the service runs as (#733).
-- Services on Linux: when `systemctl` can't list the running services, nothing is sent, instead of a list showing every service as stopped (#734).

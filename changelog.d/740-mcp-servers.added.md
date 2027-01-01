@@ -1,1 +1,0 @@
-- The agent can report the MCP servers set up in Claude Desktop, Claude Code, Cursor, Windsurf, VS Code, Copilot, Cline, Gemini CLI and Codex: the name, how it is started, the package and version, and the host of a remote one. Tokens, environment values, headers and arguments are never read into the report. Off until an administrator turns it on. (#740)

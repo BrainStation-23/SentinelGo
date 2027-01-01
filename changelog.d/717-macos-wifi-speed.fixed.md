@@ -1,1 +1,0 @@
-- macOS: the network adapter speed and the Wi-Fi details (signal, band and, where macOS shows it, the network name) are reported again. The tools they were read from no longer provide them (#717).

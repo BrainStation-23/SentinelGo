@@ -1,1 +1,0 @@
-- Browser extensions from Chromium, Vivaldi, Arc, Comet, LibreWolf and Waterfox are reported, on the systems each one runs on. (#737)
