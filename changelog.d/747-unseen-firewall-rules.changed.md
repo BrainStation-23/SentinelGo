@@ -1,2 +1,0 @@
-- Linux: without the `nft` command, a port's firewall verdict follows ufw or firewalld when one is on. With neither on, a host that uses nftables gets `unknown` instead of `disabled` (#747).
-- macOS: interfaces that `pf` is told to skip count as open, and a `quick` rule that can't be fully evaluated gives `unknown` instead of a later rule's answer (#752).
