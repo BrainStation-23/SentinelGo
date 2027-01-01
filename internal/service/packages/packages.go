@@ -1,6 +1,6 @@
 // Package packages reports the language packages installed on the device
 // (#421: npm, PyPI and Composer; #535–#540: NuGet, Maven, Go, crates.io,
-// RubyGems, Pub, Hex, SwiftURL and CRAN), so the backend can say which
+// RubyGems, Pub, Hex, SwiftURL and CRAN; #739: editor extensions), so the backend can say which
 // devices have a given name@version when a malicious release is published
 // (supply-chain worms).
 //
@@ -35,6 +35,7 @@ const (
 	EcosystemHex       = "hex"
 	EcosystemSwift     = "swift" // SwiftURL: name is the repository URL
 	EcosystemCRAN      = "cran"
+	EcosystemVSCode    = "vscode" // editor extensions (#739); name is publisher.name, in the publisher's own case
 )
 
 // knownEcosystems are the ecosystems this agent can report.
@@ -42,7 +43,7 @@ var knownEcosystems = map[string]bool{
 	EcosystemNPM: true, EcosystemPyPI: true, EcosystemPackagist: true,
 	EcosystemNuGet: true, EcosystemMaven: true, EcosystemGo: true, EcosystemCargo: true,
 	EcosystemRubyGems: true, EcosystemPub: true, EcosystemHex: true, EcosystemSwift: true,
-	EcosystemCRAN: true,
+	EcosystemCRAN: true, EcosystemVSCode: true,
 }
 
 // legacyEcosystems are what a server accepts when its settings carry no

@@ -5,19 +5,28 @@ import (
 	"encoding/json"
 	"math"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"sentinelgo/internal/binpath"
 	"sentinelgo/internal/osinfo/shared"
+)
+
+// Test seams: production runs the real commands and asks the real file systems.
+var (
+	runCommand = shared.RunCommand
+	statFS     = linuxStatFS
 )
 
 func getDisks() []shared.DiskDevice {
 	var disks []shared.DiskDevice
 
 	// --json gives structured output; -d shows only devices (no partitions); -b outputs raw bytes.
-	out, err := shared.RunCommand("lsblk", "--json", "-d", "-b", "-o", "NAME,TYPE,MODEL,SERIAL,SIZE,ROTA,TRAN")
+	out, err := runCommand("lsblk", "--json", "-d", "-b", "-o", "NAME,TYPE,MODEL,SERIAL,SIZE,ROTA,TRAN")
 	if err != nil {
 		return disks
 	}
@@ -73,13 +82,8 @@ func getDisks() []shared.DiskDevice {
 			layout.partitions = []shared.DiskPartition{}
 		}
 		encryptionStatus, encryptionType := linuxEncryptionStatus(devPath, layout)
-		var freeBytes uint64
-		if layout.mountPoint != "" {
-			freeBytes = linuxFreeBytesForMount(layout.mountPoint)
-		}
-
 		disks = append(disks, shared.DiskDevice{
-			FreeCapacity:     freeBytes,
+			FreeCapacity:     min(layout.freeBytes, sizeBytes),
 			Description:      model,
 			Type:             "Physical disk drive",
 			Capacity:         sizeBytes,
@@ -137,25 +141,37 @@ type linuxDiskLayout struct {
 	// wholeDiskFS is the file system written straight onto the disk, with no
 	// partition table (common on VMs and WSL).
 	wholeDiskFS string
+	// mounts lists what is mounted from anywhere on the disk, and partMounts
+	// the same per entry of partitions.
+	mounts     []linuxMount
+	partMounts [][]linuxMount
+	// freeBytes is the free space summed over mounts.
+	freeBytes uint64
+}
+
+// linuxMount is one mounted file system. key identifies it, so a file system
+// that shows up twice under one disk is counted once.
+type linuxMount struct {
+	key, mountPoint string
 }
 
 // linuxDiskLayouts runs lsblk once for every disk and returns each disk's
-// layout keyed by device name ("sda", "nvme0n1"). Free space is filled in from
-// df for every mounted partition.
+// layout keyed by device name ("sda", "nvme0n1"), with the free space of
+// everything mounted from it filled in.
 func linuxDiskLayouts() map[string]linuxDiskLayout {
-	out, err := shared.RunCommand("lsblk", "-J", "-b", "-o", lsblkTreeColumns)
+	out, err := runCommand("lsblk", "-J", "-b", "-o", lsblkTreeColumns)
 	if err != nil {
-		if out, err = shared.RunCommand("lsblk", "-J", "-b", "-o", lsblkTreeColumnsBasic); err != nil {
+		if out, err = runCommand("lsblk", "-J", "-b", "-o", lsblkTreeColumnsBasic); err != nil {
 			return nil
 		}
 	}
 	layouts := parseLinuxDiskLayouts(out)
-	for _, l := range layouts {
+	for name, l := range layouts {
 		for i := range l.partitions {
-			if mp := l.partitions[i].MountPoint; mp != "" {
-				l.partitions[i].FreeBytes = linuxFreeBytesForMount(mp)
-			}
+			l.partitions[i].FreeBytes = linuxFreeBytes(l.partMounts[i])
 		}
+		l.freeBytes = linuxFreeBytes(l.mounts)
+		layouts[name] = l
 	}
 	return layouts
 }
@@ -178,9 +194,11 @@ func parseLinuxDiskLayouts(out string) map[string]linuxDiskLayout {
 		for _, child := range disk.Children {
 			if child.Type == "part" {
 				l.partitions = append(l.partitions, linuxPartition(child))
+				l.partMounts = append(l.partMounts, linuxMounts(child, nil))
 			}
 		}
 		l.fileSystem, l.mountPoint = primaryMount(disk)
+		l.mounts = linuxMounts(disk, nil)
 		layouts[disk.Name] = l
 	}
 	return layouts
@@ -351,7 +369,7 @@ func linuxEncryptionStatus(devPath string, layout linuxDiskLayout) (status, encT
 // linuxSEDLocking reports whether sedutil-cli says devPath is a
 // self-encrypting drive with locking enabled.
 func linuxSEDLocking(devPath string) bool {
-	out, err := shared.RunCommand("sedutil-cli", "--query", devPath)
+	out, err := runCommand("sedutil-cli", "--query", devPath)
 	if err != nil {
 		return false
 	}
@@ -359,24 +377,54 @@ func linuxSEDLocking(devPath string) bool {
 	return strings.Contains(lower, "locking enabled") || strings.Contains(lower, "locked")
 }
 
-// linuxFreeBytesForMount runs `df -B1` against mountPoint and parses the free-bytes
-// column (4th field of the data row). Returns 0 if the command fails or the output
-// doesn't have the expected shape.
-func linuxFreeBytesForMount(mountPoint string) uint64 {
-	dfOut, err := shared.RunCommand("df", "-B1", mountPoint)
-	if err != nil {
-		return 0
+// linuxMounts appends what is mounted from n and its descendants to mounts.
+// The same volume can sit under several partitions of a disk (an LVM volume
+// or RAID array across them, or a multi-device btrfs), so each file system
+// is listed once, by its UUID or else its device name.
+func linuxMounts(n lsblkNode, mounts []linuxMount) []linuxMount {
+	if mp := usableMount(n); mp != "" {
+		m := linuxMount{key: strings.TrimSpace(n.UUID), mountPoint: mp}
+		if m.key == "" {
+			m.key = n.Name
+		}
+		if !slices.ContainsFunc(mounts, func(o linuxMount) bool { return o.key == m.key }) {
+			mounts = append(mounts, m)
+		}
 	}
-	lines := strings.Split(strings.TrimSpace(dfOut), "\n")
-	if len(lines) < 2 {
-		return 0
+	for _, c := range n.Children {
+		mounts = linuxMounts(c, mounts)
 	}
-	fields := strings.Fields(lines[1])
-	if len(fields) < 4 {
-		return 0
+	return mounts
+}
+
+// linuxFreeBytes sums the free space of the mounted file systems, leaving out
+// any that can't be read.
+func linuxFreeBytes(mounts []linuxMount) uint64 {
+	var total uint64
+	for _, m := range mounts {
+		if free, ok := statFS(m.mountPoint); ok {
+			total += free
+		}
 	}
-	freeBytes, _ := strconv.ParseUint(fields[3], 10, 64)
-	return freeBytes
+	return total
+}
+
+// linuxStatFS returns the free bytes of the file system at mountPoint,
+// including the blocks reserved for root (f_bfree, not f_bavail): size minus
+// free is then what the files use, the same as df's Used column (#716).
+func linuxStatFS(mountPoint string) (free uint64, ok bool) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(mountPoint, &st); err != nil {
+		return 0, false
+	}
+	block := st.Frsize
+	if block <= 0 {
+		block = st.Bsize
+	}
+	if block <= 0 {
+		return 0, false
+	}
+	return st.Bfree * uint64(block), true
 }
 
 // linuxDriveType classifies a disk as NVMe, SSD, or HDD.

@@ -128,7 +128,7 @@ Every pull request and release runs:
 | Check | Tool | Gate |
 |-------|------|------|
 | Static analysis | CodeQL | Merging to `main` is blocked on high-severity alerts |
-| Static analysis | Semgrep | Required check |
+| Static analysis | Opengrep | Pull requests fail on new error-level findings |
 | Static analysis and coverage | SonarCloud | Quality gate reported on every pull request |
 | Static analysis | gosec | Findings uploaded to the GitHub Security tab (advisory only) |
 | Secret scanning | GitGuardian | Required check |

@@ -16,9 +16,12 @@ package filedlp
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"sentinelgo/internal/dlp/policy"
 )
 
 // permGate answers held operations.
@@ -48,11 +51,59 @@ type PermStats struct {
 	Pending       int32  `json:"pending"`
 }
 
-// BlockingHealth is a permission hook's state and counters.
+// BlockingHealth is a permission hook's state and counters
+// (files.blocking in the status).
 type BlockingHealth struct {
 	State string `json:"state"` // running, off, stopped:watchdog, unavailable:<reason>
-	Marks int    `json:"marks"`
+	// Channels are the file channels the hook holds before the write; empty
+	// unless running.
+	Channels []string `json:"channels"`
+	Marks    int      `json:"marks"`
 	PermStats
+	// The macOS Endpoint Security hook's measurements (#694): how long the
+	// held operations waited for an answer, and, in observe mode, how many
+	// it would have blocked.
+	AnswerP99Ms int64  `json:"answer_p99_ms,omitempty"`
+	AnswerMaxMs int64  `json:"answer_max_ms,omitempty"`
+	WouldBlock  uint64 `json:"would_block,omitempty"`
+}
+
+// blockingOff is a blocking hook's state when it could block but nothing
+// asks it to: no policy enforces block, or no destination is mounted.
+const blockingOff = "off"
+
+// blockingWanted reports whether a policy may block a file on one of the
+// channels: the module enforces and some policy's action is block.
+func blockingWanted(c *policy.Compiled, channels map[string]bool) bool {
+	if c == nil || c.Modules.Files.IsAuditOnly() {
+		return false
+	}
+	for ch := range channels {
+		if !c.ChannelEnabled(ch) {
+			continue
+		}
+		for _, p := range c.For(ch) {
+			if p.Action == policy.ActionBlock {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// destChannels are the distinct channels of dests, sorted; never nil, so
+// the status sends [] rather than null.
+func destChannels(dests []Destination) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, d := range dests {
+		if d.Channel != "" && !seen[d.Channel] {
+			seen[d.Channel] = true
+			out = append(out, d.Channel)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func newPermGate(maxPending int, reply func(id int, allow bool)) *permGate {

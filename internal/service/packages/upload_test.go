@@ -33,7 +33,7 @@ func manyPackages(n int, locLen int) []Package {
 }
 
 func TestSplitParts(t *testing.T) {
-	if got := splitParts(nil); len(got) != 1 || len(got[0]) != 0 {
+	if got := splitParts[Package](nil); len(got) != 1 || len(got[0]) != 0 {
 		t.Errorf("empty inventory = %d parts, want one empty part", len(got))
 	}
 	if got := splitParts(manyPackages(maxPartPackages+1, 10)); len(got) != 2 || len(got[0]) != maxPartPackages {

@@ -1,25 +1,28 @@
 package system
 
 import (
-	"fmt"
 	"os"
 	"strings"
 
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// getHardwareModel reads the DMI product or board name, or the device-tree
+// model of ARM boards. It is "" when the machine has none of them (containers,
+// some VMs): the hostname isn't a model (#732).
 func getHardwareModel() string {
 	for _, path := range []string{
 		"/sys/class/dmi/id/product_name",
 		"/sys/class/dmi/id/board_name",
-		"/sys/class/dmi/id/chassis_type",
+		"/proc/device-tree/model",
 	} {
-		if model, err := shared.ReadFileContent(path); err == nil && model != "" {
-			return strings.TrimSpace(model)
+		if v, err := shared.ReadFileContent(hostRoot + path); err == nil {
+			if model := strings.TrimSpace(v); model != "" {
+				return model
+			}
 		}
 	}
-	hostname, _ := os.Hostname()
-	return hostname
+	return ""
 }
 
 // linuxSerialCandidates are the sources of the device serial, best first.
@@ -27,14 +30,14 @@ func getHardwareModel() string {
 // still beats the hostname; serial_source says which one it is.
 func linuxSerialCandidates() []serialCandidate {
 	file := func(path string) func() (string, error) {
-		return func() (string, error) { return shared.ReadFileContent(path) }
+		return func() (string, error) { return shared.ReadFileContent(hostRoot + path) }
 	}
 	return []serialCandidate{
 		{SerialSourceDMIProduct, file("/sys/class/dmi/id/product_serial")},
 		{SerialSourceDMIChassis, file("/sys/class/dmi/id/chassis_serial")},
 		{SerialSourceDMIBoard, file("/sys/class/dmi/id/board_serial")},
 		{SerialSourceDmidecode, func() (string, error) {
-			return shared.RunCommand("dmidecode", "-s", "system-serial-number")
+			return runCommand("dmidecode", "-s", "system-serial-number")
 		}},
 		{SerialSourceMachineID, file("/etc/machine-id")},
 		{SerialSourceMachineID, file("/var/lib/dbus/machine-id")},
@@ -48,61 +51,27 @@ func getSerialInfo() (serial, source string) {
 // getAssetTag reads the SMBIOS chassis asset tag, "" when unset or a
 // placeholder.
 func getAssetTag() string {
-	v, err := shared.ReadFileContent("/sys/class/dmi/id/chassis_asset_tag")
+	v, err := shared.ReadFileContent(hostRoot + "/sys/class/dmi/id/chassis_asset_tag")
 	if err != nil {
 		return ""
 	}
 	return cleanIdentifier(v)
 }
 
-func getBatteryCondition() string {
-	for _, bat := range []string{"BAT0", "BAT1"} {
-		status, err := shared.ReadFileContent("/sys/class/power_supply/" + bat + "/status")
-		if err != nil {
-			continue
-		}
-		status = strings.TrimSpace(status)
-		if status == "" {
-			continue
-		}
-		if capacity, err := shared.ReadFileContent("/sys/class/power_supply/" + bat + "/capacity"); err == nil {
-			return fmt.Sprintf("%s (%s%%)", status, strings.TrimSpace(capacity))
-		}
-		return status
-	}
-	return "No Battery"
-}
+func getBatteryCondition() *string { return linuxBatteryCondition(shared.ReadFileContent) }
 
-func getFQDN() string {
-	if output, err := shared.RunCommand("hostname", "-f"); err == nil {
-		if fqdn := strings.TrimSpace(output); fqdn != "" {
-			return fqdn
-		}
-	}
-	h, _ := os.Hostname()
-	return h
-}
+func getFQDN() *string { return fqdnValue(runCommand("hostname", "-f")) }
 
-func getChassisType() string {
-	typeCode, _ := shared.ReadFileContent("/sys/class/dmi/id/chassis_type")
-	productName, _ := shared.ReadFileContent("/sys/class/dmi/id/product_name")
-	if result := parseLinuxChassisType(typeCode, productName); result != "" {
-		return result
-	}
-	if containsVM(strings.ToLower(productName)) {
-		return "VM"
-	}
-	return "Other"
-}
+func getChassisType() *string { return linuxChassisType(shared.ReadFileContent) }
 
 func getOSInformation() shared.OSInformation {
 	osInfo := osInfoBase()
-	if content, err := shared.ReadFileContent("/etc/os-release"); err == nil {
+	if content, err := shared.ReadFileContent(hostRoot + "/etc/os-release"); err == nil {
 		rel := parseOSReleaseContent(content)
 		osInfo.OSName, osInfo.OSServicePack = rel.PrettyName, rel.Version
 		osInfo.OSReleaseID, osInfo.OSReleaseIDLike, osInfo.OSReleaseVersionID = rel.ID, rel.IDLike, rel.VersionID
 	}
-	if out, err := shared.RunCommand("uname", "-r"); err == nil {
+	if out, err := runCommand("uname", "-r"); err == nil {
 		osInfo.OSVersion = strings.TrimSpace(out)
 	}
 	osInfo.OSType = "Linux"
@@ -113,27 +82,27 @@ func getOSInformation() shared.OSInformation {
 }
 
 func getFirmwareInfo() (firmwareType, vendor, version string) {
-	if _, err := os.Stat("/sys/firmware/efi"); err == nil {
+	if _, err := os.Stat(hostRoot + "/sys/firmware/efi"); err == nil {
 		firmwareType = "UEFI"
 	} else {
 		firmwareType = "Legacy BIOS"
 	}
-	if v, err := shared.ReadFileContent("/sys/class/dmi/id/bios_vendor"); err == nil {
+	if v, err := shared.ReadFileContent(hostRoot + "/sys/class/dmi/id/bios_vendor"); err == nil {
 		vendor = strings.TrimSpace(v)
 	}
-	if v, err := shared.ReadFileContent("/sys/class/dmi/id/bios_version"); err == nil {
+	if v, err := shared.ReadFileContent(hostRoot + "/sys/class/dmi/id/bios_version"); err == nil {
 		version = strings.TrimSpace(v)
 	}
 	return
 }
 
 func getTPMVersion() string {
-	if v, err := shared.ReadFileContent("/sys/class/tpm/tpm0/tpm_version_major"); err == nil {
+	if v, err := shared.ReadFileContent(hostRoot + "/sys/class/tpm/tpm0/tpm_version_major"); err == nil {
 		if v = strings.TrimSpace(v); v != "" {
 			return v
 		}
 	}
-	if v, err := shared.ReadFileContent("/sys/class/tpm/tpm0/device/description"); err == nil {
+	if v, err := shared.ReadFileContent(hostRoot + "/sys/class/tpm/tpm0/device/description"); err == nil {
 		if v = strings.TrimSpace(v); v != "" {
 			return v
 		}
@@ -145,7 +114,7 @@ func getTPMVersion() string {
 // only; the agent runs as root.
 func getBoard() *shared.Board {
 	read := func(name string) string {
-		v, _ := shared.ReadFileContent("/sys/class/dmi/id/" + name)
+		v, _ := shared.ReadFileContent(hostRoot + "/sys/class/dmi/id/" + name)
 		return v
 	}
 	return newBoard(read("board_vendor"), read("board_name"), read("board_serial"))

@@ -2,17 +2,13 @@ package software
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"log"
 	"math"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"time"
-
-	"sentinelgo/internal/binpath"
 )
 
 // psUTF8 makes Windows PowerShell 5.1 write its output as UTF-8 without a
@@ -54,9 +50,6 @@ func (s *SoftwareService) platformSoftware() ([]SoftwareInfo, bool) {
 // way to see per-user installs (Chrome, VS Code, Slack, …) — the service
 // account's own HKCU is empty.
 func (s *SoftwareService) getWindowsSoftware() ([]SoftwareInfo, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), collectCmdTimeout)
-	defer cancel()
-
 	// Single quotes only (no embedded double quotes / $()-in-string) so the script
 	// survives argument escaping intact. Per-user paths are built by concatenating
 	// each loaded hive's PSPath with a single-quoted suffix. Wow64 marks keys
@@ -74,8 +67,7 @@ func (s *SoftwareService) getWindowsSoftware() ([]SoftwareInfo, bool) {
 	const registryQuery = `$paths = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
 $paths += Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-' -and $_.PSChildName -notmatch '_Classes$' } | ForEach-Object { $_.PSPath + '\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'; $_.PSPath + '\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' }
 Get-ItemProperty $paths -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName} | Select-Object @{N='Name';E={$_.DisplayName}},@{N='Version';E={$_.DisplayVersion}},@{N='InstallLocation';E={$_.InstallLocation}},@{N='InstallDate';E={$_.InstallDate}},@{N='Publisher';E={$_.Publisher}},@{N='EstimatedSize';E={$_.EstimatedSize}},@{N='Wow64';E={$_.PSPath -match 'Wow6432Node'}},@{N='ArpKey';E={$_.PSChildName}},@{N='SystemComponent';E={[int]$_.SystemComponent}},@{N='ParentKeyName';E={$_.ParentKeyName}},@{N='ReleaseType';E={$_.ReleaseType}},@{N='Homepage';E={if ($_.URLInfoAbout) { $_.URLInfoAbout } else { $_.HelpLink }}} | Sort-Object Name,ArpKey | ConvertTo-Json`
-	cmd := exec.CommandContext(ctx, binpath.Resolve("powershell"), "-NoProfile", "-Command", psUTF8+registryQuery)
-	output, err := cmd.Output()
+	output, err := runCollectCmd("powershell", "-NoProfile", "-Command", psUTF8+registryQuery)
 	if err != nil {
 		log.Printf("software: registry uninstall query failed: %v", err)
 		return nil, false
@@ -104,16 +96,12 @@ func (s *SoftwareService) getWindowsStoreApps() ([]SoftwareInfo, bool) {
 // its own folder, so the folder's creation time stands in for it. Architecture
 // is an enum that ConvertTo-Json would render as a number, hence ToString().
 func (s *SoftwareService) queryAppxPackages(allUsers bool) ([]SoftwareInfo, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), collectCmdTimeout)
-	defer cancel()
-
 	enumerator := "Get-AppxPackage"
 	if allUsers {
 		enumerator += " -AllUsers"
 	}
 	query := enumerator + ` | Where-Object {$_.SignatureKind -ne 'System'} | Select-Object @{N='Name';E={$_.Name}},@{N='Version';E={$_.Version}},@{N='InstallLocation';E={$_.InstallLocation}},@{N='Publisher';E={$_.Publisher}},@{N='Architecture';E={$_.Architecture.ToString()}},@{N='PackageFamilyName';E={$_.PackageFamilyName}},@{N='InstallDate';E={if ($_.InstallLocation) { $d = (Get-Item -LiteralPath $_.InstallLocation -ErrorAction SilentlyContinue).CreationTimeUtc; if ($d) { $d.ToString('o') } }}} | Sort-Object Name | ConvertTo-Json`
-	cmd := exec.CommandContext(ctx, binpath.Resolve("powershell"), "-NoProfile", "-Command", psUTF8+query)
-	output, err := cmd.Output()
+	output, err := runCollectCmd("powershell", "-NoProfile", "-Command", psUTF8+query)
 	if err != nil {
 		if !allUsers {
 			log.Printf("software: Get-AppxPackage failed: %v", err)
@@ -388,4 +376,24 @@ func braveExtDirGlobs(home string) []string {
 // firefoxProfileGlobs returns Firefox profile directory glob patterns on Windows.
 func firefoxProfileGlobs(home string) []string {
 	return browserExtDirs(home, `AppData\Roaming\Mozilla\Firefox\Profiles\*`)
+}
+
+// otherChromiumBrowsers are the Chromium-based browsers besides Chrome, Edge
+// and Brave, with their user data directories.
+func otherChromiumBrowsers() []browserDirs {
+	return []browserDirs{
+		{sourceChromiumExt, []string{`AppData\Local\Chromium\User Data`}},
+		{sourceVivaldiExt, []string{`AppData\Local\Vivaldi\User Data`}},
+		{sourceArcExt, []string{`AppData\Local\Packages\TheBrowserCompany.Arc_*\LocalCache\Local\Arc\User Data`}},
+		{sourceCometExt, []string{`AppData\Local\Perplexity\Comet\User Data`}},
+	}
+}
+
+// otherFirefoxBrowsers are the Firefox-based browsers besides Firefox, with
+// their profile globs.
+func otherFirefoxBrowsers() []browserDirs {
+	return []browserDirs{
+		{sourceLibreWolfExt, []string{`AppData\Roaming\librewolf\Profiles\*`}},
+		{sourceWaterfoxExt, []string{`AppData\Roaming\Waterfox\Profiles\*`}},
+	}
 }

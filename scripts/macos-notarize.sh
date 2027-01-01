@@ -5,7 +5,12 @@
 # scripts/macos-codesign.sh):
 #   APPLE_NOTARY_KEY_P8=<contents of AuthKey_XXXXXXXXXX.p8> \
 #   APPLE_NOTARY_KEY_ID=<key ID> APPLE_NOTARY_ISSUER_ID=<issuer UUID> \
-#     scripts/macos-notarize.sh dist/sentinelgo-darwin-amd64 dist/sentinelgo-darwin-arm64
+#     scripts/macos-notarize.sh dist/sentinelgo-darwin-amd64 dist/sentinelgo-darwin-arm64 \
+#       [build/app/SentinelGo.app]
+#
+# An app bundle (#693) is submitted like a binary. Its ticket covers the code
+# hash of each slice, so it also covers the sentinelgo-darwin-<arch>-app
+# binaries the bundle's universal binary is made from.
 #
 # The key is an App Store Connect API team key with Developer access.
 #
@@ -62,9 +67,12 @@ key="$work/AuthKey_${APPLE_NOTARY_KEY_ID}.p8"
 printf '%s\n' "$APPLE_NOTARY_KEY_P8" > "$key"
 auth=(--key "$key" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID")
 
-# One submission for all binaries. ditto keeps the signatures intact.
+# One submission for all binaries and bundles. ditto copies either, and
+# keeps the signatures intact.
 mkdir "$work/bin"
-cp "$@" "$work/bin/"
+for item in "$@"; do
+    ditto "$item" "$work/bin/$(basename "$item")"
+done
 ditto -c -k --keepParent "$work/bin" "$work/sentinelgo-darwin.zip"
 
 result="$work/result.json"

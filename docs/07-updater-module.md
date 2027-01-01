@@ -218,6 +218,9 @@ Asset naming (set by the release pipeline) still follows:
 
 - `sentinelgo-linux-amd64` / `sentinelgo-linux-arm64`
 - `sentinelgo-darwin-amd64` / `sentinelgo-darwin-arm64`
+- `sentinelgo-darwin-amd64-app` / `sentinelgo-darwin-arm64-app`: the same
+  binaries signed inside `SentinelGo.app`'s frame, which the server returns to
+  a Mac running from the bundle (#693)
 - `sentinelgo-windows-amd64.exe`
 
 ## Restart by platform

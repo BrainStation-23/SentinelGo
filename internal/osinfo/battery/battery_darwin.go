@@ -2,8 +2,11 @@ package battery
 
 import "sentinelgo/internal/osinfo/shared"
 
+// runCommand is a variable so tests can make ioreg fail.
+var runCommand = shared.RunCommand
+
 func getBatteries() []shared.Battery {
-	out, err := shared.RunCommand("ioreg", "-rn", "AppleSmartBattery", "-a")
+	out, err := runCommand("ioreg", "-rn", "AppleSmartBattery", "-a")
 	if err != nil {
 		return nil
 	}

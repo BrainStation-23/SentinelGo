@@ -9,6 +9,12 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// Command runners; variables so tests can make them fail.
+var (
+	runCommand    = shared.RunCommand
+	runPowerShell = shared.RunPowerShell
+)
+
 // formatVRAMBytes converts a raw VRAM byte count from Win32_VideoController.AdapterRAM
 // to a human-readable string. AdapterRAM is a uint32 WMI field, so values ≥ 4 GB overflow
 // and are returned near the uint32 ceiling instead of their true size.
@@ -24,29 +30,6 @@ func formatVRAMBytes(bytes int64) string {
 	default:
 		return strconv.FormatInt(bytes/1024, 10) + " KB"
 	}
-}
-
-// windowsGPUArchitecture returns "Discrete" or "Integrated" from WMI VideoMemoryType
-// (3=VRAM/discrete, 4=DRAM/integrated), falling back to manufacturer name heuristics
-// when VideoMemoryType is absent or ambiguous (1=Other, 2=Unknown).
-func windowsGPUArchitecture(vmt int, manufacturer string) string {
-	switch vmt {
-	case 3:
-		return "Discrete"
-	case 4:
-		return "Integrated"
-	}
-	mLow := strings.ToLower(manufacturer)
-	switch {
-	case strings.Contains(mLow, "intel"), strings.Contains(mLow, "apple"):
-		return "Integrated"
-	case strings.Contains(mLow, "nvidia"),
-		strings.Contains(mLow, "amd"),
-		strings.Contains(mLow, "ati"),
-		strings.Contains(mLow, "advanced micro"):
-		return "Discrete"
-	}
-	return "Unknown"
 }
 
 // newUnknownWindowsGPU returns a GPU pre-populated with the same "Unknown"
@@ -141,7 +124,7 @@ func parseWindowsGPUItem(item map[string]any) shared.GPU {
 	if v, ok := item["VideoMemoryType"].(float64); ok {
 		vmt, _ = shared.JSONInt(v)
 	}
-	g.Architecture = windowsGPUArchitecture(vmt, g.Manufacturer)
+	g.Architecture = windowsGPUArchitecture(vmt, g.Manufacturer, g.Name)
 
 	applyWindowsGPUVRAM(&g, item)
 	return g
@@ -150,7 +133,7 @@ func parseWindowsGPUItem(item map[string]any) shared.GPU {
 func getGPUs() []shared.GPU {
 	var gpus []shared.GPU
 
-	output, err := shared.RunPowerShell(
+	output, err := runPowerShell(
 		"Get-CimInstance Win32_VideoController | Select-Object Name,AdapterCompatibility,DriverVersion," +
 			"@{n='DriverDate';e={if($_.DriverDate){$_.DriverDate.ToString('yyyy-MM-dd')}else{''}}}," +
 			"VideoProcessor,AdapterRAM,PNPDeviceID,VideoMemoryType,Status | ConvertTo-Json")
@@ -181,7 +164,7 @@ func applyNvidiaSerials(gpus []shared.GPU) {
 	if !hasNvidia {
 		return
 	}
-	out, err := shared.RunCommand("nvidia-smi", nvidiaSerialQuery...)
+	out, err := runCommand("nvidia-smi", nvidiaSerialQuery...)
 	if err != nil {
 		return
 	}

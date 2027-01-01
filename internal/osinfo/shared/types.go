@@ -18,16 +18,19 @@ type SystemInfo struct {
 	SerialSource string `json:"serial_source"`
 	// AssetTag is the SMBIOS asset tag, "" when unset, a placeholder or
 	// the platform has none (macOS) (#610).
-	AssetTag         string             `json:"asset_tag"`
-	HardwareModel    string             `json:"hardware_model"`
-	OSQueryVersion   string             `json:"osquery_version"`
-	BatteryCondition string             `json:"battery_condition"`
+	AssetTag       string `json:"asset_tag"`
+	HardwareModel  string `json:"hardware_model"`
+	OSQueryVersion string `json:"osquery_version"`
+	// BatteryCondition, FQDN and ChassisType are nil when they couldn't be
+	// read and "" when the device has none (no battery, no domain), which
+	// clears the stored value (#722).
+	BatteryCondition *string            `json:"battery_condition,omitempty"`
 	LocalUsers       []UserWithGroup    `json:"local_users"`
 	UserIdentity                        // local_admin_members, signed_in_users, … (#223)
 	LastRestart      string             `json:"last_restart"`
 	AgentVersion     string             `json:"agent_version"`
-	FQDN             string             `json:"fqdn"`
-	ChassisType      string             `json:"chassis_type"`
+	FQDN             *string            `json:"fqdn,omitempty"`
+	ChassisType      *string            `json:"chassis_type,omitempty"`
 	KernelVersion    string             `json:"kernel_version"`
 	GPUs             []GPU              `json:"gpus"`
 	RAMs             RAMInfo            `json:"rams"`
@@ -60,6 +63,20 @@ type SystemInfo struct {
 	// inventory upload (#198). The scheduler fills it in just before an
 	// upload; it is not part of the inventory fingerprint.
 	PowerTelemetry *PowerTelemetry `json:"power_telemetry,omitempty"`
+
+	// LastRejectedUpload is the latest inventory upload the server refused
+	// since the last accepted one (#723). The scheduler fills it in just
+	// before an upload; it is not part of the inventory fingerprint.
+	LastRejectedUpload *RejectedUpload `json:"last_rejected_upload,omitempty"`
+}
+
+// RejectedUpload describes an upload the server refused (4xx). It carries no
+// part of the payload or of the server's message.
+type RejectedUpload struct {
+	At     string `json:"at"`     // ISO 8601 UTC
+	RPC    string `json:"rpc"`    // e.g. "agent_enqueue_inventory"
+	Status int    `json:"status"` // HTTP status
+	Code   string `json:"code"`   // server error code, e.g. "22P02"; "http_400" when it sent none
 }
 
 // PowerTelemetry is the inventory payload's power_telemetry object: the
@@ -278,7 +295,8 @@ type IPv4Address struct {
 	Address    string `json:"address"`
 	Subnet     string `json:"subnet"`
 	SubnetMask string `json:"subnet_mask"`
-	IsDHCP     bool   `json:"is_dhcp"`
+	// IsDHCP is nil (omitted) when the agent couldn't tell (#731).
+	IsDHCP *bool `json:"is_dhcp,omitempty"`
 }
 
 type IPv6Address struct {
@@ -410,13 +428,14 @@ type IdentityJoin struct {
 
 // SecurityInfo aggregates all collected security telemetry.
 type SecurityInfo struct {
-	AntivirusProducts     []AntivirusProduct `json:"antivirus_products"`
-	FirewallEnabled       bool               `json:"firewall_enabled"`
-	FirewallProfiles      []FirewallProfile  `json:"firewall_profiles"`
-	CoreIsolation         CoreIsolationInfo  `json:"core_isolation"`
-	SecureBootEnabled     string             `json:"secure_boot_enabled"`
-	ListeningPorts        []ListeningPort    `json:"listening_ports"`
-	USBMassStorageEnabled string             `json:"usb_mass_storage_enabled"` // "enabled", "disabled", "unknown"
+	AntivirusProducts []AntivirusProduct `json:"antivirus_products"`
+	// FirewallEnabled is nil (omitted) when no firewall profile could be read.
+	FirewallEnabled       *bool             `json:"firewall_enabled,omitempty"`
+	FirewallProfiles      []FirewallProfile `json:"firewall_profiles"`
+	CoreIsolation         CoreIsolationInfo `json:"core_isolation"`
+	SecureBootEnabled     string            `json:"secure_boot_enabled"`
+	ListeningPorts        []ListeningPort   `json:"listening_ports"`
+	USBMassStorageEnabled string            `json:"usb_mass_storage_enabled"` // "enabled", "disabled", "unknown"
 
 	// Category-Wise Security Modules (New)
 	FirewallSecurity      FirewallSecurityInfo      `json:"firewall_security"`
@@ -501,11 +520,14 @@ type AuditLoggingInfo struct {
 
 // TimeSyncInfo reports network time synchronisation. OffsetMS is the clock's
 // offset from the time source; it changes every reading, so the scheduler's
-// change fingerprint ignores it.
+// change fingerprint ignores it. LastSuccessAt is when the clock was last
+// synchronised, ISO 8601 UTC (Windows only); it is ignored as well.
 type TimeSyncInfo struct {
 	Enabled  *bool  `json:"enabled,omitempty"`
 	Source   string `json:"source,omitempty"`
 	OffsetMS *int64 `json:"offset_ms,omitempty"`
+
+	LastSuccessAt string `json:"last_success_at,omitempty"`
 }
 
 // BackupInfo reports the backup product found on the device.
@@ -545,7 +567,7 @@ type ApplicationControlInfo struct {
 
 // 1. Firewall Security
 type FirewallSecurityInfo struct {
-	FirewallState  string            `json:"firewall_state"` // "Enabled", "Disabled", "Partially Enabled"
+	FirewallState  string            `json:"firewall_state"` // "Enabled", "Disabled", "Partially Enabled", "Unknown"
 	ActiveProfiles []string          `json:"active_profiles"`
 	Profiles       []FirewallProfile `json:"profiles"`
 	// NetworkProfiles is the firewall profile in force on each connected
@@ -591,11 +613,12 @@ type WindowsDefenderDetails struct {
 	// Policy, MDM and Windows Security; nil (left out) when none is set.
 	SmartScreenEnabled *bool `json:"smart_screen_enabled,omitempty"`
 	// ControlledFolderAccess is true only in block mode; audit is not protection.
-	ControlledFolderAccess bool `json:"controlled_folder_access"`
+	// Left out when Get-MpPreference could not be read.
+	ControlledFolderAccess *bool `json:"controlled_folder_access,omitempty"`
 	// ControlledFolderAccessMode is off, block, audit, block_disk or
 	// audit_disk; left out when Get-MpPreference could not be read.
 	ControlledFolderAccessMode string `json:"controlled_folder_access_mode,omitempty"`
-	TamperProtectionEnabled    bool   `json:"tamper_protection_enabled"`
+	TamperProtectionEnabled    *bool  `json:"tamper_protection_enabled,omitempty"` // left out when not reported
 	// ASRRulesCount is the number of ASR rules in Block mode.
 	ASRRulesCount        int               `json:"asr_rules_count"`
 	ASRRulesAuditCount   int               `json:"asr_rules_audit_count,omitempty"`
@@ -623,6 +646,11 @@ type ThreatDetails struct {
 // 3. EDR / XDR Detection
 type EDRXDRDetectionInfo struct {
 	Agents []EDRXDRAgentDetails `json:"agents"`
+
+	// MDEOnboardingState is Microsoft Defender for Endpoint's onboarding
+	// state on Windows: 1 onboarded, 0 not onboarded, nil (left out) when it
+	// couldn't be read. The product is in Agents only when it is 1.
+	MDEOnboardingState *int `json:"mde_onboarding_state,omitempty"`
 }
 
 type EDRXDRAgentDetails struct {
@@ -666,6 +694,8 @@ type DeviceEncryptionInfo struct {
 	ProtectionStatus        string `json:"protection_status"`          // "Enabled", "Disabled", "Unknown"
 	RecoveryKeyBackupStatus string `json:"recovery_key_backup_status"` // "Backed Up", "Not Backed Up", "Unknown"
 	EncryptionProvider      string `json:"encryption_provider"`        // "BitLocker", "FileVault", "LUKS", "None", "Unknown"
+	// EncryptedDevices lists the LUKS devices, e.g. "nvme0n1p3" (Linux only).
+	EncryptedDevices []string `json:"encrypted_devices,omitempty"`
 }
 
 // 6. Hardware Security
@@ -697,9 +727,9 @@ type IdentityAccessControlInfo struct {
 
 	// Patch & Update Compliance (New)
 	PatchComplianceStatus  string `json:"patch_compliance_status"`                   // "Compliant", "Non-Compliant", "Unknown"
-	CriticalKBsMissing     int    `json:"critical_kbs_missing,omitempty"`            // Windows specific
+	CriticalKBsMissing     *int   `json:"critical_kbs_missing,omitempty"`            // Windows specific; nil (left out) when the update check failed
 	RapidSecurityResponses string `json:"rapid_security_responses_status,omitempty"` // macOS specific ("Up to Date", "Out of Date", "Unknown")
-	PendingSecurityPatches int    `json:"pending_security_patches,omitempty"`        // Linux specific
+	PendingSecurityPatches *int   `json:"pending_security_patches,omitempty"`        // Linux specific; nil (left out) when the update check failed
 }
 
 // 8. Network Exposure & Access
@@ -757,7 +787,7 @@ type SecurityPostureSummary struct {
 	EndpointProtectionStatus string   `json:"endpoint_protection_status"` // "Protected", "At Risk", "Unknown"
 	AntivirusHealth          string   `json:"antivirus_health"`           // "Healthy", "Unhealthy", "None"
 	EDRXDRHealth             string   `json:"edr_xdr_health"`             // "Healthy", "Unhealthy", "None"
-	FirewallStatus           string   `json:"firewall_status"`            // "Enabled", "Disabled", "Partially Enabled"
+	FirewallStatus           string   `json:"firewall_status"`            // "Enabled", "Disabled", "Partially Enabled", "Unknown"
 	EncryptionStatus         string   `json:"encryption_status"`          // "Encrypted", "Unencrypted", "Partially Encrypted"
 	HardwareSecurityControls string   `json:"hardware_security_controls"` // "Strong", "Weak", "Unsupported"
 	IdentitySecurityControls string   `json:"identity_security_controls"` // "Configured", "At Risk"
@@ -770,7 +800,7 @@ type AntivirusProduct struct {
 	Name     string `json:"name"`
 	Enabled  string `json:"enabled"`    // "enabled", "disabled", "unknown"
 	UpToDate string `json:"up_to_date"` // "yes", "no", "unknown"
-	Source   string `json:"source"`     // "SecurityCenter2", "service", "process", "gatekeeper"
+	Source   string `json:"source"`     // "SecurityCenter2", "service", "process", "bundle"
 }
 
 // FirewallProfile describes one firewall zone or policy profile.

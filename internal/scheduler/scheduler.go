@@ -3,10 +3,7 @@ package scheduler
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -37,6 +34,12 @@ var (
 	agentInfoMu    sync.Mutex
 	agentLastHash  string
 	agentLastForce time.Time
+	// agentSent and agentUnchanged count the cycles since start that
+	// uploaded and that had nothing new, for the log (#720).
+	agentSent, agentUnchanged int
+	// agentLastRejected is the latest upload the server refused since the
+	// last accepted one, sent with the next upload (#723).
+	agentLastRejected *shared.RejectedUpload
 )
 
 // powerWindow accumulates CPU usage between successful inventory uploads
@@ -51,99 +54,6 @@ func samplePowerWindow(now time.Time) {
 	if t, err := power.ReadCPUTimes(); err == nil {
 		powerWindow.Sample(now, t, power.ReadPower())
 	}
-}
-
-// stableMDM is the MDM block without its collection time, which changes on
-// every run and would otherwise force an upload each cycle.
-func stableMDM(m *shared.MDMInfo) *shared.MDMInfo {
-	if m == nil {
-		return nil
-	}
-	c := *m
-	c.CollectedAt = time.Time{}
-	return &c
-}
-
-// sysInfoFingerprint hashes the stable (non-volatile) fields of SystemInfo.
-// Volatile fields (CPU/memory/disk usage, uptime, timestamp) are excluded so
-// that normal telemetry churn does not trigger a redundant upload every cycle.
-func sysInfoFingerprint(s *shared.SystemInfo) string {
-	fp := struct {
-		Hostname        string
-		SerialNumber    string
-		SerialSource    string
-		AssetTag        string
-		HardwareModel   string
-		MACAddress      string
-		FQDN            string
-		ChassisType     string
-		KernelVersion   string
-		FirmwareType    string
-		FirmwareVendor  string
-		FirmwareVersion string
-		TPMVersion      string
-		OSInformation   interface{}
-		CPUInfoDetailed interface{}
-		RAMs            interface{}
-		Disks           interface{}
-		NetworkAdapters interface{}
-		LocalUsers      interface{}
-		UserIdentity    interface{}
-		SecurityInfo    interface{}
-		GPUs            interface{}
-		Displays        interface{}
-		AudioDevices    interface{}
-		Printers        interface{}
-		Peripherals     interface{}
-		MDM             interface{}
-		Board           interface{}
-		Batteries       interface{}
-	}{
-		Hostname:        s.Hostname,
-		SerialNumber:    s.SerialNumber,
-		SerialSource:    s.SerialSource,
-		AssetTag:        s.AssetTag,
-		HardwareModel:   s.HardwareModel,
-		MACAddress:      s.MACAddress,
-		FQDN:            s.FQDN,
-		ChassisType:     s.ChassisType,
-		KernelVersion:   s.KernelVersion,
-		FirmwareType:    s.FirmwareType,
-		FirmwareVendor:  s.FirmwareVendor,
-		FirmwareVersion: s.FirmwareVersion,
-		TPMVersion:      s.TPMVersion,
-		OSInformation:   s.OSInformation,
-		CPUInfoDetailed: s.CPUInfoDetailed,
-		RAMs:            s.RAMs,
-		Disks:           s.Disks,
-		NetworkAdapters: s.NetworkAdapters,
-		LocalUsers:      s.LocalUsers,
-		UserIdentity:    s.UserIdentity,
-		SecurityInfo:    stableSecurityInfo(s.SecurityInfo),
-		GPUs:            s.GPUs,
-		Displays:        s.Displays,
-		AudioDevices:    s.AudioDevices,
-		Printers:        s.Printers,
-		Peripherals:     s.Peripherals,
-		MDM:             stableMDM(s.MDM),
-		Board:           s.Board,
-		Batteries:       s.Batteries,
-	}
-	data, _ := json.Marshal(fp)
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
-// stableSecurityInfo returns sec without the clock offset, which differs on
-// every reading and would otherwise force an upload each cycle. The original
-// is not modified.
-func stableSecurityInfo(sec shared.SecurityInfo) shared.SecurityInfo {
-	if sec.TimeSync != nil && sec.TimeSync.OffsetMS != nil {
-		ts := *sec.TimeSync
-		ts.OffsetMS = nil
-		sec.TimeSync = &ts
-	}
-	return sec
 }
 
 // InitialRun says how the scheduler runs a task once at start (#673, #674).
@@ -864,9 +774,14 @@ func handleAgentInfoUpdate(ctx context.Context, cfg *config.Config, authSvc *aut
 	hash := sysInfoFingerprint(sysInfo)
 	agentInfoMu.Lock()
 	skipSend := hash == agentLastHash && time.Now().Before(agentLastForce.Add(agentInfoForceResend))
+	if skipSend {
+		agentUnchanged++
+	}
+	sent, unchanged := agentSent, agentUnchanged
+	sysInfo.LastRejectedUpload = agentLastRejected
 	agentInfoMu.Unlock()
 	if skipSend {
-		log.Printf("Scheduler: agent info unchanged, skipping upload this cycle")
+		log.Printf("Scheduler: agent info unchanged, skipping upload this cycle (since start: %d skipped, %d sent)", unchanged, sent)
 		return nil
 	}
 
@@ -896,6 +811,7 @@ func handleAgentInfoUpdate(ctx context.Context, cfg *config.Config, authSvc *aut
 
 	powerWindow.Commit(powerMark)
 	agentInfoMu.Lock()
+	agentSent++
 	agentLastHash = hash
 	agentLastForce = time.Now()
 	agentInfoMu.Unlock()
@@ -918,11 +834,13 @@ var retireImportsFn = func(cfg *config.Config) error {
 // agent is signed in and an inventory RPC succeeded, so a fresh self-update
 // is healthy and its backup can go (#503). Rejected by the server (4xx): it
 // is dropped as before (nil, so it isn't resent every tick until the next
-// change or forced resend) but proves nothing about the update. Any other
-// error is returned.
+// change or forced resend) but proves nothing about the update; it is
+// remembered and reported with the next upload until one is accepted (#723).
+// Any other error is returned and leaves a remembered rejection in place.
 func afterAgentInfoSend(cfg *config.Config, sendErr error) error {
 	switch {
 	case sendErr == nil:
+		setLastRejected(nil)
 		startup.Uploaded(startup.KindAgentInfo, false)
 		confirmHealthyFn(cfg)
 		// After the update is confirmed: a rollback still finds the
@@ -933,11 +851,18 @@ func afterAgentInfoSend(cfg *config.Config, sendErr error) error {
 		}
 		return nil
 	case errors.Is(sendErr, rpcutil.ErrPayloadDropped):
+		setLastRejected(rpcutil.Rejection(agentsvc.InventoryRPC, sendErr, time.Now()))
 		log.Printf("Scheduler: the server rejected the agent info; it doesn't count for the update health check")
 		return nil
 	default:
 		return sendErr
 	}
+}
+
+func setLastRejected(r *shared.RejectedUpload) {
+	agentInfoMu.Lock()
+	defer agentInfoMu.Unlock()
+	agentLastRejected = r
 }
 
 func handleSoftwareSync(ctx context.Context, cfg *config.Config, authSvc *authsvc.Service) error {

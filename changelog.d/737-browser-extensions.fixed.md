@@ -1,0 +1,1 @@
+- **Firefox add-ons are reported.** The agent only looked for unpacked add-ons, while Firefox normally keeps them as packed files, so most were missed. It now reads each profile's add-on list, and also finds Firefox installed from Snap or Flatpak on Linux. (#737)

@@ -30,41 +30,21 @@ if [[ $# -eq 0 ]]; then
     echo "usage: $0 <binary>..." >&2
     exit 2
 fi
-: "${MACOS_CODESIGN_P12:?MACOS_CODESIGN_P12 is not set}"
-: "${MACOS_CODESIGN_P12_PASSWORD:?MACOS_CODESIGN_P12_PASSWORD is not set}"
+# shellcheck source=scripts/macos/keychain.sh
+source "$(dirname "$0")/macos/keychain.sh"
 
 work="$(mktemp -d)"
-keychain="$work/signing.keychain-db"
-keychain_password="$(openssl rand -hex 24)"
+signing_keychain=""
 cleanup() {
-    security delete-keychain "$keychain" >/dev/null 2>&1 || true
+    if [[ -n "$signing_keychain" ]]; then
+        security delete-keychain "$signing_keychain" >/dev/null 2>&1 || true
+    fi
     rm -rf "$work"
 }
 trap cleanup EXIT
 
-printf '%s' "$MACOS_CODESIGN_P12" | base64 --decode > "$work/identity.p12"
-
-security create-keychain -p "$keychain_password" "$keychain"
-security set-keychain-settings -lut 3600 "$keychain"
-security unlock-keychain -p "$keychain_password" "$keychain"
-security import "$work/identity.p12" -k "$keychain" -P "$MACOS_CODESIGN_P12_PASSWORD" \
-    -T /usr/bin/codesign -f pkcs12 >/dev/null
-rm -f "$work/identity.p12"
-# Let codesign use the key without a GUI prompt.
-security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
-# codesign finds identities and their chains through the search list.
-existing="$(security list-keychains -d user | tr -d '"' | xargs)"
-# shellcheck disable=SC2086 # the existing keychains are separate arguments
-security list-keychains -d user -s "$keychain" $existing
-
-# Without -v, find-identity also lists identities whose root isn't trusted on
-# this runner, which an internal CA's isn't. The keychain holds one identity.
-line="$(security find-identity "$keychain" | awk '/^ *[0-9]+\) [0-9A-F]{40} /{print; exit}')"
-identity="$(awk '{print $2}' <<<"$line")"
-if [[ -z "$identity" ]]; then
-    echo "macos-codesign: no signing identity in MACOS_CODESIGN_P12" >&2
-    exit 1
-fi
+import_signing_identity "$work"
+keychain="$signing_keychain" identity="$signing_identity" line="$signing_identity_line"
 echo "Signing with identity $identity"
 
 # Notarization needs Apple's secure timestamp, and Apple's timestamp server

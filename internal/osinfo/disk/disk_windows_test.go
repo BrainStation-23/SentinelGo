@@ -2,6 +2,7 @@ package disk
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -312,6 +313,40 @@ func TestBuildWindowsDiskDevice_MultipleDisks(t *testing.T) {
 	}
 	if d := disks[2]; d.Partitions == nil || d.EncryptionStatus != "unknown" {
 		t.Errorf("disk -1 = %+v, want an empty partitions array and unknown", d)
+	}
+}
+
+// The free space covers every lettered volume, not just the first (#716).
+func TestBuildWindowsDiskDevice_FreeSpaceSum(t *testing.T) {
+	parts := parseWindowsPartitions(`{"BitLockerAvailable":true,"Partitions":[` +
+		`{"PartitionNumber":1,"Type":"System","Size":100,"FileSystem":"FAT32","FreeSpace":70},` +
+		`{"PartitionNumber":2,"Type":"Basic","DriveLetter":"C","Size":1000,"FileSystem":"NTFS","FreeSpace":400},` +
+		`{"PartitionNumber":3,"Type":"Basic","DriveLetter":"D","Size":2000,"FileSystem":"ReFS","FreeSpace":1500}]}`)
+	d := buildWindowsDiskDevice(physicalDiskInfo{totalBytes: 3100}, parts)
+	if d.FreeCapacity != 1900 || d.DriveLetter != "C" || d.FileSystem != "NTFS" {
+		t.Errorf("free = %d, letter %q, fs %q; want 1900, C, NTFS", d.FreeCapacity, d.DriveLetter, d.FileSystem)
+	}
+	if d.Partitions[1].FreeBytes != 400 || d.Partitions[2].FreeBytes != 1500 {
+		t.Errorf("per-partition free space changed: %+v", d.Partitions)
+	}
+}
+
+func TestGetDisks_CommandsFail(t *testing.T) {
+	orig := runPowerShell
+	t.Cleanup(func() { runPowerShell = orig })
+	runPowerShell = func(string) (string, error) { return "", errors.New("command failed") }
+	if disks := getDisks(); len(disks) != 0 {
+		t.Errorf("Get-PhysicalDisk failed: got %+v, want none", disks)
+	}
+	runPowerShell = func(script string) (string, error) {
+		if strings.HasPrefix(script, "Get-PhysicalDisk") {
+			return `{"DeviceId":0,"FriendlyName":"Samsung SSD 980","Size":1000}`, nil
+		}
+		return "", errors.New("command failed")
+	}
+	disks := getDisks()
+	if len(disks) != 1 || disks[0].EncryptionStatus != "unknown" || disks[0].Partitions == nil {
+		t.Errorf("Get-Partition failed: got %+v, want unknown encryption", disks)
 	}
 }
 

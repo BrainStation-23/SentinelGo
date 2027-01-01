@@ -1,0 +1,2 @@
+- Windows: network adapter speed is reported instead of 0, the graphics built into AMD processors is reported as integrated, and with several monitors each one has its own (recommended) resolution (#731).
+- Whether an IPv4 address came from DHCP is now read on every platform, and left out when the agent can't tell. It was always reported as not from DHCP (#731).

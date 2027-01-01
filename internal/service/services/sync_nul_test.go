@@ -31,13 +31,14 @@ func TestServicesEnqueue_StripsNUL(t *testing.T) {
 
 	list := []models.ServiceInfo{
 		{
-			Name:        "ssh\x00d",
-			Source:      "systemd",
-			DisplayName: "OpenSSH\x00",
-			Status:      "running",
-			StartType:   "automatic",
-			Description: "Secure shell\x00daemon",
-			RunAs:       "root\x00",
+			Name:           "ssh\x00d",
+			Source:         "systemd",
+			DisplayName:    "OpenSSH\x00",
+			Status:         "running",
+			StartType:      "automatic",
+			Description:    "Secure shell\x00daemon",
+			RunAs:          "root\x00",
+			ExecutablePath: "/usr/sbin/sshd\x00",
 		},
 	}
 
@@ -53,6 +54,9 @@ func TestServicesEnqueue_StripsNUL(t *testing.T) {
 	}
 	if !json.Valid(body) {
 		t.Fatalf("request body is not valid JSON: %q", body)
+	}
+	if !strings.Contains(string(body), `"executable_path":"/usr/sbin/sshd"`) {
+		t.Errorf("no executable_path in %s", body)
 	}
 	if strings.Contains(string(body), "\\u0000") {
 		t.Fatalf("request body still contains an encoded NUL escape: %q", body)

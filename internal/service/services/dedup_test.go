@@ -141,6 +141,14 @@ func TestSvcsSendByRPCIfChanged_IgnoresVolatileFields(t *testing.T) {
 	}
 }
 
+func TestHashServiceList_ExecutablePathCounts(t *testing.T) {
+	a, b := dedupMockServices(), dedupMockServices()
+	b[0].ExecutablePath = "/tmp/other"
+	if hashServiceList(a) == hashServiceList(b) {
+		t.Error("a changed executable left the hash unchanged")
+	}
+}
+
 func TestSvcsSendByRPCIfChanged_ForcedResendAfterInterval(t *testing.T) {
 	resetSvcsDedupState(t)
 	svcsForceResendInterval = 10 * time.Millisecond

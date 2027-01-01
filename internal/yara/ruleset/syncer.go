@@ -209,7 +209,7 @@ func (s *Syncer) poll(ctx context.Context) error {
 		var err error
 		res, err = s.o.Fetcher.FetchRuleset(ctx, known, send)
 		if errors.Is(err, ErrStatusRejected) {
-			log.Printf("YARA: server rejected the status report; polling without it: %v", err)
+			log.Printf("YARA: server rejected the status report; polling without it: %q", err)
 			send = nil
 			res, err = s.o.Fetcher.FetchRuleset(ctx, known, nil)
 		}

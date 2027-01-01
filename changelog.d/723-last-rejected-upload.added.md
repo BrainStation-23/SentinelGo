@@ -1,0 +1,1 @@
+- Inventory: after the server rejects an upload, the next one reports when that happened and the error code (`last_rejected_upload`), so the console can show that data is missing (#723).

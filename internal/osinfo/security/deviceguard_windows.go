@@ -59,7 +59,7 @@ func parseDeviceGuardJSON(output string) (shared.CoreIsolationInfo, bool) {
 // readDeviceGuard runs deviceGuardScript; ok is false when the query fails
 // (old Windows build, class missing, PowerShell unavailable).
 func readDeviceGuard() (shared.CoreIsolationInfo, bool) {
-	out, err := shared.RunPowerShell(deviceGuardScript)
+	out, err := windowsRunPowerShell(deviceGuardScript)
 	if err != nil || strings.TrimSpace(out) == "" {
 		return shared.CoreIsolationInfo{}, false
 	}

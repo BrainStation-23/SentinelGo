@@ -33,6 +33,19 @@ type win32VideoController struct {
 	CurrentRefreshRate          uint32
 }
 
+// windowsMonitorModeQuery reads each monitor's preferred mode: its native
+// resolution, which Windows uses unless the user picked another one. The
+// mode in use can't be read per monitor from here: the display APIs answer
+// only in a signed-in user's session, and the agent runs as a service.
+const windowsMonitorModeQuery = `ConvertTo-Json -Compress -Depth 3 -InputObject @(` +
+	`Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorListedSupportedSourceModes -ErrorAction Stop | ForEach-Object {` +
+	`$m=@($_.MonitorSourceModes)[$_.PreferredMonitorSourceModeIndex]; if ($m) { [PSCustomObject]@{InstanceName=[string]$_.InstanceName;` +
+	`Width=[uint32]$m.HorizontalActivePixels;Height=[uint32]$m.VerticalActivePixels;` +
+	`RateNum=[uint32]$m.VerticalRefreshRateNumerator;RateDen=[uint32]$m.VerticalRefreshRateDenominator} } })`
+
+// runPowerShell is a variable so tests can make the query fail.
+var runPowerShell = shared.RunPowerShell
+
 func getDisplays() (displays []shared.Display) {
 	defer func() {
 		if recover() != nil {
@@ -56,9 +69,17 @@ func getDisplays() (displays []shared.Display) {
 	)
 	refreshRate, activeResolution := activeVideoMode(controllers)
 
+	var modes map[string]monitorMode
+	if len(monitors) > 1 {
+		if out, err := runPowerShell(windowsMonitorModeQuery); err == nil {
+			modes = parseWindowsMonitorModes(out)
+		}
+	}
+
 	displays = make([]shared.Display, 0, len(monitors))
 	for i, m := range monitors {
-		displays = append(displays, buildWindowsDisplay(i, m, connByInstance, refreshRate, activeResolution))
+		mode := modeForMonitor(len(monitors), monitorMode{activeResolution, refreshRate}, modes, m.InstanceName)
+		displays = append(displays, buildWindowsDisplay(i, m, connByInstance, mode))
 	}
 	return displays
 }
@@ -85,13 +106,12 @@ func activeVideoMode(controllers []win32VideoController) (refreshRate float64, r
 }
 
 // buildWindowsDisplay assembles a shared.Display from one WmiMonitorID entry,
-// enriched with its connection type and the machine-wide active video mode.
+// enriched with its connection type and video mode.
 func buildWindowsDisplay(
 	i int,
 	m wmiMonitorID,
 	connByInstance map[string]wmiMonitorConnectionParams,
-	refreshRate float64,
-	activeResolution string,
+	mode monitorMode,
 ) shared.Display {
 	manufacturer := wmiByteArrayToString(m.ManufacturerName)
 	model := wmiByteArrayToString(m.UserFriendlyName)
@@ -106,9 +126,9 @@ func buildWindowsDisplay(
 		SerialNumber:    serial,
 		SerialSynthetic: synthetic,
 		Year:            int(m.YearOfManufacture),
-		RefreshRate:     refreshRate,
+		RefreshRate:     mode.refreshRate,
 		ConnectionType:  connType,
-		Resolution:      activeResolution,
+		Resolution:      mode.resolution,
 	}
 	if model != "" {
 		if size := shared.ParseDisplaySizeFromName(model); size > 0 {
@@ -128,14 +148,6 @@ func windowsDisplayDescription(model, connType string, index int) string {
 		return connType
 	}
 	return fmt.Sprintf("Display %d", index+1)
-}
-
-// formatResolution returns "WxH" or empty string if either dimension is zero.
-func formatResolution(width, height uint32) string {
-	if width == 0 || height == 0 {
-		return ""
-	}
-	return fmt.Sprintf("%dx%d", width, height)
 }
 
 // wmiByteArrayToString converts a WMI null-terminated int32 array (COM returns VT_I4

@@ -7,14 +7,14 @@ import (
 	"strings"
 
 	"sentinelgo/internal/binpath"
-	"sentinelgo/internal/macbundle"
 )
 
 // launchdPlistPath is where the macOS launchd job definition is installed,
 // bootstrapped, booted out, and removed.
 const launchdPlistPath = "/Library/LaunchDaemons/com.sentinelgo.agent.plist"
 
-func createLaunchdPlist() error {
+// createLaunchdPlist writes the LaunchDaemon that runs binary.
+func createLaunchdPlist(binary string) error {
 	version := agentVersion
 	if version == "" {
 		version = "unknown"
@@ -26,7 +26,7 @@ func createLaunchdPlist() error {
 	}
 
 	// #nosec G306 - LaunchDaemon plist files need to be readable by launchd
-	if err := os.WriteFile(launchdPlistPath, []byte(launchdPlist(version, macbundle.InstalledBinary())), 0644); err != nil {
+	if err := os.WriteFile(launchdPlistPath, []byte(launchdPlist(version, binary)), 0644); err != nil {
 		return fmt.Errorf("write plist file: %w", err)
 	}
 

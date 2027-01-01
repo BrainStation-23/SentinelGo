@@ -2,18 +2,21 @@ package audio
 
 import "sentinelgo/internal/osinfo/shared"
 
+// runCommand is a variable so tests can make the command fail.
+var runCommand = shared.RunCommand
+
 func getAudioDevices() []shared.AudioDevice {
 	dd := newAudioDeviceDeduper()
 
-	if output, err := shared.RunCommand("lspci", "-nn"); err == nil {
+	if output, err := runCommand("lspci", "-nn"); err == nil {
 		dd.add(parseLinuxLspciOutput(output))
 	}
 
-	if output, err := shared.RunCommand("cat", "/proc/asound/cards"); err == nil {
+	if output, err := runCommand("cat", "/proc/asound/cards"); err == nil {
 		dd.add(parseLinuxAsoundCards(output))
 	}
 
-	if output, err := shared.RunCommand("lsusb"); err == nil {
+	if output, err := runCommand("lsusb"); err == nil {
 		dd.add(parseLinuxLsusbOutput(output))
 	}
 

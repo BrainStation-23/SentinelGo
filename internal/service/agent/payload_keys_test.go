@@ -33,6 +33,8 @@ var inventoryKeys = []string{
 	"serial_source", "asset_tag",
 	// board and batteries (#611), read by sentinel-ops#1373.
 	"board", "batteries",
+	// last_rejected_upload (#723), read by Compliance-OS#1537.
+	"last_rejected_upload",
 }
 
 // droppedInventoryKeys were sent once and never read by the server (#563):

@@ -10,42 +10,54 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// runCommand runs the OS tools; a variable so tests can make them fail.
+var runCommand = shared.RunCommand
+
 func Get() []shared.NetAdapter {
 	ifaces, err := psnet.Interfaces()
 	if err != nil {
 		return nil
 	}
+	host := newHostNet()
 	var adapters []shared.NetAdapter
 	for _, iface := range ifaces {
 		if !isLoopback(iface) {
-			adapters = append(adapters, buildAdapter(iface))
+			adapters = append(adapters, buildAdapter(host, iface))
 		}
 	}
 	return adapters
 }
 
-func buildAdapter(iface psnet.InterfaceStat) shared.NetAdapter {
+// buildAdapter describes one interface. host has what is read once for every
+// adapter: newHostNet and its methods are in network_<os>.go.
+func buildAdapter(host *hostNet, iface psnet.InterfaceStat) shared.NetAdapter {
 	isUp := hasFlag(iface, "up")
 	ipv4s, ipv6s, hasRoutableIPv4 := parseAddresses(iface.Addrs)
 	adapterType := getAdapterType(iface.Name)
+	for i := range ipv4s {
+		// A link-local address is self-assigned, whatever the adapter's setting.
+		if ip := stdnet.ParseIP(ipv4s[i].Address); !ip.IsLinkLocalUnicast() {
+			ipv4s[i].IsDHCP = host.dhcp(iface, ipv4s[i].Address)
+		}
+	}
 
 	a := shared.NetAdapter{
 		InterfaceName:  iface.Name,
 		FriendlyName:   getFriendlyName(iface.Name),
-		DeviceName:     getDeviceName(iface.Name),
+		DeviceName:     host.deviceName(iface),
 		AdapterType:    adapterType,
 		Status:         adapterStatus(isUp),
 		IsConnected:    isUp && hasRoutableIPv4,
 		MACAddress:     iface.HardwareAddr,
 		Manufacturer:   getAdapterManufacturer(iface.Name),
-		SpeedMbps:      getSpeedMbps(iface.Name),
+		SpeedMbps:      host.speedMbps(iface, adapterType),
 		IPv4Addresses:  ipv4s,
 		IPv6Addresses:  ipv6s,
 		DefaultGateway: getDefaultGateway(iface.Name),
 		DNSServers:     getDNSServers(iface.Name),
 	}
 	if adapterType == "WiFi" {
-		a.WiFi = getWiFiInfo(iface.Name)
+		a.WiFi = host.wifi(iface.Name)
 	}
 	return a
 }

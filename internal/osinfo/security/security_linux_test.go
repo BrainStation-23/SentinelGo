@@ -43,6 +43,8 @@ func TestUsbStorageStateFromModprobeDir(t *testing.T) {
 	}{
 		{"blacklist directive disables", "usb.conf", "blacklist usb_storage\n", "disabled"},
 		{"install /bin/false disables", "usb.conf", "install usb_storage /bin/false\n", "disabled"},
+		{"install /bin/true disables", "usb.conf", "install usb-storage /bin/true\n", "disabled"},
+		{"install /usr/bin/false disables", "usb.conf", "install usb_storage /usr/bin/false\n", "disabled"},
 		{"unrelated blacklist ignored", "other.conf", "blacklist some_other_module\n", ""},
 		{"non-conf file ignored", "usb.txt", "blacklist usb_storage\n", ""},
 	}

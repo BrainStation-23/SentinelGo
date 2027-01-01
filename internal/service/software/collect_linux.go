@@ -1,17 +1,13 @@
 package software
 
 import (
-	"context"
 	"log"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
-
-	"sentinelgo/internal/binpath"
 )
 
 // dpkgInfoDir holds each installed package's file list (<pkg>.list); its mtime
@@ -51,16 +47,11 @@ func (s *SoftwareService) platformSoftware() ([]SoftwareInfo, bool) {
 }
 
 func (s *SoftwareService) getDebPackages() ([]SoftwareInfo, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), collectCmdTimeout)
-	defer cancel()
-
 	// Tab-separated because Maintainer contains spaces and sometimes commas;
 	// dpkg-query expands the \t and \n escapes itself. The status column lets
 	// the parser drop removed packages dpkg still lists for their config files.
-	// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
-	cmd := exec.CommandContext(ctx, binpath.Resolve("dpkg-query"), "-W",
+	output, err := runCollectCmd("dpkg-query", "-W",
 		`-f=${db:Status-Abbrev}\t${Package}\t${Version}\t${Installed-Size}\t${Architecture}\t${Maintainer}\n`)
-	output, err := cmd.Output()
 	if err != nil {
 		log.Printf("software: dpkg-query failed: %v", err)
 		return nil, false
@@ -71,14 +62,9 @@ func (s *SoftwareService) getDebPackages() ([]SoftwareInfo, bool) {
 }
 
 func (s *SoftwareService) getRPMPackages() ([]SoftwareInfo, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), collectCmdTimeout)
-	defer cancel()
-
 	// Tab-separated because VENDOR contains spaces ("Red Hat, Inc.").
-	// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
-	cmd := exec.CommandContext(ctx, binpath.Resolve("rpm"), "-qa", "--queryformat",
+	output, err := runCollectCmd("rpm", "-qa", "--queryformat",
 		`%{NAME}\t%{VERSION}\t%{SIZE}\t%{INSTALLTIME}\t%{ARCH}\t%{VENDOR}\n`)
-	output, err := cmd.Output()
 	if err != nil {
 		log.Printf("software: rpm -qa failed: %v", err)
 		return nil, false
@@ -89,12 +75,7 @@ func (s *SoftwareService) getRPMPackages() ([]SoftwareInfo, bool) {
 }
 
 func (s *SoftwareService) getSnapPackages() ([]SoftwareInfo, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), collectCmdTimeout)
-	defer cancel()
-
-	// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
-	cmd := exec.CommandContext(ctx, binpath.Resolve("snap"), "list", "--color=never", "--unicode=never")
-	output, err := cmd.Output()
+	output, err := runCollectCmd("snap", "list", "--color=never", "--unicode=never")
 	if err != nil {
 		log.Printf("software: snap list failed: %v", err)
 		return nil, false
@@ -105,12 +86,7 @@ func (s *SoftwareService) getSnapPackages() ([]SoftwareInfo, bool) {
 }
 
 func (s *SoftwareService) getFlatpakPackages() ([]SoftwareInfo, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), collectCmdTimeout)
-	defer cancel()
-
-	// #nosec G204 - binpath.Resolve returns a fixed, verified absolute path or the literal name; not attacker input
-	cmd := exec.CommandContext(ctx, binpath.Resolve("flatpak"), "list", "--columns=application,name,version,origin,arch")
-	output, err := cmd.Output()
+	output, err := runCollectCmd("flatpak", "list", "--columns=application,name,version,origin,arch")
 	if err != nil {
 		log.Printf("software: flatpak list failed: %v", err)
 		return nil, false
@@ -409,5 +385,27 @@ func braveExtDirGlobs(home string) []string {
 
 // firefoxProfileGlobs returns Firefox profile directory glob patterns on Linux.
 func firefoxProfileGlobs(home string) []string {
-	return browserExtDirs(home, ".mozilla/firefox/*")
+	return browserExtDirs(home,
+		".mozilla/firefox/*",
+		".config/mozilla/firefox/*",                       // newer releases on a fresh profile (XDG)
+		"snap/firefox/common/.mozilla/firefox/*",          // Snap: Ubuntu's default
+		".var/app/org.mozilla.firefox/.mozilla/firefox/*") // Flatpak
+}
+
+// otherChromiumBrowsers are the Chromium-based browsers besides Chrome, Edge
+// and Brave, with their user data directories.
+func otherChromiumBrowsers() []browserDirs {
+	return []browserDirs{
+		{sourceChromiumExt, []string{".config/chromium", "snap/chromium/common/chromium", ".var/app/org.chromium.Chromium/config/chromium"}},
+		{sourceVivaldiExt, []string{".config/vivaldi"}},
+	}
+}
+
+// otherFirefoxBrowsers are the Firefox-based browsers besides Firefox, with
+// their profile globs.
+func otherFirefoxBrowsers() []browserDirs {
+	return []browserDirs{
+		{sourceLibreWolfExt, []string{".librewolf/*", ".var/app/io.gitlab.librewolf-community/.librewolf/*"}},
+		{sourceWaterfoxExt, []string{".waterfox/*"}},
+	}
 }

@@ -8,6 +8,9 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// runPowerShell runs the queries; a variable so tests can make them fail.
+var runPowerShell = shared.RunPowerShell
+
 func getDisks() []shared.DiskDevice {
 	var disks []shared.DiskDevice
 
@@ -15,7 +18,7 @@ func getDisks() []shared.DiskDevice {
 	// underlying uint16 enums to human-readable strings ("SSD", "NVMe", "Healthy", …) in its
 	// object layer, so we do NOT cast MediaType/BusType/HealthStatus to [int] — those casts
 	// would fail. DeviceId is a string digit ("0", "1", …) and is safe to cast to [int].
-	output, err := shared.RunPowerShell(
+	output, err := runPowerShell(
 		`Get-PhysicalDisk | ForEach-Object { [PSCustomObject]@{ DeviceId=[int]$_.DeviceId; FriendlyName=$_.FriendlyName; SerialNumber=$_.SerialNumber; MediaType=$_.MediaType; HealthStatus=$_.HealthStatus; BusType=$_.BusType; Size=$_.Size } } | ConvertTo-Json`)
 	if err != nil {
 		return disks
@@ -113,7 +116,7 @@ func windowsPartitionsForDisk(diskIndex int) []shared.DiskPartition {
 	if diskIndex < 0 {
 		return []shared.DiskPartition{}
 	}
-	out, err := shared.RunPowerShell(fmt.Sprintf(windowsPartitionQuery, diskIndex))
+	out, err := runPowerShell(fmt.Sprintf(windowsPartitionQuery, diskIndex))
 	if err != nil {
 		return []shared.DiskPartition{}
 	}
@@ -341,8 +344,8 @@ func classifyBitLockerMethod(em, current string) string {
 }
 
 // buildWindowsDiskDevice assembles a shared.DiskDevice from one Get-PhysicalDisk entry
-// and its partitions. The disk-level drive letter, filesystem and free space come
-// from the first lettered partition, as they did before partitions were reported.
+// and its partitions. The disk-level drive letter and filesystem come from the first
+// lettered partition; the free space is the sum over all of them (#716).
 func buildWindowsDiskDevice(info physicalDiskInfo, parts []shared.DiskPartition) shared.DiskDevice {
 	encStatus, encType := windowsDiskEncryption(parts)
 	d := shared.DiskDevice{
@@ -360,12 +363,14 @@ func buildWindowsDiskDevice(info physicalDiskInfo, parts []shared.DiskPartition)
 		Partitions:       parts,
 	}
 	for _, p := range parts {
-		if p.DriveLetter != "" {
+		if p.DriveLetter == "" {
+			continue
+		}
+		if d.DriveLetter == "" {
 			d.DriveLetter = p.DriveLetter
 			d.FileSystem = p.FileSystem
-			d.FreeCapacity = p.FreeBytes
-			break
 		}
+		d.FreeCapacity += p.FreeBytes
 	}
 	return d
 }

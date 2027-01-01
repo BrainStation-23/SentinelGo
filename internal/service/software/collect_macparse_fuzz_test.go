@@ -1,5 +1,3 @@
-//go:build darwin
-
 package software
 
 // Fuzz targets for the macOS software metadata parsers. Bundle identifiers and

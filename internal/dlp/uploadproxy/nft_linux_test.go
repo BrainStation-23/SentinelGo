@@ -16,8 +16,8 @@ import (
 )
 
 // The backstop end to end, with real nftables and conntrack (root, nft
-// installed; CI runs it as root): a "site" on 127.0.0.2:443 is in the
-// redirected set. A TLS client connecting to it directly lands in the
+// installed; CI runs it as root): a "site" on port 443 of a loopback
+// address is in the redirected set. A TLS client connecting to it directly lands in the
 // proxy's transparent listener: the intercepted name is decrypted and its
 // upload refused, another name on the same address is spliced through to
 // the real server, and the proxy's own (marked) connections aren't
@@ -29,7 +29,6 @@ func TestNftBackstop_EndToEnd(t *testing.T) {
 	if _, ok := binpath.Lookup("nft"); !ok {
 		t.Skip("needs the nft command")
 	}
-	site := netip.MustParseAddrPort("127.0.0.2:443")
 	up := &upstream{}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b := make([]byte, 1<<10)
@@ -39,10 +38,7 @@ func TestNftBackstop_EndToEnd(t *testing.T) {
 		up.mu.Unlock()
 		_, _ = w.Write([]byte("stored"))
 	})
-	l, err := net.Listen("tcp", site.String())
-	if err != nil {
-		t.Skipf("can't listen on %s: %v", site, err)
-	}
+	l, site := listenLoopback443(t)
 	up.srv = &httptest.Server{Listener: l, Config: &http.Server{Handler: h}}
 	up.srv.StartTLS()
 	t.Cleanup(up.srv.Close)
@@ -117,6 +113,24 @@ func TestNftBackstop_EndToEnd(t *testing.T) {
 	if err := runNft("list table inet " + nftTable + "\n"); err == nil || errors.Is(err, ErrNoNft) {
 		t.Errorf("table still there after Close (%v)", err)
 	}
+}
+
+// listenLoopback443 listens on port 443 of the first free address from
+// 127.0.0.2 on: something else may hold one of them (GitHub's hosted runners
+// have a proxy on 127.0.0.2:443).
+func listenLoopback443(t *testing.T) (net.Listener, netip.AddrPort) {
+	t.Helper()
+	var lastErr error
+	for i := byte(2); i < 20; i++ {
+		site := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, i}), 443)
+		l, err := net.Listen("tcp", site.String())
+		if err == nil {
+			return l, site
+		}
+		lastErr = err
+	}
+	t.Skipf("can't listen on port 443 of any loopback address: %v", lastErr)
+	return nil, netip.AddrPort{}
 }
 
 func isOurCAIssued(c *x509.Certificate) bool {

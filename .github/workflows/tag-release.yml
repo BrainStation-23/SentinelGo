@@ -3,8 +3,8 @@ name: Tag Release
 # Tags main when CHANGELOG.md's newest released version has no tag yet, which
 # happens when a "Release vX.Y.Z" PR (from Trigger Release, or cut by hand with
 # `make changelog-release`) merges. The tag starts release.yml.
-# Run it manually to retry after a failed tag push, or to re-tag main after
-# deleting a tag whose release failed.
+# Run it manually to retry after a failed tag push or back-merge, or to re-tag
+# main after deleting a tag whose release failed.
 #
 # After tagging it opens a main -> dev pull request, so dev gets the new
 # [vX.Y.Z] heading and loses the changelog.d/ fragments it released before
@@ -49,6 +49,7 @@ jobs:
         id: tag
         run: |
           TAG=$(go run ./scripts/changelog -latest)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
             echo "$TAG is already tagged; nothing to release."
             exit 0
@@ -64,18 +65,24 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -a "$TAG" -m "Release $TAG" "$GITHUB_SHA"
           git push origin "$TAG"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Tagged $GITHUB_SHA as $TAG; release.yml will publish it." >> "$GITHUB_STEP_SUMMARY"
 
       # Merge commit, not squash, so dev's history contains the release commit
-      # and git stops treating main's changelog edits as new.
+      # and git stops treating main's changelog edits as new. Also runs when
+      # the tag existed already, so a manual run can retry only this step; it
+      # does nothing once dev has the tagged commit.
       - name: Merge main back into dev
-        if: steps.tag.outputs.tag != ''
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           GH_TOKEN: ${{ secrets.RELEASE_PAT }}
         run: |
-          if git merge-base --is-ancestor "$GITHUB_SHA" origin/dev; then
+          # Merging a dev -> main PR deletes dev when the repository deletes
+          # head branches on merge (v6.0.2).
+          if ! git rev-parse -q --verify refs/remotes/origin/dev > /dev/null; then
+            echo "::error::$TAG is tagged, but there is no dev branch to merge main back into. Restore it (the last merged dev -> main PR has a Restore branch button), then run Tag Release manually."
+            exit 1
+          fi
+          if git merge-base --is-ancestor "refs/tags/$TAG^{commit}" origin/dev; then
             echo "dev already contains $TAG."
             exit 0
           fi

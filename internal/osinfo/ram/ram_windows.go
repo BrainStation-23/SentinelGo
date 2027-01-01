@@ -7,8 +7,11 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// runPowerShell is a variable so tests can make the command fail.
+var runPowerShell = shared.RunPowerShell
+
 func getRAMs() shared.RAMInfo {
-	output, err := shared.RunPowerShell(
+	output, err := runPowerShell(
 		"Get-CimInstance Win32_PhysicalMemory | Select-Object Manufacturer,PartNumber,Capacity,ConfiguredClockSpeed,SerialNumber,SMBIOSMemoryType,FormFactor,DeviceLocator | ConvertTo-Json")
 	if err != nil {
 		return shared.RAMInfo{}

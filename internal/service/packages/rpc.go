@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	"sentinelgo/internal/service/aitools"
 	"sentinelgo/internal/service/rpcutil"
 	"sentinelgo/internal/supabase"
 )
@@ -14,6 +15,7 @@ import (
 const (
 	rpcGetSettings = "agent_get_package_settings"
 	rpcEnqueue     = "agent_enqueue_packages"
+	rpcEnqueueTool = "agent_enqueue_ai_tools"
 )
 
 // Settings is the server's package inventory settings.
@@ -33,7 +35,14 @@ type Settings struct {
 	// rejects any other row, and one rejected row stops a full snapshot from
 	// retiring removed packages.
 	Ecosystems []string `json:"ecosystems"`
+	// AITools true means report MCP servers and agent skills (#740, #741).
+	// It doesn't need Enabled; ProjectScan, Roots and MaxDepth apply to it
+	// too. A server that can't store them doesn't send it.
+	AITools bool `json:"ai_tools"`
 }
+
+// collects reports whether there is anything to collect.
+func (s Settings) collects() bool { return s.Enabled || s.AITools }
 
 // Accepts reports whether the server takes packages of ecosystem.
 func (s Settings) Accepts(ecosystem string) bool {
@@ -115,9 +124,30 @@ type Upload struct {
 // errors are retried until ctx ends; a rejected payload is logged and
 // dropped).
 func (c *Client) Enqueue(ctx context.Context, u Upload) error {
-	params := map[string]any{"payload": u}
+	return c.enqueue(ctx, rpcEnqueue, u)
+}
+
+// ToolUpload is one agent_enqueue_ai_tools call.
+type ToolUpload struct {
+	Snapshot   string         `json:"snapshot"`
+	SnapshotID string         `json:"snapshot_id,omitempty"`
+	Part       int            `json:"part,omitempty"`
+	Parts      int            `json:"parts,omitempty"`
+	Items      []aitools.Item `json:"items"`
+}
+
+// EnqueueTools sends one upload of MCP servers and agent skills, as Enqueue.
+func (c *Client) EnqueueTools(ctx context.Context, u ToolUpload) error {
+	if u.Items == nil {
+		u.Items = []aitools.Item{} // an array, never null
+	}
+	return c.enqueue(ctx, rpcEnqueueTool, u)
+}
+
+func (c *Client) enqueue(ctx context.Context, fn string, payload any) error {
+	params := map[string]any{"payload": payload}
 	return rpcutil.WithEnqueueRetry(ctx, func(ctx context.Context) error {
 		var raw []byte
-		return c.client().RPC(ctx, rpcEnqueue, params, &raw)
+		return c.client().RPC(ctx, fn, params, &raw)
 	})
 }

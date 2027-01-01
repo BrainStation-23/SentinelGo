@@ -40,6 +40,10 @@ func TestParseWindowsServiceOutput_fields(t *testing.T) {
 		t.Errorf("WSearch StartType = %q, want automatic", wsearch.StartType)
 	}
 
+	if wsearch.ExecutablePath != "" {
+		t.Errorf("WSearch without a PathName has ExecutablePath %q", wsearch.ExecutablePath)
+	}
+
 	maps := svcs[2]
 	if maps.StartType != "disabled" {
 		t.Errorf("MapsBroker StartType = %q, want disabled", maps.StartType)
@@ -51,13 +55,16 @@ func TestParseWindowsServiceOutput_fields(t *testing.T) {
 
 // PowerShell emits a single JSON object (not an array) when exactly one service matches.
 func TestParseWindowsServiceOutput_singleObject(t *testing.T) {
-	single := []byte(`{"Name":"Spooler","DisplayName":"Print Spooler","State":"Running","StartMode":"Auto","Description":"","ProcessId":888,"StartName":"LocalSystem"}`)
+	single := []byte(`{"Name":"Spooler","DisplayName":"Print Spooler","State":"Running","StartMode":"Auto","Description":"","ProcessId":888,"StartName":"LocalSystem","PathName":"C:\\WINDOWS\\System32\\spoolsv.exe"}`)
 	svcs := parseWindowsServiceOutput(single)
 	if len(svcs) != 1 {
 		t.Fatalf("want 1 service, got %d", len(svcs))
 	}
 	if svcs[0].Name != "Spooler" {
 		t.Errorf("Name = %q, want Spooler", svcs[0].Name)
+	}
+	if want := `C:\WINDOWS\System32\spoolsv.exe`; svcs[0].ExecutablePath != want {
+		t.Errorf("ExecutablePath = %q, want %q", svcs[0].ExecutablePath, want)
 	}
 }
 

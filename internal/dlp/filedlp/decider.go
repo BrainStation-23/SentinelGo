@@ -465,6 +465,7 @@ func (d *Decider) correlate(ctx context.Context, c *policy.Compiled, eng *detect
 // Correlation methods for DecideBySources.
 const (
 	MethodOpenFile = "open_file" // a file the writer has open while it creates the destination file
+	MethodOSCopy   = "os_copy"   // the OS named the source: a clone or copyfile (macOS Endpoint Security)
 )
 
 // DecideBySources decides a file being created at a destination before
@@ -474,18 +475,7 @@ const (
 // a block policy. Only a block is recorded: an allowed copy is recorded by
 // the after-write path when the file is closed, so it isn't counted twice.
 func (d *Decider) DecideBySources(ctx context.Context, r Request, method string) Verdict {
-	d.mu.Lock()
-	c, eng := d.compiled, d.engine
-	d.mu.Unlock()
-	if c == nil || !c.ChannelEnabled(r.Dest.Channel) || len(r.Sources) == 0 || c.Modules.Files.IsAuditOnly() {
-		return Verdict{}
-	}
-	var pols []policy.CompiledPolicy
-	for _, p := range c.For(r.Dest.Channel) {
-		if p.Blocks() && !excepted(p.Exceptions, r) {
-			pols = append(pols, p)
-		}
-	}
+	c, eng, pols := d.sourcePolicies(r)
 	if len(pols) == 0 {
 		return Verdict{}
 	}
@@ -507,6 +497,44 @@ func (d *Decider) DecideBySources(ctx context.Context, r Request, method string)
 		}
 	}
 	return v
+}
+
+// WouldBlockBySources is DecideBySources without its effects: it reports
+// whether a source matches a block policy, and records, tells and remembers
+// nothing. For a hook that measures before it may block (macOS Endpoint
+// Security in observe mode, #694); the copy goes ahead, and the after-write
+// path records it as usual.
+func (d *Decider) WouldBlockBySources(ctx context.Context, r Request, method string) bool {
+	c, eng, pols := d.sourcePolicies(r)
+	if len(pols) == 0 {
+		return false
+	}
+	outs, _, _ := d.correlate(ctx, c, eng, pols, r, method)
+	for _, o := range outs {
+		if o.block {
+			return true
+		}
+	}
+	return false
+}
+
+// sourcePolicies are the policies a by-sources decision for r checks: those
+// of its channel that block, without an exception for it. None when the
+// files module is audit-only or r has no sources.
+func (d *Decider) sourcePolicies(r Request) (*policy.Compiled, *detect.Engine, []policy.CompiledPolicy) {
+	d.mu.Lock()
+	c, eng := d.compiled, d.engine
+	d.mu.Unlock()
+	if c == nil || !c.ChannelEnabled(r.Dest.Channel) || len(r.Sources) == 0 || c.Modules.Files.IsAuditOnly() {
+		return nil, nil, nil
+	}
+	var pols []policy.CompiledPolicy
+	for _, p := range c.For(r.Dest.Channel) {
+		if p.Blocks() && !excepted(p.Exceptions, r) {
+			pols = append(pols, p)
+		}
+	}
+	return c, eng, pols
 }
 
 // afterWrite applies on_close_violation to a file found to violate a policy

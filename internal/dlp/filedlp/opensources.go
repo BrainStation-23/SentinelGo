@@ -21,8 +21,11 @@ import (
 // keep unrelated documents open, so a new file of theirs is never judged by
 // them; the after-write path covers those. Matched on the executable's base
 // name, or the process name (comm, 15 characters) when the exe is unknown.
+// Ubuntu 26.04 installs GNU coreutils with a gnu prefix, and its cp and
+// mv are links to gnucp and gnumv, so those are the names the kernel reports.
 var copyPrograms = map[string]bool{
 	"cp": true, "mv": true, "rsync": true, "install": true, "dd": true, "tar": true,
+	"gnucp": true, "gnumv": true, "gnuinstall": true, "gnudd": true,
 	"nautilus": true, "nemo": true, "caja": true, "thunar": true, "pcmanfm": true, "pcmanfm-qt": true,
 	"dolphin": true, "kioworker": true, "kioslave5": true, "konqueror": true, "krusader": true,
 	"doublecmd": true, "mc": true, "spacefm": true, "xfe": true, "gvfsd": true, "gvfsd-smb": true,

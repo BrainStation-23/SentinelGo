@@ -38,19 +38,22 @@ func (s *ServicesService) SendByRPC(ctx context.Context, _ string, svcs []models
 		PID         int    `json:"pid,omitempty"`
 		User        string `json:"user,omitempty"`
 		Description string `json:"description,omitempty"`
+		// ExecutablePath is the key agent_enqueue_services stores (#733).
+		ExecutablePath string `json:"executable_path,omitempty"`
 	}
 
 	items := make([]servicesItem, 0, len(svcs))
 	for _, svc := range svcs {
 		items = append(items, servicesItem{
-			Name:        svc.Name,
-			Source:      normalizeServicesSource(svc.Source),
-			DisplayName: svc.DisplayName,
-			Status:      normalizeServicesStatus(svc.Status),
-			StartMode:   normalizeServicesStartMode(svc.StartType),
-			PID:         svc.PID,
-			User:        svc.RunAs,
-			Description: svc.Description,
+			Name:           svc.Name,
+			Source:         normalizeServicesSource(svc.Source),
+			DisplayName:    svc.DisplayName,
+			Status:         normalizeServicesStatus(svc.Status),
+			StartMode:      normalizeServicesStartMode(svc.StartType),
+			PID:            svc.PID,
+			User:           svc.RunAs,
+			Description:    svc.Description,
+			ExecutablePath: svc.ExecutablePath,
 		})
 	}
 

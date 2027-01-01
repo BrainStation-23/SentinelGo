@@ -49,6 +49,9 @@ func homeRoots() []homeRoot {
 		{kindNodeModules, `AppData\Roaming\nvm\v*\node_modules`},
 		{kindNodeModules, `AppData\Roaming\fnm\node-versions\*\installation\node_modules`},
 		{kindNodeModules, `AppData\Local\Volta\tools\image\packages\*\node_modules`},
+		// Packages run with npx and uvx.
+		{kindNpxCache, `AppData\Local\npm-cache\_npx\*\node_modules`},
+		{kindUvxCache, `AppData\Local\uv\cache\archive-v0\*\Lib\site-packages`},
 		// python.org per-user installs, pip install --user, pyenv-win.
 		{kindSitePackages, `AppData\Local\Programs\Python\Python*\Lib\site-packages`},
 		{kindSitePackages, `AppData\Roaming\Python\Python*\site-packages`},

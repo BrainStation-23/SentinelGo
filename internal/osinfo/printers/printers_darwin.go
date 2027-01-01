@@ -6,15 +6,18 @@ import (
 	"sentinelgo/internal/osinfo/shared"
 )
 
+// runCommand is a variable so tests can make the command fail.
+var runCommand = shared.RunCommand
+
 func getPrinters() []shared.Printer {
 	var printers []shared.Printer
 	seen := make(map[string]bool)
 
-	if output, err := shared.RunCommand("lpstat", "-p"); err == nil {
+	if output, err := runCommand("lpstat", "-p"); err == nil {
 		printers = append(printers, parseLpstat(output, seen)...)
 	}
 
-	if output, err := shared.RunCommand("system_profiler", "SPPrintersDataType"); err == nil {
+	if output, err := runCommand("system_profiler", "SPPrintersDataType"); err == nil {
 		printers = append(printers, parseSystemProfilerPrinters(output, seen)...)
 	}
 

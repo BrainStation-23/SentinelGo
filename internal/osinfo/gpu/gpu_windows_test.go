@@ -1,6 +1,7 @@
 package gpu
 
 import (
+	"errors"
 	"testing"
 )
 
@@ -37,38 +38,6 @@ func TestFormatVRAMBytes(t *testing.T) {
 	}
 }
 
-func TestWindowsGPUArchitecture(t *testing.T) {
-	tests := []struct {
-		name         string
-		vmt          int
-		manufacturer string
-		want         string
-	}{
-		// VideoMemoryType takes priority
-		{"vmt 3 = Discrete", 3, "Intel Corporation", "Discrete"},
-		{"vmt 4 = Integrated", 4, "NVIDIA", "Integrated"},
-
-		// Ambiguous/absent vmt falls back to manufacturer
-		{"vmt 0 Intel → Integrated", 0, "Intel Corporation", "Integrated"},
-		{"vmt 1 Intel → Integrated", 1, "Intel Corporation", "Integrated"},
-		{"vmt 0 NVIDIA → Discrete", 0, "NVIDIA", "Discrete"},
-		{"vmt 2 AMD → Discrete", 2, "Advanced Micro Devices, Inc.", "Discrete"},
-		{"vmt 0 ATI → Discrete", 0, "ATI Technologies Inc.", "Discrete"},
-		{"vmt 0 apple → Integrated", 0, "Apple Inc.", "Integrated"},
-		{"vmt 0 unknown mfr → Unknown", 0, "VMware", "Unknown"},
-		{"vmt 0 empty mfr → Unknown", 0, "", "Unknown"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := windowsGPUArchitecture(tc.vmt, tc.manufacturer)
-			if got != tc.want {
-				t.Errorf("windowsGPUArchitecture(%d, %q) = %q, want %q", tc.vmt, tc.manufacturer, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestGetGPUs_Integration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in -short mode")
@@ -95,5 +64,25 @@ func TestParseWindowsGPUItem_SubsystemID(t *testing.T) {
 	})
 	if g.SubsystemID != "397D1458" {
 		t.Errorf("SubsystemID = %q, want 397D1458", g.SubsystemID)
+	}
+}
+
+func TestGetGPUs_CommandFails(t *testing.T) {
+	orig := runPowerShell
+	t.Cleanup(func() { runPowerShell = orig })
+	runPowerShell = func(string) (string, error) { return "", errors.New("command failed") }
+	if gpus := getGPUs(); len(gpus) != 0 {
+		t.Errorf("got %+v, want none", gpus)
+	}
+}
+
+// An AMD processor's GPU: integrated, shared memory, with its driver date.
+func TestParseWindowsGPUItem_AMDIntegrated(t *testing.T) {
+	g := parseWindowsGPUItem(map[string]any{
+		"Name": "AMD Radeon(TM) Graphics", "AdapterCompatibility": "Advanced Micro Devices, Inc.",
+		"AdapterRAM": float64(536870912), "DriverDate": "2026-03-04",
+	})
+	if g.Architecture != "Integrated" || g.SharedVRAM != "512 MB" || g.DedicatedVRAM != "Unknown" || g.DriverDate != "2026-03-04" {
+		t.Errorf("got %+v", g)
 	}
 }

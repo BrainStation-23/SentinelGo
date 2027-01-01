@@ -1,0 +1,1 @@
+- Linux: an installed antivirus or EDR service that is stopped is reported as stopped instead of missing from the report (#718).

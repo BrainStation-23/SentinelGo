@@ -9,9 +9,13 @@ package security
 // t.TempDir(). Nothing here reads the host's /proc, /sys or /etc.
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -107,19 +111,18 @@ func TestCollectSecurity_EndToEnd(t *testing.T) {
 	writeRootFile(t, root, "/usr/bin/apt-get", "")
 
 	stubLinuxSecurityCommands(t, map[string]linuxCmdResult{
-		"ufw status":                        cmdOK("Status: active\n\nTo Action From\n"),
-		"systemctl is-active clamav-daemon": cmdOK("active\n"),
-		"systemctl is-active osqueryd":      cmdOK("active\n"),
-		"systemctl is-enabled osqueryd":     cmdOK("enabled\n"),
-		"mokutil --sb-state":                cmdOK("SecureBoot enabled\n"),
-		"lsblk -o NAME,FSTYPE":              cmdOK("NAME FSTYPE\nsda\n└─sda3 crypto_LUKS\n"),
-		"apt-get -s upgrade":                cmdOK("Inst openssl [3.0.2-0ubuntu1.15] (3.0.2-0ubuntu1.16 Ubuntu:22.04/jammy-security [amd64])\n"),
+		"ufw status":              cmdOK("Status: active\n\nTo Action From\n"),
+		unitShow("clamav-daemon"): unitProps("loaded", "active", "enabled"),
+		unitShow("osqueryd"):      unitProps("loaded", "active", "enabled"),
+		"mokutil --sb-state":      cmdOK("SecureBoot enabled\n"),
+		lsblkCmd:                  cmdOK(lsblkLUKSRoot),
+		"apt-get -s upgrade":      cmdOK("Inst openssl [3.0.2-0ubuntu1.15] (3.0.2-0ubuntu1.16 Ubuntu:22.04/jammy-security [amd64])\n"),
 	})
 
 	info := collectSecurity()
 
-	if !info.FirewallEnabled || len(info.FirewallProfiles) != 1 || info.FirewallProfiles[0].Name != "ufw" {
-		t.Errorf("firewall = %v %+v", info.FirewallEnabled, info.FirewallProfiles)
+	if fwOn(info.FirewallEnabled) != "true" || len(info.FirewallProfiles) != 1 || info.FirewallProfiles[0].Name != "ufw" {
+		t.Errorf("firewall = %v %+v", fwOn(info.FirewallEnabled), info.FirewallProfiles)
 	}
 	if len(info.AntivirusProducts) != 1 || info.AntivirusProducts[0].Name != "ClamAV" ||
 		info.AntivirusProducts[0].Enabled != "enabled" {
@@ -147,7 +150,7 @@ func TestCollectSecurity_EndToEnd(t *testing.T) {
 	}
 	id := info.IdentityAccessControl
 	if id.SSHRootLogin != "Disabled" || id.SSHPasswordAuth != "Disabled" || id.SudoPrivilege != "Configured" ||
-		id.PendingSecurityPatches != 1 || id.PatchComplianceStatus != "Non-Compliant" {
+		!reflect.DeepEqual(id.PendingSecurityPatches, shared.Int(1)) || id.PatchComplianceStatus != "Non-Compliant" {
 		t.Errorf("identity = %+v", id)
 	}
 	if info.NetworkExposureAccess.SSHKeyAuthStatus != "Enabled" ||
@@ -185,82 +188,135 @@ func TestCollectSecurity_RunsChecksTogether(t *testing.T) {
 		"usb_storage", "edr",
 		"screen_lock", "password_policy", "auto_login", "systemd_units", "processes",
 	})
-	if id := info.IdentityAccessControl; id.PendingSecurityPatches != 1 || id.PatchComplianceStatus != "Non-Compliant" {
+	if id := info.IdentityAccessControl; !reflect.DeepEqual(id.PendingSecurityPatches, shared.Int(1)) || id.PatchComplianceStatus != "Non-Compliant" {
 		t.Errorf("identity = %+v, want the pending patch from its own check", id)
 	}
-	if info.SecureBootEnabled != "enabled" || !info.FirewallEnabled {
-		t.Errorf("secure boot = %q, firewall = %v", info.SecureBootEnabled, info.FirewallEnabled)
+	if info.SecureBootEnabled != "enabled" || fwOn(info.FirewallEnabled) != "true" {
+		t.Errorf("secure boot = %q, firewall = %v", info.SecureBootEnabled, fwOn(info.FirewallEnabled))
 	}
 }
 
-func TestCollectFirewallProfiles(t *testing.T) {
+const (
+	iptablesOpen   = "-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\n"
+	iptablesDocker = "-P INPUT ACCEPT\n-P FORWARD DROP\n-P OUTPUT ACCEPT\n-N DOCKER\n-N DOCKER-USER\n" +
+		"-A FORWARD -j DOCKER-USER\n-A DOCKER ! -i docker0 -o docker0 -j DROP\n-A DOCKER-USER -j RETURN\n"
+	iptablesFinalDrop = "-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\n" +
+		"-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n-A INPUT -j DROP\n"
+	iptablesBlocklist = "-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 3306 -j DROP\n"
+	nftInputDrop      = "table inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\ttcp dport 22 accept\n\t}\n}\n"
+)
+
+// stubMissingTools makes the named tools look not installed.
+func stubMissingTools(names ...string) {
+	inner := securityLookupBinary
+	securityLookupBinary = func(name string) (string, error) {
+		if slices.Contains(names, name) {
+			return "", errors.New("not installed")
+		}
+		return inner(name)
+	}
+}
+
+func TestCollectLinuxFirewall(t *testing.T) {
+	ufwOff := cmdOK("Status: inactive\n")
 	cases := []struct {
 		name    string
 		cmds    map[string]linuxCmdResult
-		want    string
-		enabled bool
+		missing []string
+		want    []shared.FirewallProfile
+		state   string
+		enabled string
+		smb     string // verdict for a listening SMB port
 	}{
-		{"ufw active", map[string]linuxCmdResult{"ufw status": cmdOK("Status: active\n")}, "ufw", true},
-		{"ufw inactive", map[string]linuxCmdResult{"ufw status": cmdOK("Status: inactive\n")}, "ufw", false},
-		{"firewalld running", map[string]linuxCmdResult{"firewall-cmd --state": cmdOK("running\n")}, "firewalld", true},
-		{"firewalld not running", map[string]linuxCmdResult{"firewall-cmd --state": cmdOK("not running\n")}, "firewalld", false},
-		{"iptables with DROP", map[string]linuxCmdResult{"iptables -L -n": cmdOK("Chain INPUT (policy DROP)\n")}, "iptables", true},
-		{"iptables accept-all", map[string]linuxCmdResult{"iptables -L -n": cmdOK("Chain INPUT (policy ACCEPT)\n")}, "iptables", false},
+		{"ufw active", map[string]linuxCmdResult{"ufw status": cmdOK("Status: active\n")}, nil,
+			[]shared.FirewallProfile{{Name: "ufw", Enabled: true}}, "Enabled", "true", firewallUnknown},
+		{"ufw inactive, firewalld running", map[string]linuxCmdResult{"ufw status": ufwOff, "firewall-cmd --state": cmdOK("running\n")}, nil,
+			[]shared.FirewallProfile{{Name: "firewalld", Enabled: true}}, "Enabled", "true", firewallUnknown},
+		{"ufw inactive, nft input drop", map[string]linuxCmdResult{"ufw status": ufwOff, "iptables -S": cmdOK(iptablesOpen), "nft list ruleset": cmdOK(nftInputDrop)}, nil,
+			[]shared.FirewallProfile{{Name: "nftables", Enabled: true}}, "Enabled", "true", firewallUnknown},
+		{"ACCEPT policy with a final DROP", map[string]linuxCmdResult{"iptables -S": cmdOK(iptablesFinalDrop)}, nil,
+			[]shared.FirewallProfile{{Name: "iptables", Enabled: true}}, "Enabled", "true", firewallUnknown},
+		{"ufw inactive, open iptables", map[string]linuxCmdResult{"ufw status": ufwOff, "iptables -S": cmdOK(iptablesOpen)}, nil,
+			[]shared.FirewallProfile{{Name: "ufw"}}, "Disabled", "false", firewallDisabled},
+		{"firewalld stopped, empty nftables", map[string]linuxCmdResult{
+			"firewall-cmd --state": {stderr: "not running\n", code: 252}, "nft list ruleset": cmdOK("")}, nil,
+			[]shared.FirewallProfile{{Name: "firewalld"}}, "Disabled", "false", firewallDisabled},
+		{"Docker's chains only", map[string]linuxCmdResult{"iptables -S": cmdOK(iptablesDocker)}, nil,
+			[]shared.FirewallProfile{{Name: "iptables"}}, "Disabled", "false", firewallDisabled},
+		{"one blocked port", map[string]linuxCmdResult{"iptables -S": cmdOK(iptablesBlocklist)}, nil,
+			[]shared.FirewallProfile{{Name: "iptables"}}, "Disabled", "false", firewallUnknown},
+		{"every command fails", nil, nil, nil, "Unknown", "unknown", firewallUnknown},
+		{"ufw inactive, rules unreadable", map[string]linuxCmdResult{"ufw status": ufwOff}, nil, nil, "Unknown", "unknown", firewallUnknown},
+		{"no firewall installed is off (#711)", nil, []string{"iptables", "nft"}, nil, "Disabled", "false", firewallDisabled},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			stubLinuxSecurityRoot(t)
 			stubLinuxSecurityCommands(t, c.cmds)
-			got := collectFirewallProfiles()
-			if len(got) != 1 || got[0].Name != c.want || got[0].Enabled != c.enabled {
-				t.Errorf("got %+v, want %s enabled=%v", got, c.want, c.enabled)
+			stubMissingTools(c.missing...)
+			fw := collectLinuxFirewall()
+			if !reflect.DeepEqual(fw.profiles, c.want) {
+				t.Errorf("profiles = %+v, want %+v", fw.profiles, c.want)
+			}
+			sec, enabled := fw.report()
+			if sec.FirewallState != c.state || fwOn(enabled) != c.enabled {
+				t.Errorf("got %q, enabled %s; want %q, %s", sec.FirewallState, fwOn(enabled), c.state, c.enabled)
+			}
+			if got, _ := vp(linuxFirewallCheck(fw, nil)(smbPort)); got != c.smb {
+				t.Errorf("SMB verdict = %q, want %q", got, c.smb)
 			}
 		})
 	}
-	t.Run("no firewall tooling", func(t *testing.T) {
-		stubLinuxSecurityCommands(t, nil)
-		if got := collectFirewallProfiles(); got != nil {
-			t.Errorf("got %+v, want nil", got)
-		}
-		if anyFirewallEnabled(nil) {
-			t.Error("anyFirewallEnabled(nil) = true")
-		}
-	})
+}
+
+// unitShow and unitProps are the command and output of systemdUnitState.
+func unitShow(unit string) string {
+	return "systemctl show " + unit + " -p LoadState -p ActiveState -p UnitFileState"
+}
+
+func unitProps(load, active, file string) linuxCmdResult {
+	return cmdOK("LoadState=" + load + "\nActiveState=" + active + "\nUnitFileState=" + file + "\n")
 }
 
 func TestCollectAV(t *testing.T) {
 	stubLinuxSecurityCommands(t, map[string]linuxCmdResult{
-		"systemctl is-active clamav-daemon": cmdOK("active\n"),
-		// Same product under a second unit name is reported once.
-		"systemctl is-active clamd":         cmdOK("active\n"),
-		"systemctl is-active falcon-sensor": cmdOK("inactive\n"),
-		// Unexpected state text is not a detection.
-		"systemctl is-active cbsensor": cmdOK("activating\n"),
-		// Non-zero exit (unit not found) is not a detection.
-		"systemctl is-active ds_agent": {out: "inactive\n", code: 4},
+		// One product under two unit names is reported once.
+		unitShow("clamav-daemon"): unitProps("loaded", "active", "enabled"),
+		unitShow("clamd"):         unitProps("loaded", "active", "enabled"),
+		unitShow("falcon-sensor"): unitProps("loaded", "inactive", "disabled"),
+		unitShow("sophos-spl"):    unitProps("loaded", "failed", "enabled"),
+		// systemctl show succeeds for a unit that doesn't exist, and calls it
+		// inactive just like a stopped one (#718).
+		unitShow("ds_agent"): unitProps("not-found", "inactive", ""),
 	})
-	got := collectAV()
-	if len(got) != 2 {
-		t.Fatalf("got %+v, want ClamAV + CrowdStrike", got)
+	product := func(name, enabled string) shared.AntivirusProduct {
+		return shared.AntivirusProduct{Name: name, Enabled: enabled, UpToDate: "unknown", Source: "service"}
 	}
-	if got[0].Name != "ClamAV" || got[0].Enabled != "enabled" || got[0].Source != "service" || got[0].UpToDate != "unknown" {
-		t.Errorf("ClamAV = %+v", got[0])
+	want := []shared.AntivirusProduct{product("ClamAV", "enabled"), product(crowdStrikeFalconName, "disabled"), product("Sophos", "disabled")}
+	if got := collectAV(); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
 	}
-	if got[1].Name != crowdStrikeFalconName || got[1].Enabled != "disabled" {
-		t.Errorf("Falcon = %+v", got[1])
+
+	stubLinuxSecurityCommands(t, nil)
+	if got := collectAV(); got != nil {
+		t.Errorf("systemctl fails: got %+v, want none", got)
 	}
 }
 
 // Fedora / RHEL: only the templated clamd@scan unit runs; the Debian names
-// are not units there (#652).
+// are not units there (#652). The running unit decides, whatever its place in
+// the list.
 func TestCollectAV_ClamdScan(t *testing.T) {
-	stubLinuxSecurityCommands(t, map[string]linuxCmdResult{
-		"systemctl is-active clamav-daemon": {out: "inactive\n", code: 4},
-		"systemctl is-active clamd":         {out: "inactive\n", code: 3},
-		"systemctl is-active clamd@scan":    cmdOK("active\n"),
-	})
-	got := collectAV()
-	if len(got) != 1 || got[0].Name != "ClamAV" || got[0].Enabled != "enabled" {
-		t.Fatalf("got %+v, want one enabled ClamAV", got)
+	for _, first := range []string{"not-found", "loaded"} {
+		stubLinuxSecurityCommands(t, map[string]linuxCmdResult{
+			unitShow("clamav-daemon"): unitProps(first, "inactive", ""),
+			unitShow("clamd"):         unitProps("not-found", "inactive", ""),
+			unitShow("clamd@scan"):    unitProps("loaded", "active", "enabled"),
+		})
+		got := collectAV()
+		if len(got) != 1 || got[0].Name != "ClamAV" || got[0].Enabled != "enabled" {
+			t.Fatalf("clamav-daemon %s: got %+v, want one enabled ClamAV", first, got)
+		}
 	}
 }
 
@@ -301,7 +357,7 @@ func TestBuildAVProtection(t *testing.T) {
 func TestCollectClamAVScanInfo_NoLog(t *testing.T) {
 	stubLinuxSecurityRoot(t)
 	scan := collectClamAVScanInfo()
-	if scan.LastScanTime != "Unknown" || scan.ScanResult != "Clean" || scan.ScanType != "Scheduled/On-Demand" {
+	if scan.LastScanTime != "Unknown" || scan.ScanResult != "Unknown" || scan.ScanType != "Scheduled/On-Demand" {
 		t.Errorf("scan = %+v", scan)
 	}
 }
@@ -426,10 +482,11 @@ func TestCollectEDRInfo(t *testing.T) {
 	mkRootDir(t, root, "/proc/77")                                // exited between ReadDir and ReadFile
 
 	stubLinuxSecurityCommands(t, map[string]linuxCmdResult{
-		"systemctl is-active sentinelone":  cmdOK("active\n"),
-		"systemctl is-enabled sentinelone": cmdOK("enabled\n"),
-		"systemctl is-enabled osqueryd":    cmdOK("disabled\n"),
-		"systemctl is-active velociraptor": cmdOK("failed\n"),
+		unitShow("sentinelone"):   unitProps("loaded", "active", "enabled"),
+		unitShow("osqueryd"):      unitProps("loaded", "inactive", "disabled"),
+		unitShow("velociraptor"):  unitProps("loaded", "failed", "enabled"),
+		unitShow("wazuh-agent"):   unitProps("not-found", "inactive", ""),
+		unitShow("falcon-sensor"): unitProps("not-found", "inactive", ""),
 	})
 
 	agents := map[string]shared.EDRXDRAgentDetails{}
@@ -465,21 +522,33 @@ func TestRunningProcNames_NoProc(t *testing.T) {
 	}
 }
 
+const lsblkCmd = "lsblk --json -o NAME,TYPE,FSTYPE,MOUNTPOINTS"
+
+const lsblkLUKSRoot = `{"blockdevices":[{"name":"sda","type":"disk","fstype":null,"mountpoints":[null],"children":[
+	{"name":"sda3","type":"part","fstype":"crypto_LUKS","mountpoints":[null],"children":[
+		{"name":"root","type":"crypt","fstype":"ext4","mountpoints":["/"]}]}]}]}`
+
 func TestCollectDeviceEncryption(t *testing.T) {
 	cases := []struct {
-		name string
-		cmds map[string]linuxCmdResult
-		want string
+		name                       string
+		cmds                       map[string]linuxCmdResult
+		status, provider, protects string
 	}{
-		{"LUKS present", map[string]linuxCmdResult{"lsblk -o NAME,FSTYPE": cmdOK("nvme0n1p3 crypto_LUKS\n")}, "Encrypted"},
-		{"no LUKS", map[string]linuxCmdResult{"lsblk -o NAME,FSTYPE": cmdOK("sda1 ext4\n")}, "Unencrypted"},
-		{"lsblk missing", nil, "Unencrypted"},
+		{"LUKS root", map[string]linuxCmdResult{lsblkCmd: cmdOK(lsblkLUKSRoot)}, "Encrypted", "LUKS", "Enabled"},
+		{"no LUKS", map[string]linuxCmdResult{lsblkCmd: cmdOK(`{"blockdevices":[{"name":"sda1","fstype":"ext4","mountpoints":["/"]}]}`)}, "Unencrypted", "None", "Disabled"},
+		{"old lsblk without MOUNTPOINTS", map[string]linuxCmdResult{
+			"lsblk --json -o NAME,TYPE,FSTYPE,MOUNTPOINT": cmdOK(`{"blockdevices":[{"name":"sda1","fstype":"ext4","mountpoint":"/"}]}`),
+		}, "Unencrypted", "None", "Disabled"},
+		{"lsblk fails", nil, "Unknown", "Unknown", "Unknown"},
+		{"lsblk prints no JSON", map[string]linuxCmdResult{lsblkCmd: cmdOK("lsblk: error\n")}, "Unknown", "Unknown", "Unknown"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			stubLinuxSecurityCommands(t, c.cmds)
-			if got := collectDeviceEncryption(); got.EncryptionStatus != c.want || got.RecoveryKeyBackupStatus != "Unknown" {
-				t.Errorf("got %+v, want status %s", got, c.want)
+			got := collectDeviceEncryption()
+			if got.EncryptionStatus != c.status || got.EncryptionProvider != c.provider ||
+				got.ProtectionStatus != c.protects || got.RecoveryKeyBackupStatus != "Unknown" {
+				t.Errorf("got %+v, want %s %s %s", got, c.status, c.provider, c.protects)
 			}
 		})
 	}
@@ -494,11 +563,14 @@ func TestCollectHardwareSecurity_TPM(t *testing.T) {
 		wantVersion string
 	}{
 		{"no TPM", nil, nil, "Unsupported", "None"},
-		{"TPM class without device", nil, []string{"/sys/class/tpm"}, "Disabled", "None"},
+		{"empty TPM class (#730)", nil, []string{"/sys/class/tpm"}, "Unsupported", "None"},
+		{"TPM without a device node", map[string]string{"/sys/class/tpm/tpm0/tpm_version_major": "2\n"}, []string{"/sys/class/tpm/tpmrm0"}, "Disabled", "2.0"},
+		{"TPM class unreadable", map[string]string{"/sys/class/tpm": "not a directory"}, nil, "Unknown", "Unknown"},
+		{"TPM 1.2 major version", map[string]string{"/dev/tpm0": "", "/sys/class/tpm/tpm0/tpm_version_major": "1\n"}, nil, "Enabled", "1.2"},
 		{"TPM major version", map[string]string{"/dev/tpm0": "", "/sys/class/tpm/tpm0/tpm_version_major": "2\n"}, nil, "Enabled", "2.0"},
 		{"TPM 2.0 description", map[string]string{"/dev/tpm0": "", "/sys/class/tpm/tpm0/device/description": "TPM 2.0 Device\n"}, nil, "Enabled", "2.0"},
 		{"TPM other description", map[string]string{"/dev/tpm0": "", "/sys/class/tpm/tpm0/device/description": "TPM 1.2 Device\n"}, nil, "Enabled", "1.2"},
-		{"TPM without version info", map[string]string{"/dev/tpm0": ""}, nil, "Enabled", "1.2"},
+		{"TPM without version info", map[string]string{"/dev/tpm0": ""}, nil, "Enabled", "Unknown"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -557,7 +629,7 @@ func TestCollectIdentityAccessControl_Defaults(t *testing.T) {
 	ssh := collectSSHConfig()
 	id := collectIdentityAccessControl(ssh)
 	if id.SSHRootLogin != "Not installed" || id.SSHPasswordAuth != "Not installed" || id.SudoPrivilege != "Unknown" ||
-		id.PendingSecurityPatches != 0 || id.PatchComplianceStatus != "Compliant" {
+		id.PendingSecurityPatches != nil || id.PatchComplianceStatus != "Unknown" {
 		t.Errorf("id = %+v", id)
 	}
 	net := collectNetworkExposure(nil, ssh, nil)
@@ -589,28 +661,32 @@ func TestPendingSecurityPatchCount(t *testing.T) {
 		name  string
 		files []string
 		cmds  map[string]linuxCmdResult
-		want  int
+		want  *int // nil: couldn't check
 	}{
-		{"no package manager", nil, nil, 0},
+		{"no package manager", nil, nil, nil},
 		// apt-check prints its "N;M" summary to stderr (no trailing newline)
 		// and nothing to stdout; see issue #109.
 		{"apt-check N;M on stderr", []string{aptCheck, "/usr/bin/apt-get"},
-			map[string]linuxCmdResult{aptCheck: {stderr: "12;5"}}, 5},
+			map[string]linuxCmdResult{aptCheck: {stderr: "12;5"}}, shared.Int(5)},
 		{"apt-check warning before N;M", []string{aptCheck},
 			map[string]linuxCmdResult{aptCheck: {stderr: "/usr/lib/update-notifier/apt_check.py:9: " +
-				"DeprecationWarning: deprecated\n  import apt_pkg\n12;5"}}, 5},
+				"DeprecationWarning: deprecated\n  import apt_pkg\n12;5"}}, shared.Int(5)},
 		{"apt-check error exit", []string{aptCheck},
-			map[string]linuxCmdResult{aptCheck: {stderr: "E: Error: BrokenCount > 0", code: 255}}, 0},
-		{"apt-check unparsable", []string{aptCheck}, map[string]linuxCmdResult{aptCheck: {stderr: "12;x"}}, 0},
-		{"apt-check no separator", []string{aptCheck}, map[string]linuxCmdResult{aptCheck: cmdOK("")}, 0},
-		{"apt-check fails", []string{aptCheck}, nil, 0},
-		{"apt-get fails", []string{"/usr/bin/apt-get"}, nil, 0},
+			map[string]linuxCmdResult{aptCheck: {stderr: "E: Error: BrokenCount > 0", code: 255}}, nil},
+		{"apt-check unparsable", []string{aptCheck}, map[string]linuxCmdResult{aptCheck: {stderr: "12;x"}}, nil},
+		{"apt-check no separator", []string{aptCheck}, map[string]linuxCmdResult{aptCheck: cmdOK("")}, nil},
+		{"apt-check fails", []string{aptCheck}, nil, nil},
+		{"apt-get fails", []string{"/usr/bin/apt-get"}, nil, nil},
 		{"yum updates available (exit 100)", []string{"/usr/bin/yum"},
-			map[string]linuxCmdResult{yumCmd: {out: "kernel.x86_64  4.18.0-477  baseos-security\n", code: 100}}, 1},
-		{"yum none (exit 0)", []string{"/usr/bin/yum"}, map[string]linuxCmdResult{yumCmd: cmdOK("\n")}, 0},
+			map[string]linuxCmdResult{yumCmd: {out: "kernel.x86_64  4.18.0-477  baseos-security\n", code: 100}}, shared.Int(1)},
+		{"yum none (exit 0)", []string{"/usr/bin/yum"}, map[string]linuxCmdResult{yumCmd: cmdOK("\n")}, shared.Int(0)},
 		{"yum error exit", []string{"/usr/bin/yum"},
-			map[string]linuxCmdResult{yumCmd: {out: "kernel.x86_64 1-1 baseos-security\n", code: 1}}, 0},
-		{"yum not runnable", []string{"/usr/bin/yum"}, nil, 0},
+			map[string]linuxCmdResult{yumCmd: {out: "kernel.x86_64 1-1 baseos-security\n", code: 1}}, nil},
+		{"apt-get, nothing pending", []string{"/usr/bin/apt-get"},
+			map[string]linuxCmdResult{"apt-get -s upgrade": cmdOK("0 upgraded, 0 newly installed\n")}, shared.Int(0)},
+		{"yum exit 100 but no security line recognised", []string{"/usr/bin/yum"},
+			map[string]linuxCmdResult{yumCmd: {out: "kernel.x86_64  5.14.0  baseos\n", code: 100}}, nil},
+		{"yum not runnable", []string{"/usr/bin/yum"}, nil, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -619,8 +695,25 @@ func TestPendingSecurityPatchCount(t *testing.T) {
 				writeRootFile(t, root, f, "")
 			}
 			stubLinuxSecurityCommands(t, c.cmds)
-			if got := pendingSecurityPatchCount(); got != c.want {
-				t.Errorf("got %d, want %d", got, c.want)
+			if got := pendingSecurityPatchCount(); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+			// A failed check sends no count and Unknown; a real 0 is sent (#713).
+			id := collectIdentityAccessControl(sshSettings{})
+			wantStatus, wantKey := "Unknown", ""
+			if c.want != nil {
+				wantStatus, wantKey = "Compliant", fmt.Sprintf(`"pending_security_patches":%d`, *c.want)
+				if *c.want > 0 {
+					wantStatus = "Non-Compliant"
+				}
+			}
+			data, err := json.Marshal(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id.PatchComplianceStatus != wantStatus || !strings.Contains(string(data), wantKey) ||
+				strings.Contains(string(data), "pending_security_patches") != (c.want != nil) {
+				t.Errorf("status %q, JSON %s; want %q with %q", id.PatchComplianceStatus, data, wantStatus, wantKey)
 			}
 		})
 	}
@@ -828,5 +921,44 @@ func TestCollectSSHConfig_SSHDTestWins(t *testing.T) {
 	runSSHDTest = func() (string, error) { return "port 22\n", nil } // incomplete: fall back to the file
 	if got, want := collectSSHConfig(), (sshSettings{"Disabled", "Disabled", "Enabled"}); got != want {
 		t.Errorf("incomplete sshd -T: got %+v, want %+v", got, want)
+	}
+}
+
+// With every command and file unreadable, nothing may be sent as a definite
+// answer (#714, #734).
+func TestCollectSecurity_EverythingFails(t *testing.T) {
+	root := stubLinuxSecurityRoot(t)
+	// A file where a directory belongs: the read fails, rather than finding nothing.
+	writeRootFile(t, root, "/sys/class/tpm", "")
+	stubLinuxSecurityCommands(t, nil)
+	info := collectSecurity()
+	for field, got := range map[string]string{
+		"encryption_status":   info.DeviceEncryption.EncryptionStatus,
+		"encryption_provider": info.DeviceEncryption.EncryptionProvider,
+		"protection_status":   info.DeviceEncryption.ProtectionStatus,
+		"recovery_key_backup": info.DeviceEncryption.RecoveryKeyBackupStatus,
+		"tpm_status":          info.HardwareSecurity.TPMStatus,
+		"tpm_version":         info.HardwareSecurity.TPMVersion,
+		"secure_boot_status":  info.HardwareSecurity.SecureBootStatus,
+		"secure_boot_enabled": info.SecureBootEnabled,
+		"patch_compliance":    info.IdentityAccessControl.PatchComplianceStatus,
+		"sudo_privilege":      info.IdentityAccessControl.SudoPrivilege,
+		"firewall_state":      info.FirewallSecurity.FirewallState,
+		"usb_mass_storage":    info.USBMassStorageEnabled,
+		"se_linux_mode":       info.CoreIsolation.SELinuxMode,
+		"kernel_lockdown":     info.CoreIsolation.KernelLockdown,
+		"hardware_controls":   info.PostureSummary.HardwareSecurityControls,
+	} {
+		if !strings.EqualFold(got, "Unknown") {
+			t.Errorf("%s = %q, want Unknown", field, got)
+		}
+	}
+	if info.FirewallEnabled != nil || info.IdentityAccessControl.PendingSecurityPatches != nil ||
+		info.ScreenLock != nil || info.TimeSync != nil || info.RemoteAccess != nil || info.Backup != nil ||
+		info.ApplicationControl != nil || info.AuditLogging != nil || info.Patching != nil {
+		t.Errorf("unread values sent: %+v", info)
+	}
+	if len(info.AntivirusProducts) != 0 || len(info.EDRXDRDetection.Agents) != 0 {
+		t.Errorf("AV = %+v, EDR = %+v; want none", info.AntivirusProducts, info.EDRXDRDetection.Agents)
 	}
 }

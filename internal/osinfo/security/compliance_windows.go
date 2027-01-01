@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows/registry"
 
@@ -78,7 +79,7 @@ var winComplianceScript = strings.Join([]string{
 }, "; ")
 
 func runWinComplianceProbe() string {
-	out, err := shared.RunPowerShell(winComplianceScript)
+	out, err := windowsRunPowerShell(winComplianceScript)
 	if err != nil {
 		return ""
 	}
@@ -207,7 +208,7 @@ func collectWindowsPasswordPolicy() *shared.PasswordPolicyInfo {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	cfg := filepath.Join(dir, "policy.inf")
-	if _, err := shared.RunCommand("secedit", "/export", "/mergedpolicy", "/areas", "SECURITYPOLICY", "/cfg", cfg, "/quiet"); err != nil {
+	if _, err := windowsRunCommand("secedit", "/export", "/mergedpolicy", "/areas", "SECURITYPOLICY", "/cfg", cfg, "/quiet"); err != nil {
 		return nil
 	}
 	data, err := os.ReadFile(cfg) // #nosec G304 -- path is our own temp file
@@ -250,8 +251,9 @@ func collectWindowsRemoteAccess(smb1 *bool) *shared.RemoteAccessInfo {
 		}
 	}
 
-	exists, status, _ := queryServiceStatus("sshd")
-	r.SSHEnabled = shared.Bool(exists && status == "Running")
+	if exists, status, _, known := readServiceStatus("sshd"); known {
+		r.SSHEnabled = shared.Bool(exists && status == "Running")
+	}
 	return nonZero(r)
 }
 
@@ -301,7 +303,7 @@ func readAuditpolBackup() (enabled bool, categories []string, ok bool) {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	file := filepath.Join(dir, "audit.csv")
-	if _, err := shared.RunCommand("auditpol", "/backup", "/file:"+file); err != nil {
+	if _, err := windowsRunCommand("auditpol", "/backup", "/file:"+file); err != nil {
 		return false, nil, false
 	}
 	data, err := os.ReadFile(file) // #nosec G304 -- path is our own temp file
@@ -315,7 +317,14 @@ func collectWindowsTimeSync() *shared.TimeSyncInfo {
 	const params = `SYSTEM\CurrentControlSet\Services\W32Time\Parameters`
 	syncType, _ := regString(registry.LOCAL_MACHINE, params, "Type")
 	server, _ := regString(registry.LOCAL_MACHINE, params, "NtpServer")
-	return windowsTimeSync(syncType, server, serviceStart("W32Time"))
+	// w32tm prints dates in the account's own short date format.
+	shortDate, _ := regString(registry.CURRENT_USER, `Control Panel\International`, "sShortDate")
+	var status w32tmStatus
+	now := time.Now()
+	if out, err := windowsRunCommand("w32tm", "/query", "/status"); err == nil {
+		status = parseW32tmStatus(out, shortDate, now)
+	}
+	return windowsTimeSync(syncType, server, serviceStart("W32Time"), status, now)
 }
 
 // windowsBackupServices are the services of common Windows backup agents.
@@ -374,7 +383,10 @@ func collectWindowsAppControl(probe winComplianceProbe) *shared.ApplicationContr
 		mode, ok := parseAppLockerPolicy(*probe.AppLocker)
 		running := false
 		if ok && mode != shared.AppControlOff {
-			_, status, _ := queryServiceStatus("AppIDSvc")
+			_, status, _, known := readServiceStatus("AppIDSvc")
+			if !known {
+				ok = false // enforced or off depends on it
+			}
 			running = status == "Running"
 		}
 		appLocker = appLockerControl(mode, ok, running)

@@ -105,3 +105,23 @@ func TestBuildPayload_Board(t *testing.T) {
 		t.Errorf("board = %s", m["board"])
 	}
 }
+
+// fqdn, battery_condition and chassis_type are sent as "" when the device has
+// none, so the console clears them, and left out when they couldn't be read,
+// so a failed read never clears a good value (#722).
+func TestBuildPayload_ClearableFields(t *testing.T) {
+	keys := []string{"fqdn", "battery_condition", "chassis_type"}
+	empty := shared.String("")
+	m := marshalPayload(t, &shared.SystemInfo{Hostname: "h", FQDN: empty, BatteryCondition: empty, ChassisType: empty})
+	for _, k := range keys {
+		if v, ok := m[k]; !ok || string(v) != `""` {
+			t.Errorf("%s = %s (present %v), want \"\"", k, v, ok)
+		}
+	}
+	m = marshalPayload(t, &shared.SystemInfo{Hostname: "h"})
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			t.Errorf("unread %s sent as %s, want it left out", k, v)
+		}
+	}
+}

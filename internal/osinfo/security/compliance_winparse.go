@@ -280,22 +280,27 @@ func windowsBackupEnabled(start int) *bool {
 }
 
 // windowsTimeSync builds time_sync from the W32Time Parameters Type and
-// NtpServer values and the service's start type (-1 if unknown). Type
-// NoSync, or a disabled service, means no synchronisation; a network sync
-// Type (NTP, NT5DS, AllSync) on a service that isn't disabled means it's on.
-// Otherwise (Type unread or unrecognised) Enabled is left out. Returns nil
-// when nothing could be read.
-func windowsTimeSync(syncType, ntpServer string, serviceStart int) *shared.TimeSyncInfo {
+// NtpServer values, the service's start type (-1 if unknown) and w32tm's
+// status. Enabled says whether the clock is being synchronised: the last
+// successful sync is under timeSyncMaxAge old (#724). The configured Type
+// doesn't show that, and neither does the service state, since the service
+// starts on demand. When the status can't be read, Type NoSync or a disabled
+// service still means no synchronisation; otherwise Enabled is left out.
+// Returns nil when nothing could be read.
+func windowsTimeSync(syncType, ntpServer string, serviceStart int, status w32tmStatus, now time.Time) *shared.TimeSyncInfo {
 	t := strings.ToUpper(strings.TrimSpace(syncType))
-	if t == "" && serviceStart < 0 {
+	if t == "" && serviceStart < 0 && !status.read {
 		return nil
 	}
 	info := &shared.TimeSyncInfo{}
 	switch {
+	case status.read:
+		info.Enabled = shared.Bool(!status.lastSuccess.IsZero() && now.Sub(status.lastSuccess) < timeSyncMaxAge)
+		if !status.lastSuccess.IsZero() {
+			info.LastSuccessAt = shared.ISOTime(status.lastSuccess)
+		}
 	case t == "NOSYNC" || serviceStart == 4:
 		info.Enabled = shared.Bool(false)
-	case t == "NTP" || t == "NT5DS" || t == "ALLSYNC":
-		info.Enabled = shared.Bool(true)
 	}
 	switch t {
 	case "NTP", "ALLSYNC":
