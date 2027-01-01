@@ -13,6 +13,25 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 ## [Unreleased]
 
+## [v6.1.0] - 2027-01-01
+
+### Added
+
+- Inventory: every listening port that isn't on loopback now carries its firewall verdict for IPv4 and for IPv6 (`exposure` in `listening_ports`), with the reason when it's unknown. `risky_services` uses the family that exposes the service more. Network ports are listed before loopback ones, so the 200-port limit drops loopback ports first (#750).
+
+### Changed
+
+- Linux: nftables rules, including sets and verdict maps, now count in the firewall verdict for a port. This needs an `nft` with JSON support; without it the verdict stays `unknown` (#747).
+- Linux: without the `nft` command, a port's firewall verdict follows ufw or firewalld when one is on. With neither on, a host that uses nftables gets `unknown` instead of `disabled` (#747).
+- macOS: interfaces that `pf` is told to skip count as open, and a `quick` rule that can't be fully evaluated gives `unknown` instead of a later rule's answer (#752).
+- Linux: the firewall verdict for a port now follows the `iptables` and `ip6tables` rules in force, for IPv4 and IPv6 separately, instead of `unknown` on hosts without ufw or firewalld. A port that is only open over IPv6 is no longer reported `blocked`. **Compliance results may change after the update**, because verdicts that used to be unknown or wrong are now known (#748).
+- Windows: firewall verdicts are worked out for IPv4 and IPv6 separately, match programs by their full path, and understand the RPC, RPC endpoint mapper and mDNS port keywords, so port 135 is no longer reported `blocked` when it's open. Rules for Store apps or for certain users and computers no longer count as open to everyone. With Windows Firewall off and another firewall active, the verdict is `unknown` (#751).
+- macOS: firewall verdicts now follow the Application Firewall's entry for the listening app, its automatic allows for signed software, and the `pf` packet filter rules, instead of always being `unknown` while the firewall is on (#752).
+
+### Fixed
+
+- Linux: a port that Docker publishes past the host firewall is no longer reported `blocked`. Its verdict follows the forwarding rules, `DOCKER-USER` included, it is listed even when no process listens on it, and it is marked `published_by: docker` (#749).
+
 ## [v6.0.3] - 2027-01-01
 
 ### Added
@@ -969,7 +988,8 @@ the contributing guide. History before v2.1.17 is not recorded here.
 
 - First release recorded in this repository: the cross-platform agent that reports system metrics to Supabase as a heartbeat and runs as a Windows Service, systemd unit or launchd daemon.
 
-[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.3...HEAD
+[Unreleased]: https://github.com/BrainStation-23/SentinelGo/compare/v6.1.0...HEAD
+[v6.1.0]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.3...v6.1.0
 [v6.0.3]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.2...v6.0.3
 [v6.0.2]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.1...v6.0.2
 [v6.0.1]: https://github.com/BrainStation-23/SentinelGo/compare/v6.0.0...v6.0.1

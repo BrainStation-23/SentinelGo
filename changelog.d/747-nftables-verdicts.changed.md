@@ -1,1 +1,0 @@
-- Linux: nftables rules, including sets and verdict maps, now count in the firewall verdict for a port. This needs an `nft` with JSON support; without it the verdict stays `unknown` (#747).

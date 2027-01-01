@@ -1,1 +1,0 @@
-- Linux: the firewall verdict for a port now follows the `iptables` and `ip6tables` rules in force, for IPv4 and IPv6 separately, instead of `unknown` on hosts without ufw or firewalld. A port that is only open over IPv6 is no longer reported `blocked`. **Compliance results may change after the update**, because verdicts that used to be unknown or wrong are now known (#748).
